@@ -3682,84 +3682,6 @@ async def settle_solo_rewards(user_id) -> list:
     return granted
 
 
-async def settle_love_rewards_before_break(row) -> list:
-    """Выплатить паре ВСЁ, что недоплачено, ПЕРЕД удалением пары (задача 84).
-
-    Заказчик: «начисляй при повышении в любом случае — был в отношениях или
-    нет». Пара удаляется вместе со своим id, и после `-любовь` награда за уже
-    пройденный уровень терялась навсегда. Здесь сначала закрываем долг, а
-    потом уже рвём отношения.
-    """
-    if not row:
-        return []
-    try:
-        granted = await asyncio.to_thread(claim_stage_rewards, supabase, row)
-    except Exception as exc:  # noqa: BLE001 — разрыв важнее наград
-        logger.warning("Награды перед разрывом пары %s не выданы: %s", row.get("id"), exc)
-        return []
-    granted = [item for item in granted if int(item.get("reward") or 0) > 0]
-    if granted:
-        try:
-            await _notify_break_rewards(row, granted)
-        except Exception as exc:  # noqa: BLE001
-            logger.info("Сообщение о наградах после разрыва не ушло: %s", exc)
-    return granted
-
-
-def _levels_phrase(indexes) -> str:
-    """«уровень 2» / «уровни 2–3» / «уровни 2, 5»."""
-    levels = sorted({int(index) + 1 for index in indexes if index is not None})
-    if not levels:
-        return ""
-    if len(levels) == 1:
-        return "уровень %d" % levels[0]
-    if levels == list(range(levels[0], levels[-1] + 1)):
-        return "уровни %d–%d" % (levels[0], levels[-1])
-    return "уровни " + ", ".join(str(level) for level in levels)
-
-
-async def _notify_break_rewards(row, granted) -> None:
-    """Разрыв: деньги за уровни — одной короткой сводкой, без «ПОЗДРАВЛЯЕМ».
-
-    Заказчик (правка задачи 107): «написал -любовь, а ему прилетело два
-    „ПОЗДРАВЛЯЕМ! Вы перешли на 2/3 уровень отношений“». Начисление долга перед
-    разрывом остаётся (деньги не отбираем), но праздновать уровни удалённой
-    пары нельзя: текст «вы перешли на уровень» после разрыва выглядит как сбой.
-    """
-    if not row or not granted:
-        return
-    partners = []
-    for key in ("user_a", "user_b"):
-        try:
-            uid = int(row.get(key))
-        except (TypeError, ValueError):
-            continue
-        if uid > 0 and uid not in partners:
-            partners.append(uid)
-    for uid in partners:
-        mine = _granted_for(granted, uid)
-        if not mine:
-            continue
-        total = sum(int(item.get("reward") or 0) for item in mine)
-        if total <= 0:
-            continue
-        phrase = _levels_phrase({item.get("stage") for item in mine})
-        balance = await _stage_brand_new_balance(uid)
-        lines = ["🎁 <b>Награды за уровни пары</b>", ""]
-        line = f"Зачислено: <b>+{_coins_fmt(total)}</b> коинов"
-        if phrase:
-            line += f" (за {phrase})"
-        lines.append(line)
-        if balance is not None:
-            lines.append(f"💰 Теперь на балансе: <b>{_coins_fmt(balance)} "
-                         f"{_coin_word(balance)}</b>")
-        try:
-            await bot.send_message(uid, "\n".join(lines), parse_mode="HTML")
-        except Exception as exc:  # noqa: BLE001 — игрок мог не писать боту
-            logger.info("Не удалось написать о наградах после разрыва игроку %s: %s",
-                        uid, exc)
-
-
 # Разрыв: `-любовь` (основная команда с задачи 44), плюс `-отны`, `-отн`,
 # `-отношения`, `-пара` и старое `разлюбить` — все варианты продолжают
 # работать, чтобы игроки, привыкшие к старой форме, ничего не заметили.
@@ -3781,9 +3703,12 @@ async def cmd_love_break(message: Message):
     row = await get_relationship(message.from_user.id)
     if not row:
         return await message.answer("💔 Ты пока ни с кем не в отношениях.")
-    # Задача 84: сначала закрываем все недоплаченные награды этой пары, и
-    # только потом удаляем строку — иначе приз «сгорал» вместе с парой.
-    paid_before_break = await settle_love_rewards_before_break(row)
+    # Задача 107 (правка 3): заказчик: «почему при расставании что-то
+    # начисляется, этого быть не должно — уровень при расставании обнуляется
+    # до нулевого». Поэтому перед удалением пары НИЧЕГО не платим: награда за
+    # уровень выдаётся только в момент, когда пара его реально прошла (РП,
+    # «любовь инфа», «награды», заход в апку). На разрыве уровень обнуляется —
+    # и наград за него нет.
     try:
         await asyncio.to_thread(lambda: supabase.table(RELATIONSHIPS_TABLE)
                                 .delete().eq("id", row["id"]).execute())
@@ -3803,18 +3728,11 @@ async def cmd_love_break(message: Message):
         except Exception as exc:  # noqa: BLE001 — разрыв важнее сброса
             logger.warning("Одиночная ветка %s не обнулилась: %s", member_id, exc)
     partner_mention = await _player_display(partner)
-    # Задача 84: честно говорим, что доплатили ИМЕННО этому игроку.
-    my_break_rewards = _granted_for(paid_before_break, message.from_user.id)
-    break_note = ""
-    if my_break_rewards:
-        break_note = ("\n💎 Доплатили за пройденные уровни: "
-                      f"+{_coins_fmt(sum(int(x.get('reward') or 0) for x in my_break_rewards))} коинов.")
     await message.answer(
         f"💔 <b>Отношения завершены.</b>\n\n"
         f"Вы с {partner_mention} снова свободны: статус снят у обоих, "
-        f"накопленные Love сброшены.\n"
-        f"Заработанные награды остаются у вас — их никто не отбирает."
-        f"{break_note}",
+        f"накопленные Love сброшены, уровень пары — снова первый.\n"
+        f"Уже начисленные коины остаются у вас — их никто не отбирает.",
         parse_mode="HTML")
 
 
