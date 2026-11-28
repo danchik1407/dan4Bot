@@ -6,6 +6,7 @@
 сервер и бот не могут разойтись в цифрах.
 """
 
+import hashlib
 import json
 import logging
 import time
@@ -1111,6 +1112,62 @@ def _memory_mark_paid(relationship_id, user_id, stage_index) -> None:
 CYCLE_REWARDS_COLUMN = "rewards"
 
 
+def relationship_key(relationship) -> int:
+    """Числовой ключ пары для служебных таблиц наград.
+
+    Раньше брали `int(relationship["id"])`, и если id в базе не число (uuid,
+    текст, отсутствует), ключ становился 0 — а с ним `claim_stage_rewards`
+    молча возвращал пустой список. Снаружи это выглядело так: «одиночке приз
+    дают, в отношениях — никогда». Теперь для нечислового id считаем
+    стабильный числовой ключ (одинаковый при каждом заходе).
+    """
+    row = relationship or {}
+    value = _safe_int(row.get("id"), 0)
+    if value > 0:
+        return value
+    text = str(row.get("id") or "").strip()
+    if not text:
+        a = _safe_int(row.get("user_a"), 0)
+        b = _safe_int(row.get("user_b"), 0)
+        text = "pair:%d:%d" % (min(a, b), max(a, b))
+    # 6 байт (48 бит): влезает в точное представление float64, а `_safe_int`
+    # внутри игры идёт через float — ключ не должен «поплыть» на округлении.
+    digest = hashlib.blake2b(text.encode("utf-8"), digest_size=6).digest()
+    return int.from_bytes(digest, "big") or 1
+
+
+def reset_pair_rewards(supabase, relationship) -> bool:
+    """Новая пара: у наград чистый лист (задача 106, правка 2).
+
+    Заказчик: «выдавать даже если забирал раньше — типа если был раньше в
+    отношениях». Даже если база переиспользовала id пары (или в служебных
+    таблицах остались строки от прошлого союза), новая пара начинается с нуля:
+    отметки, журнал и поле цикла этой пары стираются, память процесса — тоже.
+    """
+    if not relationship:
+        return False
+    key = relationship_key(relationship)
+    partners = [_safe_int(relationship.get("user_a"), 0),
+                _safe_int(relationship.get("user_b"), 0)]
+    ok = True
+    for table in (LOVE_MEMBER_REWARDS_TABLE, LOVE_REWARDS_TABLE, LOVE_LOG_TABLE):
+        try:
+            supabase.table(table).delete().eq("relationship_id", key).execute()
+        except Exception as exc:  # noqa: BLE001 — таблицы может не быть
+            logger.info("Новая пара %s: %s не очистилась (%s)", key, table, exc)
+            ok = False
+    try:
+        (supabase.table("relationships")
+         .update({CYCLE_REWARDS_COLUMN: []})
+         .eq("id", relationship.get("id")).execute())
+    except Exception as exc:  # noqa: BLE001 — колонки может ещё не быть
+        logger.info("Новая пара %s: поле цикла не обнулилось (%s)", key, exc)
+    for uid in partners:
+        if uid > 0:
+            _clear_memory_rewards(uid)
+    return ok
+
+
 def _cycle_entries(row) -> list:
     """Разобрать jsonb «кто что уже получил» из строки пары/одиночки.
 
@@ -1381,6 +1438,38 @@ def stage_crossed_any(previous_score, new_score) -> bool:
     return stage_index(previous_score) != stage_index(new_score)
 
 
+def stages_crossed(previous_score, new_score) -> list:
+    """Карточки этапов, которые перешагнули этим действием (для поздравления).
+
+    Заказчик (правка 2): «одиночке приз показывают в чате, а в отношениях —
+    ничего». Причина: если награду уже забрал догон в апке, РП-действие молчало.
+    Теперь поздравление в чате показывается всегда, когда пара перешла уровень,
+    а сумма берётся из таблицы наград (текст «уже на балансе» — правда).
+    """
+    before = stage_index(previous_score)
+    after = stage_index(new_score)
+    if after <= before:
+        return []
+    return [dict(stage) for stage in LOVE_STAGES
+            if stage_is_paid(stage)
+            and before < _safe_int(stage.get("index"), -1) <= after]
+
+
+def paid_stage_indexes(supabase, relationship, user_id) -> set:
+    """Что этот игрок РЕАЛЬНО получил в этой паре (журнал + поле цикла + память)."""
+    if not relationship:
+        return set()
+    key = relationship_key(relationship)
+    uid = _safe_int(user_id, 0)
+    if uid <= 0:
+        return set()
+    cycle_known = CYCLE_REWARDS_COLUMN in relationship
+    paid = member_paid_stages(supabase, key, uid, allow_markers=not cycle_known)
+    paid |= _cycle_paid_stages(relationship, uid)
+    paid |= _memory_paid_stages(key, uid)
+    return paid
+
+
 def claim_rewards_after_action(supabase, relationship, previous_score, new_score) -> list:
     """Награды СРАЗУ после РП-действия (задача 84).
 
@@ -1421,9 +1510,12 @@ def claim_stage_rewards(supabase, relationship) -> list:
     """
     if not relationship:
         return []
-    relationship_id = _safe_int(relationship.get("id"), 0)
-    if relationship_id <= 0:
-        return []
+    # Ключ пары: числовой id, а если id в базе не число — стабильный
+    # синтетический ключ (см. relationship_key). Раньше здесь стояло
+    # `if relationship_id <= 0: return []`, и пара с нечисловым id вообще
+    # никогда не получала наград — а одиночка получала. Жалоба «в отношениях
+    # приз не дают» была именно про это.
+    relationship_id = relationship_key(relationship)
     score = _safe_int(relationship.get("love"), 0)
     current_index = stage_index(score)
     partners = []
@@ -1535,9 +1627,7 @@ def love_rewards_gap(supabase, relationship) -> dict:
     """
     if not relationship:
         return {}
-    relationship_id = _safe_int(relationship.get("id"), 0)
-    if relationship_id <= 0:
-        return {}
+    relationship_id = relationship_key(relationship)
     partners = []
     for key in ("user_a", "user_b"):
         uid = _safe_int(relationship.get(key), 0)

@@ -28,6 +28,10 @@ from mentions import clean_name, merge_names, parse_names
 from love import (
     LOVE_ACTION_BONUS,
     claim_rewards_after_action,
+    relationship_key,
+    reset_pair_rewards,
+    stages_crossed,
+    paid_stage_indexes,
     action_progress_text,
     LOVE_ACTION_COOLDOWN_DEFAULT,
     cooldown_from_setting,
@@ -2791,7 +2795,15 @@ def _relationship_sync(user_id):
     создана. Второй проход читает без фильтра и отсекает неактивные в Python.
     """
     try:
-        res = supabase.table(RELATIONSHIPS_TABLE).select("*").eq("status", "active").execute()
+        # Задача 106 (правка 2): статус сравниваем без учёта регистра — строка
+        # «Active»/«ACTIVE» в базе раньше не находилась, игрок считался
+        # одиночкой, и награды за уровни пары уходили в одиночную ветку.
+        try:
+            res = (supabase.table(RELATIONSHIPS_TABLE).select("*")
+                   .ilike("status", "active").execute())
+        except Exception:  # noqa: BLE001 — совсем старый клиент: обычное сравнение
+            res = (supabase.table(RELATIONSHIPS_TABLE).select("*")
+                   .eq("status", "active").execute())
         rows = res.data or []
     except Exception as exc:  # noqa: BLE001
         logger.warning("relationships: чтение по статусу не удалось (%s) — читаю всё", exc)
@@ -2854,7 +2866,18 @@ def _create_relationship(proposer_id, target_id, logger_prefix="ПАРА: "):
     last_error = None
     for _ in range(len(_RELATIONSHIP_COLUMNS_DROPPABLE) + 1):
         try:
-            return supabase.table(RELATIONSHIPS_TABLE).insert(dict(payload)).execute()
+            res = supabase.table(RELATIONSHIPS_TABLE).insert(dict(payload)).execute()
+            # Задача 106 (правка 2): новая пара получает награды за уровни
+            # ЗАНОВО, даже если база переиспользовала id пары или в служебных
+            # таблицах остались строки прошлого союза.
+            try:
+                row = (getattr(res, "data", None) or [{}])[0]
+                row = row or {"user_a": proposer_id, "user_b": target_id}
+                reset_pair_rewards(supabase, row)
+            except Exception as exc:  # noqa: BLE001 — пара важнее чистки
+                logger.warning("%sнаграды новой пары не очистились: %s",
+                               logger_prefix, exc)
+            return res
         except Exception as exc:  # noqa: BLE001
             last_error = exc
             text = _relationship_error_text(exc)
@@ -3983,9 +4006,17 @@ async def cmd_love_rewards(message: Message):
         # Только награды ЭТОЙ пары: уровни, полученные с бывшим партнёром,
         # в новую пару не переносятся (там всё начинается с нуля, и призы за
         # пройденные уровни новой пары игрок получит заново).
-        rid = _love_int(row.get("id"))
-        stages = sorted({_love_int(item.get("stage")) for item in pair_stages
-                         if _love_int(item.get("relationship_id")) == rid} - {None})
+        rid = relationship_key(row)
+        # Задача 106 (правка 2): показываем то, что РЕАЛЬНО начислено —
+        # журнал + поле цикла + отметки. Раньше список строился только по
+        # отметкам, и после сбоя/миграции команда врала «пока пусто», хотя
+        # коины приходили.
+        try:
+            stages = sorted(await asyncio.to_thread(paid_stage_indexes, supabase, row, uid))
+        except Exception:  # noqa: BLE001 — покажем хотя бы отметки
+            stages = sorted({_love_int(item.get("stage")) for item in pair_stages
+                             if _love_int(item.get("relationship_id")) == rid})
+        stages = [index for index in stages if index is not None]
         total = 0
         for index in stages:
             reward = _love_stage_reward(index)
@@ -4486,7 +4517,7 @@ def _granted_for(granted, user_id) -> list:
     return [item for item in (granted or []) if _granted_for_user(item, user_id)]
 
 
-async def _notify_stage_rewards(row, actor_id, granted) -> None:
+async def _notify_stage_rewards(row, actor_id, granted, skip_user=None) -> None:
     """Поздравление КАЖДОМУ участнику пары + награда за новый уровень (задача 81).
 
     Заказчик: «сделай красивый текст поздравительный — ты перешёл на новый
@@ -4505,6 +4536,10 @@ async def _notify_stage_rewards(row, actor_id, granted) -> None:
         if uid > 0 and uid not in partners:
             partners.append(uid)
     for uid in partners:
+        # Автор действия уже увидел поздравление в чате (как у одиночек) —
+        # второй такой же текст в личку ему не нужен.
+        if skip_user is not None and str(uid) == str(skip_user):
+            continue
         # Задача 83: каждому — только то, что получил он сам.
         mine = _granted_for(granted, uid)
         if not mine:
@@ -4726,6 +4761,7 @@ async def pair_rp_action(message: Message, action: str, meta: dict, row,
         # начислит любовь повторно.
         await love_cooldown_touch(actor_id, action)
         gain = love_gain()
+        before_score = _love_int(row.get("love")) or 0
         new_score, granted, saved = await add_love_points(row, gain)
         if not saved:
             await love_cooldown_clear(actor_id, action)
@@ -4739,10 +4775,33 @@ async def pair_rp_action(message: Message, action: str, meta: dict, row,
                   if int(item.get("reward") or 0) > 0]
     if my_rewards:
         await _send_celebrations(message, my_rewards, uid=actor_id)
+    else:
+        # Задача 106 (правка 2): «одиночке приз показывают, а в отношениях —
+        # нет». Уровень мог быть оплачен догоном в апке за секунду до действия,
+        # и тогда чат молчал, хотя деньги пришли. Показываем поздравление в
+        # чате всегда, когда пара перешагнула уровень, — но только за те
+        # уровни, деньги за которые реально начислены этому игроку.
+        try:
+            crossed = stages_crossed(before_score, new_score)
+            if crossed:
+                paid_now = await asyncio.to_thread(
+                    paid_stage_indexes, supabase, row, actor_id)
+                shown = [stage for stage in crossed
+                         if _love_int(stage.get("index")) in paid_now]
+                if shown:
+                    await _send_celebrations(message, shown, uid=actor_id)
+        except Exception as exc:  # noqa: BLE001 — прогресс важнее поздравления
+            logger.info("Поздравление о уровне пары %s не показано: %s",
+                        row.get("id"), exc)
     # Задача 105: поздравления уходят ОБОИМ, даже если автору в этот раз ничего
     # не досталось (например, он уже получал этот уровень, а партнёр — нет).
     if granted:
-        await _notify_stage_rewards(row, actor_id, granted)
+        # Автор уже увидел своё поздравление в чате — личку ему не дублируем.
+        # Если же ему в этот раз ничего не пришло (уровень был оплачен раньше),
+        # пусть получит сообщение: иначе выглядит, будто награду дали только
+        # партнёру.
+        await _notify_stage_rewards(row, actor_id, granted,
+                                    skip_user=actor_id if my_rewards else None)
 
 
 async def solo_rp_action(message: Message, action: str, meta: dict,
