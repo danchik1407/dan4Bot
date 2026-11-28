@@ -3700,10 +3700,64 @@ async def settle_love_rewards_before_break(row) -> list:
     granted = [item for item in granted if int(item.get("reward") or 0) > 0]
     if granted:
         try:
-            await _notify_stage_rewards(row, None, granted)
+            await _notify_break_rewards(row, granted)
         except Exception as exc:  # noqa: BLE001
-            logger.info("Поздравление после разрыва не ушло: %s", exc)
+            logger.info("Сообщение о наградах после разрыва не ушло: %s", exc)
     return granted
+
+
+def _levels_phrase(indexes) -> str:
+    """«уровень 2» / «уровни 2–3» / «уровни 2, 5»."""
+    levels = sorted({int(index) + 1 for index in indexes if index is not None})
+    if not levels:
+        return ""
+    if len(levels) == 1:
+        return "уровень %d" % levels[0]
+    if levels == list(range(levels[0], levels[-1] + 1)):
+        return "уровни %d–%d" % (levels[0], levels[-1])
+    return "уровни " + ", ".join(str(level) for level in levels)
+
+
+async def _notify_break_rewards(row, granted) -> None:
+    """Разрыв: деньги за уровни — одной короткой сводкой, без «ПОЗДРАВЛЯЕМ».
+
+    Заказчик (правка задачи 107): «написал -любовь, а ему прилетело два
+    „ПОЗДРАВЛЯЕМ! Вы перешли на 2/3 уровень отношений“». Начисление долга перед
+    разрывом остаётся (деньги не отбираем), но праздновать уровни удалённой
+    пары нельзя: текст «вы перешли на уровень» после разрыва выглядит как сбой.
+    """
+    if not row or not granted:
+        return
+    partners = []
+    for key in ("user_a", "user_b"):
+        try:
+            uid = int(row.get(key))
+        except (TypeError, ValueError):
+            continue
+        if uid > 0 and uid not in partners:
+            partners.append(uid)
+    for uid in partners:
+        mine = _granted_for(granted, uid)
+        if not mine:
+            continue
+        total = sum(int(item.get("reward") or 0) for item in mine)
+        if total <= 0:
+            continue
+        phrase = _levels_phrase({item.get("stage") for item in mine})
+        balance = await _stage_brand_new_balance(uid)
+        lines = ["🎁 <b>Награды за уровни пары</b>", ""]
+        line = f"Зачислено: <b>+{_coins_fmt(total)}</b> коинов"
+        if phrase:
+            line += f" (за {phrase})"
+        lines.append(line)
+        if balance is not None:
+            lines.append(f"💰 Теперь на балансе: <b>{_coins_fmt(balance)} "
+                         f"{_coin_word(balance)}</b>")
+        try:
+            await bot.send_message(uid, "\n".join(lines), parse_mode="HTML")
+        except Exception as exc:  # noqa: BLE001 — игрок мог не писать боту
+            logger.info("Не удалось написать о наградах после разрыва игроку %s: %s",
+                        uid, exc)
 
 
 # Разрыв: `-любовь` (основная команда с задачи 44), плюс `-отны`, `-отн`,
@@ -4557,9 +4611,17 @@ async def _notify_stage_rewards(row, actor_id, granted, skip_user=None) -> None:
                 partner_name = "@" + partner_name.lstrip("@")
             else:
                 partner_name = ""
+        # Один уровень — одно поздравление, даже если он попал в список дважды.
+        unique, seen = [], set()
         for stage in mine:
-            # Баланс — после начисления именно этого уровня (задача 105).
-            balance = await _stage_brand_new_balance(uid)
+            key = (stage.get("index", stage.get("stage")), stage.get("title"))
+            if key in seen:
+                continue
+            seen.add(key)
+            unique.append(stage)
+        final_balance = await _stage_brand_new_balance(uid)
+        for stage, balance in zip(unique, _balances_per_stage(unique, final_balance)):
+            # Баланс — на момент именно этого уровня (задача 105/107).
             text = celebration_text(stage, stage.get("reward"),
                                     partner_name=partner_name,
                                     balance=balance,
@@ -4661,14 +4723,38 @@ def _rp_text(message: Message, key: str, meta: dict, target_id=None,
     return head + rp_self_text(key, actor_gender)
 
 
+def _balances_per_stage(stages, final_balance):
+    """Баланс на момент КАЖДОГО уровня: финальный минус награды за следующие.
+
+    Заказчик (задача 107): при прыжке через несколько уровней два
+    поздравления показывали одно и то же «Теперь на балансе» — выглядело так,
+    будто деньги не пришли. Баланс читается после всех начислений действия,
+    поэтому для каждого сообщения вычитаем награды, которые придут позже.
+    """
+    after_totals = []
+    running = 0
+    for stage in reversed(list(stages or [])):
+        after_totals.append(running)
+        running += int(stage.get("reward") or 0)
+    after_totals.reverse()
+    result = []
+    for after in after_totals:
+        if final_balance is None:
+            result.append(None)
+        else:
+            result.append(max(0, int(final_balance) - int(after)))
+    return result
+
+
 async def _send_celebrations(message: Message, stages, balance=None,
                              solo: bool = False, uid=None):
     """Каждый новый уровень — отдельным сообщением (ТЗ 104).
 
     Задача 105: «при прыжке через несколько уровней каждая награда отдельным
     сообщением, баланс в сообщении — реальный, сразу после начисления».
-    Поэтому баланс перечитываем ПЕРЕД каждым сообщением, а не один раз на
-    весь список: иначе во втором поздравлении была бы старая сумма.
+    Задача 107: баланс читаем один раз (он уже после всех начислений) и для
+    каждого сообщения вычитаем награды за следующие уровни — иначе два
+    поздравления показывали одно и то же число, будто деньги не пришли.
     """
     # Один и тот же уровень — одно поздравление (даже если в списке он
     # случайно оказался дважды).
@@ -4682,25 +4768,12 @@ async def _send_celebrations(message: Message, stages, balance=None,
         seen.add(key)
         unique.append(stage)
     stages = unique
-    # Баланс в каждом сообщении — «сейчас», то есть после ВСЕХ начислений этого
-    # действия. Если уровней сразу несколько, из него вычитаем награды за
-    # следующие уровни: иначе два поздравления показывали одно и то же число
-    # (заказчик: «какого хуя тут одно и то же»).
-    after_totals = []
-    running = 0
-    for stage in reversed(stages):
-        after_totals.append(running)
-        running += int(stage.get("reward") or 0)
-    after_totals.reverse()
     final_balance = balance
     if uid is not None:
         fresh = await _stage_brand_new_balance(uid)
         if fresh is not None:
             final_balance = fresh
-    for stage, after in zip(stages, after_totals):
-        shown_balance = final_balance
-        if shown_balance is not None:
-            shown_balance = max(0, int(shown_balance) - int(after))
+    for stage, shown_balance in zip(stages, _balances_per_stage(stages, final_balance)):
         text = celebration_text(stage, stage.get("reward"), solo=solo,
                                 balance=shown_balance,
                                 next_stage=_next_stage_public(stage, solo))
