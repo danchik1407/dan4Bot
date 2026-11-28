@@ -1057,19 +1057,53 @@ def member_paid_stages(supabase, relationship_id, user_id, allow_markers: bool =
         return set()
 
 
-def log_reward(supabase, relationship_id, user_id, stage_index, reward) -> bool:
-    """Записать в журнал ФАКТ начисления (вызывается после успешной оплаты)."""
+def balance_of(supabase, user_id):
+    """Баланс коинов игрока (для строки «теперь на балансе» и для журнала).
+
+    Читаем ТУ ЖЕ строку профиля, в которую легло начисление (`_coin_rows` +
+    `_main_coin_row`), иначе при дублях профиля в журнал попадал чужой баланс.
+    """
+    uid = _safe_int(user_id, 0)
+    if uid <= 0:
+        return None
     try:
-        supabase.table(LOVE_LOG_TABLE).insert({
-            "relationship_id": _safe_int(relationship_id, 0),
-            "user_id": _safe_int(user_id, 0),
-            "stage": _safe_int(stage_index, 0),
-            "reward": _safe_int(reward, 0),
-        }).execute()
-        return True
-    except Exception as exc:  # noqa: BLE001 — журнал не критичен для награды
-        logger.info("Журнал наград не записался (%s): %s", LOVE_LOG_TABLE, exc)
-        return False
+        row = _main_coin_row(_coin_rows(supabase, uid))
+        if row is not None:
+            return _safe_int(row.get("coins"), None)
+    except Exception:  # noqa: BLE001 — баланс не обязателен
+        return None
+    return None
+
+
+def log_reward(supabase, relationship_id, user_id, stage_index, reward,
+               balance_after=None, mode=None) -> bool:
+    """Записать в журнал ФАКТ начисления (вызывается после успешной оплаты).
+
+    ТЗ «Система любви», п.3.6: в журнале должны быть user_id, level, reward,
+    balance_after и время. Плюс recipient_user_id — кому именно ушла награда
+    (Баг 9). Если новых колонок в базе ещё нет (миграция не применена), пишем
+    короткую строку — журнал важнее полноты.
+    """
+    base = {
+        "relationship_id": _safe_int(relationship_id, 0),
+        "user_id": _safe_int(user_id, 0),
+        "stage": _safe_int(stage_index, 0),
+        "reward": _safe_int(reward, 0),
+    }
+    full = dict(base)
+    full["level"] = _safe_int(stage_index, 0) + 1
+    full["recipient_user_id"] = _safe_int(user_id, 0)
+    if mode:
+        full["mode"] = str(mode)
+    if balance_after is not None:
+        full["balance_after"] = _safe_int(balance_after, 0)
+    for payload in (full, base):
+        try:
+            supabase.table(LOVE_LOG_TABLE).insert(dict(payload)).execute()
+            return True
+        except Exception as exc:  # noqa: BLE001 — журнал не критичен для награды
+            logger.info("Журнал наград не записался (%s): %s", LOVE_LOG_TABLE, exc)
+    return False
 
 
 # Задача 84: страховка в памяти процесса. Если база не даёт записать ни журнал,
@@ -1484,11 +1518,11 @@ def claim_rewards_after_action(supabase, relationship, previous_score, new_score
     if stage_crossed_any(previous_score, new_score) and relationship:
         row = dict(relationship)
         row["love"] = max(_safe_int(previous_score, 0), _safe_int(new_score, 0))
-        granted.extend(claim_stage_rewards(supabase, row) or [])
+        granted.extend(_grant_pair_rewards(supabase, row) or [])
     return granted
 
 
-def claim_stage_rewards(supabase, relationship) -> list:
+def _grant_pair_rewards(supabase, relationship) -> list:
     """Награды за достигнутые этапы: каждому партнёру, ровно один раз на этап.
 
     Задача 83: начисление персональное — своя отметка на игрока.
@@ -1579,7 +1613,9 @@ def claim_stage_rewards(supabase, relationship) -> list:
                                    index, partner_id, relationship_id)
                     continue
                 member_paid.setdefault(partner_id, set()).add(index)
-                log_reward(supabase, relationship_id, partner_id, index, reward)
+                log_reward(supabase, relationship_id, partner_id, index, reward,
+                           balance_after=balance_of(supabase, partner_id),
+                           mode="pair")
                 _memory_mark_paid(relationship_id, partner_id, index)
                 _remember_stage(supabase, relationship_id, index)
                 # И фиксируем выплату в строке пары: она и есть «цикл».
@@ -1602,7 +1638,9 @@ def claim_stage_rewards(supabase, relationship) -> list:
                     continue
                 # Даже в старой схеме пишем, КОМУ пришли деньги: иначе сообщения
                 # «награда каждому» уходят тому, кто её не получил.
-                log_reward(supabase, relationship_id, partner_id, index, reward)
+                log_reward(supabase, relationship_id, partner_id, index, reward,
+                           balance_after=balance_of(supabase, partner_id),
+                           mode="pair")
                 _memory_mark_paid(relationship_id, partner_id, index)
                 _cycle_remember(supabase, "relationships", relationship,
                                 partner_id, index)
@@ -1856,7 +1894,7 @@ def solo_paid_stages(supabase, user_id) -> set:
     return {_safe_int(row.get("stage"), -1) for row in (res.data or [])}
 
 
-def claim_solo_stage_rewards(supabase, user_id, score) -> list:
+def _grant_solo_rewards(supabase, user_id, score) -> list:
     """Награды за этапы одиночке: один человек, ровно один раз на этап.
 
     Задача 84: та же защита, что в паре — отметка о выплате больше не может
@@ -1890,10 +1928,41 @@ def claim_solo_stage_rewards(supabase, user_id, score) -> list:
                            index, uid)
             continue
         already.add(index)
-        log_reward(supabase, 0, uid, index, stage.get("reward"))
+        log_reward(supabase, 0, uid, index, stage.get("reward"),
+                   balance_after=balance_of(supabase, uid), mode="solo")
         _memory_mark_paid(0, uid, index)
         _cycle_remember(supabase, SOLO_LOVE_TABLE, cycle_row, None, index,
                         match={"user_id": uid})
         granted.append({"stage": index, "title": stage["title"],
                         "reward": stage["reward"]})
     return granted
+
+
+# ============ ЕДИНАЯ ТОЧКА ВЫДАЧИ (ТЗ «Система любви») ============
+# ТЗ: «сделать одну функцию grantLevelReward, которая проверяет уровень,
+# начисляет приз, сохраняет событие и вызывается из одного места».
+def grant_level_rewards(supabase, relationship=None, user_id=None, score=None) -> list:
+    """Выдать все недоплаченные награды за уровни. Одна точка на весь бот.
+
+    Пара — передаём `relationship` (строка из relationships). Одинокий —
+    `user_id` (+ `score`, если он уже известен; иначе перечитываем solo_love).
+    Возвращает события {"stage", "title", "reward", "user_id"}: по ним бот
+    отправляет ровно одно поздравление на каждый новый уровень.
+    """
+    if relationship:
+        return _grant_pair_rewards(supabase, relationship)
+    if user_id is None:
+        return []
+    if score is None:
+        score = _safe_int(solo_cycle_row(supabase, user_id).get("love"), 0)
+    return _grant_solo_rewards(supabase, user_id, score)
+
+
+def claim_stage_rewards(supabase, relationship) -> list:
+    """Совместимость: старые вызовы идут через grant_level_rewards."""
+    return grant_level_rewards(supabase, relationship=relationship)
+
+
+def claim_solo_stage_rewards(supabase, user_id, score) -> list:
+    """Совместимость: старые вызовы идут через grant_level_rewards."""
+    return grant_level_rewards(supabase, user_id=user_id, score=score)

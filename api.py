@@ -8899,7 +8899,8 @@ async def love_state(data: UserAuth):
                                            balance=_safe_int((_db_user(uid) or {}).get("coins"), None))
                 for stage in granted
             ]
-            await _love_stage_dm({"user_a": uid}, granted)
+            # ТЗ «Система любви»: никаких личных сообщений — только окно в
+            # Mini App и текст в чате, где пишут команды (его шлёт бот).
         return state
     # Пара: та же страховка через общую таблицу наград.
     row = _love_relationship_for(uid)
@@ -8929,7 +8930,6 @@ async def love_state(data: UserAuth):
                                            balance=_safe_int((_db_user(uid) or {}).get("coins"), None))
                 for stage in my_rewards
             ]
-            await _love_stage_dm(row, granted)
     return state
 
 
@@ -8989,52 +8989,6 @@ def _granted_for(granted, user_id) -> list:
     """Список наград конкретного игрока."""
     return [item for item in (granted or []) if _granted_for_user(item, user_id)]
 
-
-async def _love_stage_dm(row, granted) -> None:
-    """Поздравление каждому партнёру: «вы перешли на N уровень, вот награда».
-
-    Задача 81: раньше здесь была сухая строка «Вы достигли 2 уровня отношений —
-    каждому участнику +1000» без «поздравляем», без нового баланса и без
-    следующего уровня. Теперь тот же красивый текст, что и в чате.
-
-    Вызывается и из Mini App (`/api/love_state`), и из бота — но в базе
-    love_stage_rewards этап отмечается до начисления, поэтому «granted»
-    приходит только один раз, и дублей сообщений не будет.
-    """
-    if not row or not granted:
-        return
-    partners = []
-    for key in ("user_a", "user_b"):
-        uid = _safe_int(row.get(key), 0)
-        if uid > 0 and uid not in partners:
-            partners.append(uid)
-    for uid in partners:
-        partner_id = next((other for other in partners if other != uid), None)
-        partner_name = ""
-        if partner_id:
-            try:
-                partner_row = _db_user(partner_id) or {}
-                partner_name = str(partner_row.get("username") or "")
-            except Exception:  # noqa: BLE001
-                partner_name = ""
-            if partner_name:
-                partner_name = "@" + partner_name.lstrip("@")
-        balance = None
-        try:
-            balance = _safe_int((_db_user(uid) or {}).get("coins"), None)
-        except Exception:  # noqa: BLE001
-            balance = None
-        # Задача 83: каждому — только его награды.
-        mine = _granted_for(granted, uid)
-        if not mine:
-            continue
-        blocks = [celebration_text(stage, stage.get("reward"),
-                                   partner_name=partner_name, balance=balance,
-                                   next_stage=_next_stage_public_http(stage))
-                  for stage in mine]
-        text = "\n\n".join(blocks)
-        text += "\n\n<i>Коины уже на балансе — забирать не нужно.</i>"
-        await _send_user_dm(uid, text)
 
 # ==================== ИГРОВЫЕ МОМЕНТЫ ПРОФИЛЯ (задача 74) ====================
 # Заказчик: «профиль — это профиль». В профиле нужны маленькие факты про

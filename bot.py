@@ -3666,20 +3666,10 @@ async def settle_solo_rewards(user_id) -> list:
     except Exception as exc:  # noqa: BLE001
         logger.warning("Одиночные награды игрока %s не выданы: %s", user_id, exc)
         return []
-    granted = [item for item in (granted or []) if int(item.get("reward") or 0) > 0]
-    if granted:
-        try:
-            balance = await _stage_brand_new_balance(user_id)
-            for stage in granted:
-                await bot.send_message(
-                    user_id,
-                    celebration_text(stage, stage.get("reward"), solo=True,
-                                     balance=balance,
-                                     next_stage=_next_stage_public(stage)),
-                    parse_mode="HTML")
-        except Exception as exc:  # noqa: BLE001 — игрок мог не писать боту
-            logger.info("Сообщение о одиночных наградах %s не ушло: %s", user_id, exc)
-    return granted
+    # ТЗ «Система любви»: поздравления — ТОЛЬКО в чат, где пишут команды.
+    # Никаких личных сообщений: здесь только начисляем, а текст отправляет
+    # вызывающая команда (РП-действие, «награды», «любовь инфа»).
+    return [item for item in (granted or []) if int(item.get("reward") or 0) > 0]
 
 
 # Разрыв: `-любовь` (основная команда с задачи 44), плюс `-отны`, `-отн`,
@@ -3937,15 +3927,20 @@ async def cmd_love_rewards(message: Message):
             got = await asyncio.to_thread(claim_stage_rewards, supabase, row)
             got = [x for x in got if int(x.get("reward") or 0) > 0]
             caught_up = sum(int(x.get("reward") or 0) for x in _granted_for(got, uid))
-            if got:
-                await _notify_stage_rewards(row, uid, got)
+            mine = [item for item in _granted_for(got, uid)
+                    if int(item.get("reward") or 0) > 0]
+            if mine:
+                # ТЗ «Система любви»: поздравление — в этот же чат, одно на уровень.
+                await _send_celebrations(message, mine, uid=uid)
         except Exception as exc:  # noqa: BLE001
             logger.warning("Догон наград при команде «награды» не сработал: %s", exc)
     else:
         try:
             score = await get_solo_love(uid)
-            caught_up = sum(int(x.get("reward") or 0)
-                            for x in await settle_solo_rewards(uid))
+            solo_got = await settle_solo_rewards(uid)
+            caught_up = sum(int(x.get("reward") or 0) for x in solo_got)
+            if solo_got:
+                await _send_celebrations(message, solo_got, solo=True, uid=uid)
         except Exception as exc:  # noqa: BLE001
             logger.warning("Догон одиночных наград не сработал: %s", exc)
 
@@ -4068,8 +4063,12 @@ async def cmd_love_info(message: Message):
         try:
             got = await asyncio.to_thread(claim_stage_rewards, supabase, row)
             got = [item for item in got if int(item.get("reward") or 0) > 0]
-            if got:
-                await _notify_stage_rewards(row, target_id, got)
+            mine = [item for item in _granted_for(got, target_id)
+                    if int(item.get("reward") or 0) > 0]
+            if mine and str(target_id) == str(viewer_id):
+                # Поздравление — в чат команды (никаких личек). Админу, который
+                # смотрит чужую пару, чужое поздравление не показываем.
+                await _send_celebrations(message, mine, uid=target_id)
         except Exception as exc:  # noqa: BLE001 — инфо важнее догона
             logger.warning("Догон наград пары %s не сработал: %s", row.get("id"), exc)
         partner_id = _partner_of(row, target_id)
@@ -4488,68 +4487,6 @@ def _granted_for(granted, user_id) -> list:
     return [item for item in (granted or []) if _granted_for_user(item, user_id)]
 
 
-async def _notify_stage_rewards(row, actor_id, granted, skip_user=None) -> None:
-    """Поздравление КАЖДОМУ участнику пары + награда за новый уровень (задача 81).
-
-    Заказчик: «сделай красивый текст поздравительный — ты перешёл на новый
-    уровень, вот тебе награда; награда выдаётся обоим, как только уровень
-    повышается у пары». Начисление делает love.claim_stage_rewards (КАЖДОМУ
-    партнёру), здесь — красивое сообщение и в чат, и в личку.
-    """
-    if not row or not granted:
-        return
-    partners = []
-    for key in ("user_a", "user_b"):
-        try:
-            uid = int(row.get(key))
-        except (TypeError, ValueError):
-            continue
-        if uid > 0 and uid not in partners:
-            partners.append(uid)
-    for uid in partners:
-        # Автор действия уже увидел поздравление в чате (как у одиночек) —
-        # второй такой же текст в личку ему не нужен.
-        if skip_user is not None and str(uid) == str(skip_user):
-            continue
-        # Задача 83: каждому — только то, что получил он сам.
-        mine = _granted_for(granted, uid)
-        if not mine:
-            continue
-        partner_id = next((other for other in partners if other != uid), None)
-        partner_name = ""
-        if partner_id:
-            # Задача 105: имя берём из общего кэша имён — раньше здесь был
-            # `get_user`, который при несовпадении типа user_id создавал ещё
-            # одну (пустую) строку профиля прямо в момент начисления.
-            try:
-                partner_name = await _player_name(partner_id)
-            except Exception:  # noqa: BLE001
-                partner_name = ""
-            if partner_name and not partner_name.startswith("id"):
-                partner_name = "@" + partner_name.lstrip("@")
-            else:
-                partner_name = ""
-        # Один уровень — одно поздравление, даже если он попал в список дважды.
-        unique, seen = [], set()
-        for stage in mine:
-            key = (stage.get("index", stage.get("stage")), stage.get("title"))
-            if key in seen:
-                continue
-            seen.add(key)
-            unique.append(stage)
-        final_balance = await _stage_brand_new_balance(uid)
-        for stage, balance in zip(unique, _balances_per_stage(unique, final_balance)):
-            # Баланс — на момент именно этого уровня (задача 105/107).
-            text = celebration_text(stage, stage.get("reward"),
-                                    partner_name=partner_name,
-                                    balance=balance,
-                                    next_stage=_next_stage_public(stage))
-            try:
-                await bot.send_message(uid, text, parse_mode="HTML")
-            except Exception as exc:  # noqa: BLE001 — игрок мог не писать боту
-                logger.info("Не удалось написать о награде за этап игроку %s: %s", uid, exc)
-
-
 # ==================== ПОЛ ИГРОКА (задача 105) ====================
 # Порядок из ТЗ:
 #   1) пол, указанный игроком в настройках профиля (users.gender, ставит
@@ -4792,15 +4729,8 @@ async def pair_rp_action(message: Message, action: str, meta: dict, row,
     # перешагнул.
     if my_rewards:
         await _send_celebrations(message, my_rewards, uid=actor_id)
-    # Задача 105: поздравления уходят ОБОИМ, даже если автору в этот раз ничего
-    # не досталось (например, он уже получал этот уровень, а партнёр — нет).
-    if granted:
-        # Автор уже увидел своё поздравление в чате — личку ему не дублируем.
-        # Если же ему в этот раз ничего не пришло (уровень был оплачен раньше),
-        # пусть получит сообщение: иначе выглядит, будто награду дали только
-        # партнёру.
-        await _notify_stage_rewards(row, actor_id, granted,
-                                    skip_user=actor_id if my_rewards else None)
+    # ТЗ «Система любви»: одно поздравление — одно сообщение в этом же чате.
+    # Личных сообщений нет; партнёр увидит это же сообщение в общем чате.
 
 
 async def solo_rp_action(message: Message, action: str, meta: dict,
