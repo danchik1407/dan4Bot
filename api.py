@@ -8662,8 +8662,13 @@ RELATIONSHIPS_TABLE = "relationships"
 def _love_relationship_for(user_id):
     """Активные отношения игрока или None. Ошибка базы = None (не ломаем профиль)."""
     try:
-        res = (supabase.table(RELATIONSHIPS_TABLE).select("*")
-               .eq("status", "active").execute())
+        # Задача 106 (правка 2): регистр статуса не важен («Active» тоже пара).
+        try:
+            res = (supabase.table(RELATIONSHIPS_TABLE).select("*")
+                   .ilike("status", "active").execute())
+        except Exception:  # noqa: BLE001 — старый клиент: обычное сравнение
+            res = (supabase.table(RELATIONSHIPS_TABLE).select("*")
+                   .eq("status", "active").execute())
     except Exception:
         return None
     for row in (res.data or []):
