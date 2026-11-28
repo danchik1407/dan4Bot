@@ -4578,43 +4578,18 @@ def _rp_text(message: Message, key: str, meta: dict, target_id=None,
     return head + rp_self_text(key, actor_gender)
 
 
-def _balances_per_stage(stages, final_balance):
-    """Баланс на момент КАЖДОГО уровня: финальный минус награды за следующие.
+def _celebration_summary(stages):
+    """(верхний уровень, сумма наград) для ОДНОГО сообщения о переходе.
 
-    Заказчик (задача 107): при прыжке через несколько уровней два
-    поздравления показывали одно и то же «Теперь на балансе» — выглядело так,
-    будто деньги не пришли. Баланс читается после всех начислений действия,
-    поэтому для каждого сообщения вычитаем награды, которые придут позже.
+    Схлопывает повторы, отбрасывает нулевые награды и возвращает самый высокий
+    достигнутый уровень плюс сумму всех начисленных за это событие наград.
+    Ровно этого требует ТЗ: «одно сообщение, и всё; перешёл с 2 на 3 — пишем
+    только про 3».
     """
-    after_totals = []
-    running = 0
-    for stage in reversed(list(stages or [])):
-        after_totals.append(running)
-        running += int(stage.get("reward") or 0)
-    after_totals.reverse()
-    result = []
-    for after in after_totals:
-        if final_balance is None:
-            result.append(None)
-        else:
-            result.append(max(0, int(final_balance) - int(after)))
-    return result
-
-
-async def _send_celebrations(message: Message, stages, balance=None,
-                             solo: bool = False, uid=None):
-    """Каждый новый уровень — отдельным сообщением (ТЗ 104).
-
-    Задача 105: «при прыжке через несколько уровней каждая награда отдельным
-    сообщением, баланс в сообщении — реальный, сразу после начисления».
-    Задача 107: баланс читаем один раз (он уже после всех начислений) и для
-    каждого сообщения вычитаем награды за следующие уровни — иначе два
-    поздравления показывали одно и то же число, будто деньги не пришли.
-    """
-    # Один и тот же уровень — одно поздравление (даже если в списке он
-    # случайно оказался дважды).
     unique, seen = [], set()
     for stage in stages or []:
+        if not isinstance(stage, dict):
+            continue
         if int(stage.get("reward") or 0) <= 0:
             continue
         key = (stage.get("index", stage.get("stage")), stage.get("title"))
@@ -4622,20 +4597,41 @@ async def _send_celebrations(message: Message, stages, balance=None,
             continue
         seen.add(key)
         unique.append(stage)
-    stages = unique
+    if not unique:
+        return None, 0
+    unique.sort(key=lambda item: _love_int(item.get("index", item.get("stage"))) or 0)
+    total = sum(int(item.get("reward") or 0) for item in unique)
+    return unique[-1], total
+
+
+async def _send_celebrations(message: Message, stages, balance=None,
+                             solo: bool = False, uid=None):
+    """РОВНО ОДНО сообщение о переходе уровня — в этом же чате.
+
+    Заказчик (задача 108, правка): «почему сообщения два раза приходят».
+    При прыжке через несколько уровней бот присылал по сообщению на каждый
+    уровень (2-й, 3-й…), и это читалось как дубль. ТЗ: «при переходе уровня —
+    одно сообщение, и всё; перешёл с 2 на 3 — пишем только про 3».
+
+    Теперь на одно событие — одно сообщение: про САМЫЙ ВЫСОКИЙ достигнутый
+    уровень, с суммой всех наград, начисленных за это событие, и итоговым
+    балансом. Личных сообщений нет.
+    """
+    top, total = _celebration_summary(stages)
+    if top is None:
+        return
     final_balance = balance
     if uid is not None:
         fresh = await _stage_brand_new_balance(uid)
         if fresh is not None:
             final_balance = fresh
-    for stage, shown_balance in zip(stages, _balances_per_stage(stages, final_balance)):
-        text = celebration_text(stage, stage.get("reward"), solo=solo,
-                                balance=shown_balance,
-                                next_stage=_next_stage_public(stage, solo))
-        try:
-            await message.answer(text, parse_mode="HTML")
-        except Exception as exc:  # noqa: BLE001 — чат мог быть закрыт
-            logger.info("Поздравление об уровне не отправилось: %s", exc)
+    text = celebration_text(top, total, solo=solo,
+                            balance=final_balance,
+                            next_stage=_next_stage_public(top, solo))
+    try:
+        await message.answer(text, parse_mode="HTML")
+    except Exception as exc:  # noqa: BLE001 — чат мог быть закрыт
+        logger.info("Поздравление об уровне не отправилось: %s", exc)
 
 
 @dp.message(F.text.func(lambda t: rp_action_for(strip_prefix(t))[0] is not None))
