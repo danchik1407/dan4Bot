@@ -30,7 +30,6 @@ from love import (
     claim_rewards_after_action,
     relationship_key,
     reset_pair_rewards,
-    stages_crossed,
     paid_stage_indexes,
     action_progress_text,
     LOVE_ACTION_COOLDOWN_DEFAULT,
@@ -4671,14 +4670,37 @@ async def _send_celebrations(message: Message, stages, balance=None,
     Поэтому баланс перечитываем ПЕРЕД каждым сообщением, а не один раз на
     весь список: иначе во втором поздравлении была бы старая сумма.
     """
-    for stage in stages:
+    # Один и тот же уровень — одно поздравление (даже если в списке он
+    # случайно оказался дважды).
+    unique, seen = [], set()
+    for stage in stages or []:
         if int(stage.get("reward") or 0) <= 0:
             continue
-        shown_balance = balance
-        if uid is not None:
-            fresh = await _stage_brand_new_balance(uid)
-            if fresh is not None:
-                shown_balance = fresh
+        key = (stage.get("index", stage.get("stage")), stage.get("title"))
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(stage)
+    stages = unique
+    # Баланс в каждом сообщении — «сейчас», то есть после ВСЕХ начислений этого
+    # действия. Если уровней сразу несколько, из него вычитаем награды за
+    # следующие уровни: иначе два поздравления показывали одно и то же число
+    # (заказчик: «какого хуя тут одно и то же»).
+    after_totals = []
+    running = 0
+    for stage in reversed(stages):
+        after_totals.append(running)
+        running += int(stage.get("reward") or 0)
+    after_totals.reverse()
+    final_balance = balance
+    if uid is not None:
+        fresh = await _stage_brand_new_balance(uid)
+        if fresh is not None:
+            final_balance = fresh
+    for stage, after in zip(stages, after_totals):
+        shown_balance = final_balance
+        if shown_balance is not None:
+            shown_balance = max(0, int(shown_balance) - int(after))
         text = celebration_text(stage, stage.get("reward"), solo=solo,
                                 balance=shown_balance,
                                 next_stage=_next_stage_public(stage, solo))
@@ -4761,7 +4783,6 @@ async def pair_rp_action(message: Message, action: str, meta: dict, row,
         # начислит любовь повторно.
         await love_cooldown_touch(actor_id, action)
         gain = love_gain()
-        before_score = _love_int(row.get("love")) or 0
         new_score, granted, saved = await add_love_points(row, gain)
         if not saved:
             await love_cooldown_clear(actor_id, action)
@@ -4773,26 +4794,13 @@ async def pair_rp_action(message: Message, action: str, meta: dict, row,
         parse_mode="HTML")
     my_rewards = [item for item in _granted_for(granted, actor_id)
                   if int(item.get("reward") or 0) > 0]
+    # Заказчик (правка 3): «чтобы повторно те уровни, которые прошли, не
+    # появлялись вновь». Поэтому поздравление — ТОЛЬКО за уровни, деньги за
+    # которые начислены прямо сейчас (granted этого действия). Ранее
+    # оплаченные уровни не показываем никогда, даже если счёт пары снова их
+    # перешагнул.
     if my_rewards:
         await _send_celebrations(message, my_rewards, uid=actor_id)
-    else:
-        # Задача 106 (правка 2): «одиночке приз показывают, а в отношениях —
-        # нет». Уровень мог быть оплачен догоном в апке за секунду до действия,
-        # и тогда чат молчал, хотя деньги пришли. Показываем поздравление в
-        # чате всегда, когда пара перешагнула уровень, — но только за те
-        # уровни, деньги за которые реально начислены этому игроку.
-        try:
-            crossed = stages_crossed(before_score, new_score)
-            if crossed:
-                paid_now = await asyncio.to_thread(
-                    paid_stage_indexes, supabase, row, actor_id)
-                shown = [stage for stage in crossed
-                         if _love_int(stage.get("index")) in paid_now]
-                if shown:
-                    await _send_celebrations(message, shown, uid=actor_id)
-        except Exception as exc:  # noqa: BLE001 — прогресс важнее поздравления
-            logger.info("Поздравление о уровне пары %s не показано: %s",
-                        row.get("id"), exc)
     # Задача 105: поздравления уходят ОБОИМ, даже если автору в этот раз ничего
     # не досталось (например, он уже получал этот уровень, а партнёр — нет).
     if granted:
