@@ -1540,8 +1540,10 @@ def _grant_pair_rewards(supabase, relationship, previous_score=None) -> list:
     заплатить дважды; если её поставить нельзя, платим всё равно (лучше
     награда без отметки, чем игрок без награды).
 
-    Уровни платим за всё, что пара прошла: от 2-го до текущего, а долг по
-    текущей паре закрываем на любом значении Love (см. love_rewards_gap).
+    ТЗ «Система любви»: платим ТОЛЬКО за уровни перехода
+    `(прошлый счёт, новый счёт]` и только этой паре. Без прошлого счёта
+    (заход в апку, «награды», «любовь инфа») не платим вообще — никаких
+    задолженностей и никаких «начислений всем парам».
     """
     if not relationship:
         return []
@@ -1558,9 +1560,13 @@ def _grant_pair_rewards(supabase, relationship, previous_score=None) -> list:
     # «задолженностей» за прошлые уровни: дошли до 2-го — получили 1 000,
     # дошли до 3-го — получили 3 000.
     if previous_score is None:
-        first_index = current_index          # неизвестно прошлое — только текущий
-    else:
-        first_index = stage_index(_safe_int(previous_score, 0)) + 1
+        # Переход не подтверждён (нет прошлого счёта) — не платим. Награда
+        # выдаётся ТОЛЬКО тем, кто реально перешёл уровень этим действием.
+        # Иначе при заходе в апку у всех пар разом появлялись «начисления» —
+        # заказчик: «если пара достигла уровня, бабки начисляются только им».
+        logger.debug("Пара %s: награда без прошлого счёта не выдаётся", relationship_id)
+        return []
+    first_index = stage_index(_safe_int(previous_score, 0)) + 1
     partners = []
     for key in ("user_a", "user_b"):
         uid = _safe_int(relationship.get(key), 0)
@@ -1915,9 +1921,10 @@ def _grant_solo_rewards(supabase, user_id, score, previous_score=None) -> list:
     current_index = stage_index(score, solo=True)
     # Как и в паре: платим только за уровень, перешагнутый этим событием.
     if previous_score is None:
-        first_index = current_index
-    else:
-        first_index = stage_index(_safe_int(previous_score, 0), solo=True) + 1
+        # См. пару: без подтверждённого перехода награду не выдаём.
+        logger.debug("Игрок %s: одиночная награда без прошлого счёта не выдаётся", uid)
+        return []
+    first_index = stage_index(_safe_int(previous_score, 0), solo=True) + 1
     # Задача 106: оплаченное текущего одиночного цикла лежит в самой строке
     # solo_love. Вступление в пару/расставание её обнуляет — значит в новом
     # цикле награды снова выдаются, даже если раньше он их уже забирал.
