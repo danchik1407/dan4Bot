@@ -1518,11 +1518,12 @@ def claim_rewards_after_action(supabase, relationship, previous_score, new_score
     if stage_crossed_any(previous_score, new_score) and relationship:
         row = dict(relationship)
         row["love"] = max(_safe_int(previous_score, 0), _safe_int(new_score, 0))
-        granted.extend(_grant_pair_rewards(supabase, row) or [])
+        granted.extend(_grant_pair_rewards(supabase, row,
+                                           previous_score=previous_score) or [])
     return granted
 
 
-def _grant_pair_rewards(supabase, relationship) -> list:
+def _grant_pair_rewards(supabase, relationship, previous_score=None) -> list:
     """Награды за достигнутые этапы: каждому партнёру, ровно один раз на этап.
 
     Задача 83: начисление персональное — своя отметка на игрока.
@@ -1552,6 +1553,14 @@ def _grant_pair_rewards(supabase, relationship) -> list:
     relationship_id = relationship_key(relationship)
     score = _safe_int(relationship.get("love"), 0)
     current_index = stage_index(score)
+    # ТЗ «Система любви»: награда начисляется СРАЗУ при достижении уровня и
+    # только за тот уровень, который перешагнули этим событием. Никаких
+    # «задолженностей» за прошлые уровни: дошли до 2-го — получили 1 000,
+    # дошли до 3-го — получили 3 000.
+    if previous_score is None:
+        first_index = current_index          # неизвестно прошлое — только текущий
+    else:
+        first_index = stage_index(_safe_int(previous_score, 0)) + 1
     partners = []
     for key in ("user_a", "user_b"):
         uid = _safe_int(relationship.get(key), 0)
@@ -1581,8 +1590,8 @@ def _grant_pair_rewards(supabase, relationship) -> list:
         # Задача 72: 1-й уровень не оплачивается — платить нечего.
         if not stage_is_paid(stage):
             continue
-        if index > current_index:
-            continue          # пара до этого уровня ещё не дошла
+        if index > current_index or index < first_index:
+            continue          # только уровень(и) этого перехода
         reward = int(stage.get("reward") or 0)
         if per_player:
             for partner_id in partners:
@@ -1751,7 +1760,7 @@ def add_solo_love(supabase, user_id, amount: int) -> tuple:
     saved = solo_state(supabase, uid)["love"]
     if saved < new_score:
         return saved, []
-    return saved, claim_solo_stage_rewards(supabase, uid, saved)
+    return saved, _grant_solo_rewards(supabase, uid, saved, previous_score=current)
 
 
 def solo_saved(supabase, user_id, expected: int) -> bool:
@@ -1894,7 +1903,7 @@ def solo_paid_stages(supabase, user_id) -> set:
     return {_safe_int(row.get("stage"), -1) for row in (res.data or [])}
 
 
-def _grant_solo_rewards(supabase, user_id, score) -> list:
+def _grant_solo_rewards(supabase, user_id, score, previous_score=None) -> list:
     """Награды за этапы одиночке: один человек, ровно один раз на этап.
 
     Задача 84: та же защита, что в паре — отметка о выплате больше не может
@@ -1904,6 +1913,11 @@ def _grant_solo_rewards(supabase, user_id, score) -> list:
     if uid <= 0:
         return []
     current_index = stage_index(score, solo=True)
+    # Как и в паре: платим только за уровень, перешагнутый этим событием.
+    if previous_score is None:
+        first_index = current_index
+    else:
+        first_index = stage_index(_safe_int(previous_score, 0), solo=True) + 1
     # Задача 106: оплаченное текущего одиночного цикла лежит в самой строке
     # solo_love. Вступление в пару/расставание её обнуляет — значит в новом
     # цикле награды снова выдаются, даже если раньше он их уже забирал.
@@ -1916,7 +1930,8 @@ def _grant_solo_rewards(supabase, user_id, score) -> list:
     for stage in SOLO_STAGES:
         index = _safe_int(stage.get("index"), -1)
         # Задача 72: 1-й уровень не оплачивается и в одиночной ветке.
-        if not stage_is_paid(stage) or index > current_index or index in already:
+        if (not stage_is_paid(stage) or index > current_index
+                or index < first_index or index in already):
             continue
         marked = _mark_ignoring_duplicate(supabase, SOLO_REWARDS_TABLE,
                                          {"user_id": uid, "stage": index})
@@ -1941,7 +1956,8 @@ def _grant_solo_rewards(supabase, user_id, score) -> list:
 # ============ ЕДИНАЯ ТОЧКА ВЫДАЧИ (ТЗ «Система любви») ============
 # ТЗ: «сделать одну функцию grantLevelReward, которая проверяет уровень,
 # начисляет приз, сохраняет событие и вызывается из одного места».
-def grant_level_rewards(supabase, relationship=None, user_id=None, score=None) -> list:
+def grant_level_rewards(supabase, relationship=None, user_id=None, score=None,
+                        previous_score=None) -> list:
     """Выдать все недоплаченные награды за уровни. Одна точка на весь бот.
 
     Пара — передаём `relationship` (строка из relationships). Одинокий —
@@ -1950,12 +1966,12 @@ def grant_level_rewards(supabase, relationship=None, user_id=None, score=None) -
     отправляет ровно одно поздравление на каждый новый уровень.
     """
     if relationship:
-        return _grant_pair_rewards(supabase, relationship)
+        return _grant_pair_rewards(supabase, relationship, previous_score)
     if user_id is None:
         return []
     if score is None:
         score = _safe_int(solo_cycle_row(supabase, user_id).get("love"), 0)
-    return _grant_solo_rewards(supabase, user_id, score)
+    return _grant_solo_rewards(supabase, user_id, score, previous_score)
 
 
 def claim_stage_rewards(supabase, relationship) -> list:
