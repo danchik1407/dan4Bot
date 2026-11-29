@@ -4578,13 +4578,14 @@ def _rp_text(message: Message, key: str, meta: dict, target_id=None,
     return head + rp_self_text(key, actor_gender)
 
 
-def _celebration_summary(stages):
-    """(верхний уровень, сумма наград) для ОДНОГО сообщения о переходе.
+def _celebration_top(stages):
+    """Самый высокий достигнутый уровень для ОДНОГО сообщения о переходе.
 
-    Схлопывает повторы, отбрасывает нулевые награды и возвращает самый высокий
-    достигнутый уровень плюс сумму всех начисленных за это событие наград.
-    Ровно этого требует ТЗ: «одно сообщение, и всё; перешёл с 2 на 3 — пишем
-    только про 3».
+    Схлопывает повторы и отбрасывает нулевые награды. Сумма приза НЕ
+    складывается: у каждого уровня свой приз (заказчик: «на 3 уровне должно
+    было дать 3 000, а дало 4 000 — плюсоваться они не должны»). Если за одно
+    событие начислено несколько уровней, в сообщении — верхний уровень и его
+    собственный приз.
     """
     unique, seen = [], set()
     for stage in stages or []:
@@ -4598,10 +4599,9 @@ def _celebration_summary(stages):
         seen.add(key)
         unique.append(stage)
     if not unique:
-        return None, 0
+        return None
     unique.sort(key=lambda item: _love_int(item.get("index", item.get("stage"))) or 0)
-    total = sum(int(item.get("reward") or 0) for item in unique)
-    return unique[-1], total
+    return unique[-1]
 
 
 async def _send_celebrations(message: Message, stages, balance=None,
@@ -4614,10 +4614,10 @@ async def _send_celebrations(message: Message, stages, balance=None,
     одно сообщение, и всё; перешёл с 2 на 3 — пишем только про 3».
 
     Теперь на одно событие — одно сообщение: про САМЫЙ ВЫСОКИЙ достигнутый
-    уровень, с суммой всех наград, начисленных за это событие, и итоговым
-    балансом. Личных сообщений нет.
+    уровень, с призом ИМЕННО этого уровня (без сложения с предыдущими) и
+    итоговым балансом. Личных сообщений нет.
     """
-    top, total = _celebration_summary(stages)
+    top = _celebration_top(stages)
     if top is None:
         return
     final_balance = balance
@@ -4625,7 +4625,8 @@ async def _send_celebrations(message: Message, stages, balance=None,
         fresh = await _stage_brand_new_balance(uid)
         if fresh is not None:
             final_balance = fresh
-    text = celebration_text(top, total, solo=solo,
+    # Приз — ровно за этот уровень, без сложения с предыдущими (ТЗ, п.1).
+    text = celebration_text(top, top.get("reward"), solo=solo,
                             balance=final_balance,
                             next_stage=_next_stage_public(top, solo))
     try:
