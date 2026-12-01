@@ -89,7 +89,7 @@ async def _http_json(url, method: str = "GET", params=None, payload=None, timeou
 
 # Номер сборки: по нему из /api/health видно, что на сервисе НЕ старый код.
 # Если после деплоя здесь прежнее значение — Render ещё не перезапустился.
-API_BUILD = "2026-10-27-task109-inventory-nicks-rp"
+API_BUILD = "2026-10-27-task110-upgrade-fx-restock"
 
 # Момент старта процесса. По нему видно, что сервис только что «проснулся»:
 # Render на бесплатном тарифе усыпляет Web Service через 15 минут без входящих
@@ -1954,8 +1954,14 @@ UPGRADE_ITEM_TITLES = {"capsule": "Обычная капсула", "uniq_capsule
                        "ruby": "Рубиновая капсула", "diamond": "Алмазная капсула",
                        "galactic": "Галактическая капсула", "malachite": "Малахитовая капсула",
                        "emerald": "Изумрудная капсула"}
-UPGRADE_SOURCES = ("coin",) + tuple(UPGRADE_ITEM_PRICES)
+# Задача 110: капсулы больше НЕЛЬЗЯ ставить в апгрейд (заказчик: «пусть копят
+# капсулы, а не сливают их в казино — скоро их можно будет открывать»).
+# Ставка — только коины; капсулы остаются целью апгрейда (коины → капсула),
+# но «сжечь» их как ставку больше нельзя ни из клиента, ни прямым запросом.
+UPGRADE_SOURCES = ("coin",)
 UPGRADE_TARGETS = ("coin",) + tuple(UPGRADE_ITEM_PRICES)
+UPGRADE_CAPSULE_BET_ERROR = ("Капсулы в апгрейд не ставятся — их нельзя сжигать. "
+                             "Копи их: скоро их можно будет открывать.")
 
 
 # ==================== ИГРОВЫЕ МОМЕНТЫ ПРОФИЛЯ (задача 74) ====================
@@ -6038,6 +6044,10 @@ def _upgrade_normalize_request(data: "UpgradeAction") -> tuple[str, int, str, st
     старый закешированный — bet_type / amount|quantity / target_multiplier.
     """
     source = (data.item_from or data.bet_type or "").strip().lower()
+    # Старая версия аппки (или прямой запрос) может прислать капсулу ставкой —
+    # отвечаем человеческим текстом, а не «неизвестный предмет».
+    if source in UPGRADE_ITEM_PRICES:
+        raise HTTPException(status_code=400, detail=UPGRADE_CAPSULE_BET_ERROR)
     if source not in UPGRADE_SOURCES:
         raise HTTPException(status_code=400, detail="Неизвестный предмет для апгрейда")
 

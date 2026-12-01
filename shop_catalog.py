@@ -30,6 +30,10 @@ PURCHASES_TABLE = "shop_purchases"
 
 # Каталог. total_limit — общий тираж на весь мир (как у NFT): когда сток кончился,
 # карточка исчезает из магазина навсегда. daily_limit — старый дневной лимит.
+# Задача 110: заказчик попросил досыпать тираж — рубиновых +100, алмазных +50,
+# галактических +12 (было 100 / 50 / 10). Цена и пассивный доход не меняются.
+# Рост лимита сам по себе НЕ досыпает остаток в базе: это делает
+# `ensure_stock_rows` (см. `_restock_existing`), поэтому деплой кода = ресток.
 # Сколько коинов в час приносит одна капсула каждого типа. Общая таблица для
 # api (начисление пассивки) и бота (`!аурапрофиль`) — задача 106.
 PASSIVE_INCOME_RATES = {
@@ -69,7 +73,7 @@ SHOP_ITEMS = {
         "emoji": "♦️",
         "price": 1000,
         "daily_limit": None,
-        "total_limit": 100,
+        "total_limit": 200,
         "admin_only": False,
         "shop_image": "cap_shop_ruby.png",
         "inventory_image": "inv_ruby.png",
@@ -80,7 +84,7 @@ SHOP_ITEMS = {
         "emoji": "💎",
         "price": 5000,
         "daily_limit": 5,
-        "total_limit": 50,
+        "total_limit": 100,
         "admin_only": False,
         "shop_image": "cap_shop_diamond.png",
         "inventory_image": "inv_diamond.png",
@@ -91,7 +95,7 @@ SHOP_ITEMS = {
         "emoji": "🌌",
         "price": 10000,
         "daily_limit": None,
-        "total_limit": 10,
+        "total_limit": 22,
         "admin_only": False,
         "shop_image": "cap_shop_galactic.png",
         "inventory_image": "inv_galactic.png",
@@ -180,34 +184,83 @@ def _initial_stock_rows() -> list[dict]:
     ]
 
 
+def _restock_existing(supabase_client, rows) -> None:
+    """Досыпает тираж, если в каталоге тираж УВЕЛИЧИЛИ (задача 110).
+
+    Заказчик: «в магазине капсулы закончились финально — добавь ещё рубиновых
+    100, алмазных 50, галактических 12». Раньше рост `total_limit` в каталоге
+    ничего не менял: `ensure_stock_rows` создаёт только ОТСУТСТВУЮЩИЕ строки, а
+    в базе у распроданного предмета строка есть, просто `stock = 0`. Магазин
+    продолжал показывать «распродано» до ручной правки SQL.
+
+    Теперь разница (`total_limit` − `total` в строке) досыпается в остаток:
+    было 100/100 и продали всё → стало 200/200, снова 100 в продаже. Продажи не
+    «возвращаются»: прибавляем ровно разницу лимитов, поэтому повторный вызов
+    на уже досыпанной строке ничего не делает.
+    """
+    for row in rows or []:
+        item_id = str(row.get("item_id") or "")
+        item = SHOP_ITEMS.get(item_id) or {}
+        if item.get("total_limit") is None:
+            continue
+        try:
+            have_total = int(row.get("total") or 0)
+            have_stock = int(row.get("stock") or 0)
+        except (TypeError, ValueError):
+            continue
+        want_total = int(item["total_limit"])
+        if want_total <= have_total:
+            continue
+        delta = want_total - have_total
+        try:
+            # Оптимистичная проверка по total: если второй воркер успел
+            # досыпать раньше, update не сработает и тираж не удвоится.
+            (supabase_client.table(STOCK_TABLE)
+             .update({"total": want_total, "stock": have_stock + delta})
+             .eq("item_id", item_id).eq("total", have_total).execute())
+            print(f"СТОК: досыпан тираж {item_id}: {have_total}→{want_total} "
+                  f"(в продаже {have_stock + delta})", flush=True)
+        except Exception as exc:  # noqa: BLE001 — RLS/нет таблицы: не роняем магазин
+            logger.error("ОШИБКА СТОКА: не удалось досыпать тираж %s: %s. "
+                         "Примените supabase/migrations/"
+                         "20261218000000_shop_restock_ruby_diamond_galactic.sql",
+                         item_id, exc)
+
+
 def ensure_stock_rows(supabase_client) -> bool:
-    """Создаёт недостающие строки тиража. True — строки на месте, False — создать не удалось.
+    """Создаёт недостающие строки тиража и досыпает увеличенный тираж.
+
+    True — строки на месте, False — создать не удалось.
 
     Именно из-за пустой (или частично пустой) capsule_stock магазин показывал
     «Осталось: 1 000 из 1 000», а покупка отвечала «Товар распродан»: списывать
     было нечего. Поэтому результат теперь честный, а не «вроде всё ок».
+    Задача 110: плюс досыпка, если тираж в каталоге увеличили (см.
+    `_restock_existing`).
     """
     try:
-        response = supabase_client.table(STOCK_TABLE).select("item_id").execute()
+        response = supabase_client.table(STOCK_TABLE).select("item_id, stock, total").execute()
     except Exception as exc:  # noqa: BLE001 — таблицы может не быть до миграции
         logger.error("ОШИБКА СТОКА: таблица %s недоступна: %s", STOCK_TABLE, exc)
         return False
 
-    existing = {str(row.get("item_id")) for row in (response.data or [])}
+    rows = response.data or []
+    existing = {str(row.get("item_id")) for row in rows}
     missing = [row for row in _initial_stock_rows() if row["item_id"] not in existing]
-    if not missing:
-        return True
-    try:
-        supabase_client.table(STOCK_TABLE).insert(missing).execute()
-        print("СТОК: созданы недостающие строки тиража "
-              f"{[row['item_id'] for row in missing]}", flush=True)
-        return True
-    except Exception as exc:  # noqa: BLE001 — параллельный воркер мог уже вставить строки
-        logger.error("ОШИБКА СТОКА: не удалось создать строки %s: %s. "
-                     "Нужна политика RLS и гранты — "
-                     "supabase/migrations/20261106000000_stock_limits_on.sql",
-                     [row["item_id"] for row in missing], exc)
-        return False
+    ok = True
+    if missing:
+        try:
+            supabase_client.table(STOCK_TABLE).insert(missing).execute()
+            print("СТОК: созданы недостающие строки тиража "
+                  f"{[row['item_id'] for row in missing]}", flush=True)
+        except Exception as exc:  # noqa: BLE001 — параллельный воркер мог уже вставить строки
+            logger.error("ОШИБКА СТОКА: не удалось создать строки %s: %s. "
+                         "Нужна политика RLS и гранты — "
+                         "supabase/migrations/20261106000000_stock_limits_on.sql",
+                         [row["item_id"] for row in missing], exc)
+            ok = False
+    _restock_existing(supabase_client, rows)
+    return ok
 
 
 def load_stock(supabase_client) -> dict[str, int] | None:
