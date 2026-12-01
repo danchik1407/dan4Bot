@@ -477,7 +477,9 @@ let upgradeBusyTimer = null;         // сторож «кнопка залипл
 // ожиданию — считается «сколько осталось от бюджета», иначе крутка растягивалась.
 const UPGRADE_DURATION = 3000;        // бюджет всего прокрута, мс — ВСЕГДА 3 секунды
 const UPGRADE_ARROW_SPEED = 1200;     // градусов в секунду: «резко раскрутилась»
-const UPGRADE_ARROW_MIN_LAND = 700;   // минимум на затухание, если сервер ответил позже бюджета
+// Минимум торможения: даже если сервер думал дольше бюджета, стрелка не
+// «втыкается» за пол-секунды — тормозит плавно не меньше 1.2 с (задача 112).
+const UPGRADE_ARROW_MIN_LAND = 1200;
 // Сколько ждём ответ сервера до решения «сеть/сервер не ответил». Было 8 с:
 // на холодном Render (сервис просыпается 20–50 с) запрос обрывался, игрок
 // видел «Сервер не ответил», хотя ставка уже была принята и сыграна.
@@ -4964,6 +4966,31 @@ function restoreUpgradeStakePreview() {
     updateUI();
 }
 
+// Задача 112: визуальный старт раунда ОТДЕЛЬНО от сети.
+//
+// Заказчик: «прокрут 6–7 секунд, исправь». Причина была не в длительности
+// анимации, а в том, что перед ней ждали сеть: `ensureUserLoaded()` (а он
+// внутри делает до трёх попыток загрузки профиля с паузами 0.9 с и 1.8 с).
+// Пока профиль грузился, на экране не происходило ничего, и к нашим 3 с
+// добавлялись секунды ожидания. Теперь стрелка раскручивается сразу по клику,
+// а бюджет анимации считается от момента нажатия.
+function beginUpgradeRoundVisual() {
+    const token = ++upgradeSpinToken;   // всё, что прилетит от прошлых прогонов, игнорируем
+    const circle = document.getElementById('up-circle');
+    if (circle) { circle.classList.remove('win', 'lose'); circle.classList.add('spinning'); }
+    clearUpgradeNet();
+    const btn = document.getElementById('upgrade-btn');
+    if (btn) {
+        btn.disabled = true;
+        btn.classList.remove('win', 'lose');
+        btn.innerText = 'КРУТИМ...';
+    }
+    setUpgradeResult('Крутим...', 'spinning');
+    startUpgradeArrowSpin(token);
+    playSound('click');
+    return token;
+}
+
 async function startUpgrade() {
     if (upgradeBusy) return;
     if (!upgradeAccessGranted()) { updateUpgradeAccess(); return tg.showAlert(accessBlockedText()); }
@@ -4973,6 +5000,9 @@ async function startUpgrade() {
     upgradeBusy = true;
     upgradeAwaitingRestart = false;
     upgradeFetchPending = true;
+    // Бюджет анимации стартует СЕЙЧАС, а не после загрузки профиля.
+    upgradeStartedAt = Date.now();
+    const token = beginUpgradeRoundVisual();
     armUpgradeBusyWatchdog();
 
     try {
@@ -5038,19 +5068,12 @@ async function startUpgrade() {
     // Фиксируем её, как только придёт ответ сервера (см. ниже): именно серверный
     // шанс объясняет результат, и до сброса формы он не должен меняться.
     releaseUpgradeChance();
-    upgradeStartedAt = Date.now();
-    const token = ++upgradeSpinToken;   // всё, что прилетит от прошлых прогонов, игнорируем
-
-    // Новый раунд: круг из состояния «победа/проигрыш» снова в исходное,
-    // прошлый итог под кругом убираем.
+    // Круг и стрелка уже крутятся с момента клика (beginUpgradeRoundVisual);
+    // здесь только напоминаем, что идёт раунд — на случай, если сброс формы
+    // успел снять класс.
     const circle = document.getElementById('up-circle');
-    if (circle) { circle.classList.remove('win', 'lose'); circle.classList.add('spinning'); }
-    clearUpgradeNet();
+    if (circle && !circle.classList.contains('spinning')) circle.classList.add('spinning');
     const btn = document.getElementById('upgrade-btn');
-    if (btn) { btn.disabled = true; btn.classList.remove('win', 'lose'); btn.innerText = 'КРУТИМ...'; }
-    setUpgradeResult('Крутим...', 'spinning');
-    startUpgradeArrowSpin(token);
-    playSound('click');
 
     let data = null;
     let errorText = '';
@@ -5081,6 +5104,17 @@ async function startUpgrade() {
     } finally {
         if (abortTimer) clearTimeout(abortTimer);
         upgradeFetchPending = false;
+    }
+
+    // Задача 112: диагностика. Раньше «долгую крутку» списывали на анимацию, а
+    // на самом деле время уходило на сеть. Теперь в консоли Telegram видно,
+    // сколько реально думал сервер; при медленном ответе — предупреждение.
+    const waitMs = Date.now() - upgradeStartedAt;
+    if (waitMs > UPGRADE_DURATION) {
+        console.warn(`Апгрейд: сервер ответил за ${waitMs} мс — дольше бюджета `
+            + `${UPGRADE_DURATION} мс, стрелка догоняет ответ и тормозит плавно`);
+    } else {
+        console.info(`Апгрейд: ответ сервера за ${waitMs} мс`);
     }
 
     if (token !== upgradeSpinToken) {

@@ -89,7 +89,7 @@ async def _http_json(url, method: str = "GET", params=None, payload=None, timeou
 
 # Номер сборки: по нему из /api/health видно, что на сервисе НЕ старый код.
 # Если после деплоя здесь прежнее значение — Render ещё не перезапустился.
-API_BUILD = "2026-10-27-task110-upgrade-fx-restock"
+API_BUILD = "2026-10-27-task112-upgrade-3s"
 
 # Момент старта процесса. По нему видно, что сервис только что «проснулся»:
 # Render на бесплатном тарифе усыпляет Web Service через 15 минут без входящих
@@ -2000,6 +2000,20 @@ def stats_note(user_id, **deltas) -> None:
 
 # Задача 80: история ставок и пополнений удалена полностью вместе с функциями
 # ledger_note()/ledger_win_note(). Пополнение игрок видит сообщением в личке.
+
+
+def _background_write(fn) -> None:
+    """Запись «после ответа»: клиент не должен ждать лишние запросы в базу.
+
+    Задача 112: апгрейд отвечал 5–6 секунд, потому что в ответе ждали запись в
+    лидерборд (RPC `board_note_*`, а без функции — ещё и прямой INSERT).
+    Такие вещи к результату раунда отношения не имеют: игрок уже видит итог,
+    а таблица догоняет его в фоне.
+    """
+    try:
+        asyncio.create_task(asyncio.to_thread(fn))
+    except RuntimeError:      # нет цикла событий (скрипты, тесты)
+        fn()
 
 
 def stats_event(user_id, kind: str, title: str, amount: int = 0, meta=None) -> None:
@@ -6458,7 +6472,10 @@ async def upgrade_action(data: UpgradeAction):
         # текста. Раньше игра отвечала «Не удалось запустить апгрейд», потому
         # что исключение базы уходило наверх пустым.
         try:
-            raw_coins, raw_inventory, row_id = _upgrade_read_user(user_id)
+            # Задача 112: чтение профиля — в отдельный поток, чтобы не блокировать
+            # event loop (иначе один игрок с медленной базой тормозил всех).
+            raw_coins, raw_inventory, row_id = await asyncio.to_thread(
+                _upgrade_read_user, user_id)
         except HTTPException:
             raise
         except Exception as exc:  # noqa: BLE001
@@ -6532,7 +6549,10 @@ async def upgrade_action(data: UpgradeAction):
         else:
             new_inventory = list(inventory)
 
-        if _upgrade_write_user(user_id, raw_coins, raw_inventory, new_coins, new_inventory, row_id):
+        recorded = await asyncio.to_thread(
+            _upgrade_write_user, user_id, raw_coins, raw_inventory,
+            new_coins, new_inventory, row_id)
+        if recorded:
             # Задача 74: «сколько потратил в апгрейде» и «лучший апгрейд» — из
             # факта розыгрыша (баланс уже записан, значит ставка реально ушла).
             # Апгрейд не «проигрыш в игре»: ставка всегда уходит из кошелька
@@ -6557,14 +6577,17 @@ async def upgrade_action(data: UpgradeAction):
                 if target == "coin":
                     board_gain = new_coins - raw_coins if source == "coin" else \
                         payout - stake_value
-                    board_note_games(user_id, board_gain, bet=0, win=True)
+                    # Задача 112: лидерборд — в фон, чтобы ответ не ждал RPC.
+                    _background_write(
+                        lambda gain=board_gain: board_note_games(user_id, gain, bet=0, win=True))
                 stats_event(user_id, "upgrade", moment_text,
                             max(moment_from, won_value),
                             {"from": source, "amount": amount, "to": target,
                              "coins_from": moment_from,
                              "coins_to": won_value if target == "coin" else moment_to})
             # Лог пишем ПОСЛЕ успешной записи баланса: если она не прошла, розыгрыша не было.
-            log_id = _upgrade_log_write(
+            log_id = await asyncio.to_thread(
+                _upgrade_log_write,
                 user_id, item_from=source, amount_from=amount, item_to=target,
                 chance=chance_verdict, roll=roll, won=won, win_item=win_item,
                 win_amount=payout,
@@ -6594,7 +6617,10 @@ async def upgrade_action(data: UpgradeAction):
                 "inventory": new_inventory,
                 "new_inventory": new_inventory,
             }
-            idempotency_store(idem_key, user_id, "upgrade", payload)
+            # Ключ идемпотентности ждём: по нему клиент догоняет потерянный
+            # ответ (`fetchPlayedUpgrade`), поэтому он обязан быть в базе до
+            # ответа. Это последний обязательный запрос раунда.
+            await asyncio.to_thread(idempotency_store, idem_key, user_id, "upgrade", payload)
             return payload
 
     # Задача 58: ни одна из попыток не записалась. Ставка НЕ списана — говорим
