@@ -5005,13 +5005,18 @@ async function startUpgrade() {
     const token = beginUpgradeRoundVisual();
     armUpgradeBusyWatchdog();
 
-    try {
-        const loaded = await ensureUserLoaded();
-        if (!loaded) {
-            upgradeFetchPending = false;
-            releaseUpgradeBusy();
-            return tg.showAlert('Не удалось загрузить баланс. Проверьте соединение.');
-        }
+    // Задача 114: профиль грузим ПАРАЛЛЕЛЬНО с запросом, а не до него.
+    //
+    // Раньше апгрейд сначала ждал `ensureUserLoaded()`, а тот внутри делает до
+    // трёх попыток загрузки профиля с паузами 0.9 с и 1.8 с. Пока профиль
+    // «думал», запрос на сервер вообще не уходил — эти секунды плюсовались к
+    // 3-секундной анимации, и получалось «опять долго». Теперь запрос уходит
+    // сразу после клика, а профиль догружается для интерфейса.
+    const profilePromise = ensureUserLoaded().catch(() => false);
+
+    // Локальные проверки — только по уже известным данным. Если профиль ещё не
+    // пришёл, ничего не блокируем: ставку и баланс всё равно проверяет сервер.
+    if (userDataLoaded) {
         // Задача 65: та же проверка, что и у карточки — апгрейд открыт всем.
         if (!upgradeAccessGranted()) {
             upgradeFetchPending = false;
@@ -5032,11 +5037,6 @@ async function startUpgrade() {
             if (upgradeFrom !== 'coin' && countItem(upgradeFrom) < upgradeFromAmount) return tg.showAlert('Недостаточно капсул!');
             return tg.showAlert('Такой апгрейд сейчас невозможен');
         }
-    } catch (e) {
-        upgradeFetchPending = false;
-        releaseUpgradeBusy();
-        console.error('Ошибка подготовки апгрейда', e);
-        return tg.showAlert('Не удалось подготовить апгрейд');
     }
 
     // id раунда запоминаем ДО отправки: если ответ потеряется, по нему можно
@@ -5054,23 +5054,11 @@ async function startUpgrade() {
     if (upgradeTarget.kind === 'mult') payload.target_multiplier = Number(upgradeTarget.value);
     if (upgradeTarget.kind === 'chance') payload.target_chance = Number(upgradeTarget.value);
 
-    // Ставка уходит с баланса сразу — до анимации и до ответа сервера.
-    // База фиксируется ДО списания: столько уже точно не должно вернуться.
-    // Задача 60: флаг раунда ставим только вместе с живой блокировкой — иначе
-    // «потолок» баланса жил дольше самого раунда (см. upgradeBalanceLockLive).
-    lockUpgradeBalance(balance);
-    upgradeRoundActive = true;
-    upgradeBalanceLockedAt = Date.now();
-    applyUpgradeStakePreview();
-
     const chance = upgradeChance();
     // Пока стрелка крутится, дуга может показывать текущую форму — это не важно.
     // Фиксируем её, как только придёт ответ сервера (см. ниже): именно серверный
     // шанс объясняет результат, и до сброса формы он не должен меняться.
     releaseUpgradeChance();
-    // Круг и стрелка уже крутятся с момента клика (beginUpgradeRoundVisual);
-    // здесь только напоминаем, что идёт раунд — на случай, если сброс формы
-    // успел снять класс.
     const circle = document.getElementById('up-circle');
     if (circle && !circle.classList.contains('spinning')) circle.classList.add('spinning');
     const btn = document.getElementById('upgrade-btn');
@@ -5084,26 +5072,57 @@ async function startUpgrade() {
     // запрос обрывался на середине: игрок читал «Сервер не ответил», а ставка
     // к этому моменту уже была списана и разыграна.
     const abortTimer = controller ? setTimeout(() => { timedOut = true; controller.abort(); }, UPGRADE_FETCH_TIMEOUT) : null;
-    try {
-        const options = {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload)
-        };
-        if (controller) options.signal = controller.signal;
-        const res = await fetch(`${API_URL}/api/upgrade_action`, options);
-        data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-            errorText = data.detail || 'Не удалось запустить апгрейд';
-            unauthorized = res.status === 403;
-            data = null;
+
+    // Задача 114: запрос уходит СРАЗУ — не ждём ни профиль, ни что-либо ещё.
+    // Отсюда и берутся честные 3 секунды: анимация идёт параллельно с сетью.
+    const requestPromise = (async () => {
+        try {
+            const options = {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            };
+            if (controller) options.signal = controller.signal;
+            const res = await fetch(`${API_URL}/api/upgrade_action`, options);
+            const body = await res.json().catch(() => ({}));
+            return { res, body };
+        } catch (e) {
+            return { res: null, error: e };
         }
-    } catch (e) {
-        console.error('Ошибка апгрейда', e);
+    })();
+
+    // Пока сервер считает — показываем списание ставки по уже известному профилю.
+    // База фиксируется ДО списания: столько уже точно не должно вернуться.
+    //
+    // Профиль ждём не дольше 600 мс и НЕ блокируем им ответ сервера: он нужен
+    // только для красивого «ставка списалась сразу», а итоговый баланс всё
+    // равно приходит с сервера. Если ответ успел раньше профиля — превью уже
+    // не показываем, иначе оно перебило бы серверные цифры.
+    let roundSettled = false;
+    (async () => {
+        const profileReady = await Promise.race([
+            profilePromise,
+            new Promise(resolve => setTimeout(() => resolve(null), 600)),
+        ]);
+        if (!profileReady || roundSettled) return;
+        lockUpgradeBalance(balance);
+        upgradeRoundActive = true;
+        upgradeBalanceLockedAt = Date.now();
+        applyUpgradeStakePreview();
+    })().catch(() => {});
+
+    const answer = await requestPromise;
+    roundSettled = true;
+    if (abortTimer) clearTimeout(abortTimer);
+    upgradeFetchPending = false;
+    if (answer.error) {
+        console.error('Ошибка апгрейда', answer.error);
         errorText = timedOut ? 'Сервер не ответил. Проверьте соединение' : 'Ошибка соединения';
-    } finally {
-        if (abortTimer) clearTimeout(abortTimer);
-        upgradeFetchPending = false;
+    } else if (!answer.res.ok) {
+        errorText = (answer.body && answer.body.detail) || 'Не удалось запустить апгрейд';
+        unauthorized = answer.res.status === 403;
+    } else {
+        data = answer.body;
     }
 
     // Задача 112: диагностика. Раньше «долгую крутку» списывали на анимацию, а
