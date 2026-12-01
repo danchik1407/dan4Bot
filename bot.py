@@ -35,6 +35,9 @@ from love import (
     LOVE_ACTION_COOLDOWN_DEFAULT,
     cooldown_from_setting,
     RP_ACTIONS,
+    RP_SECRET_ACTIONS,
+    pick_random_rp,
+    rp_meta,
     SOLO_CURRENCY,
     add_solo_love,
     claim_stage_rewards,
@@ -334,6 +337,32 @@ class PromoCreate(StatesGroup):
 
 
 def is_admin(user_id: int) -> bool: return user_id in ADMIN_IDS
+
+
+# ==================== КОРОНА У НИКА АДМИНА (задача 109) ====================
+# Заказчик: «при совершении любого действия при переводе или прочих операций
+# там, где будет ник админа, рядом стоит коронка — показывает, что мы админ».
+# Корону добавляем в одном месте (_with_crown), поэтому она не может появиться
+# дважды: перед вставкой стрипаем её из имени.
+CROWN = "👑"
+
+
+def _strip_crown(text) -> str:
+    """Ник без короны и лишних пробелов."""
+    return str(text or "").replace(CROWN, "").strip()
+
+
+def _crown_suffix(user_id) -> str:
+    """« 👑» — если это админ бота, иначе пустая строка."""
+    try:
+        return f" {CROWN}" if int(user_id) in ADMIN_IDS else ""
+    except (TypeError, ValueError):
+        return ""
+
+
+def _with_crown(name, user_id) -> str:
+    """Ник + корона админа. Безопасно вызывать повторно."""
+    return f"{_strip_crown(name)}{_crown_suffix(user_id)}"
 
 
 async def is_chat_admin(user_id: int, chat_id: int) -> bool:
@@ -1734,7 +1763,7 @@ async def cmd_admin_add(message: Message):
     user = await get_user(target.id, target.username)
     await update_user(target.id, coins=user["coins"] + amount)
     await message.answer(
-        f"💰 <b>Карман пополнен!</b>\n👤 Кому: @{target.username}\n➕ Начислено: <b>{amount}</b> коинов\n📊 Баланс: <b>{user['coins'] + amount}</b> коинов",
+        f"💰 <b>Карман пополнен!</b>\n👤 Кому: @{safe_text(target.username)}{_crown_suffix(target.id)}\n➕ Начислено: <b>{amount}</b> коинов\n📊 Баланс: <b>{user['coins'] + amount}</b> коинов",
         parse_mode="HTML")
 
 
@@ -1797,7 +1826,11 @@ async def cmd_transfer(message: Message):
                best_transfer=amount, coins_spent=amount)
     stats_note(target.id, got_transfer=amount, coins_earned=amount)
 
-    text = f"✅ <b>Перевод выполнен!</b>\n👤 Кому: @{target.username}\n💸 Сумма: <b>{amount}</b> коинов"
+    # Задача 109: ник со ссылкой и короной админа — заказчик просил корону
+    # именно «при переводе и прочих операциях».
+    text = (f"✅ <b>Перевод выполнен!</b>\n"
+            f"👤 Кому: {_player_mention(target.id, getattr(target, 'username', None))}\n"
+            f"💸 Сумма: <b>{amount}</b> коинов")
     if comment: text += f"\n💬 Комментарий к переводу: <i>{safe_text(comment)}</i>"
 
     if int(message.from_user.id) not in ADMIN_IDS:
@@ -2590,7 +2623,7 @@ async def cmd_admin_give_key(message: Message):
     new_keys = user.get("keys", 0) + amount
     await update_user(target.id, keys=new_keys)
     await message.answer(
-        f"🔑 <b>Ключи выданы!</b>\n\n👤 Кому: @{safe_text(target.username)}\n➕ Выдано: <b>{amount}</b> шт.\n📊 Всего ключей: <b>{new_keys}</b>",
+        f"🔑 <b>Ключи выданы!</b>\n\n👤 Кому: @{safe_text(target.username)}{_crown_suffix(target.id)}\n➕ Выдано: <b>{amount}</b> шт.\n📊 Всего ключей: <b>{new_keys}</b>",
         parse_mode="HTML")
 
 
@@ -2670,7 +2703,8 @@ async def cb_dice_accept(callback: CallbackQuery):
                    best_dice_win=amount, best_dice_bet=amount)
         stats_note(loser_id, coins_spent=amount, spent_dice=amount,
                    lost_games=amount, best_dice_bet=amount)
-        result = f"🏆 Победил @{winner['username']} ({r1} : {r2})\n💰 +{amount} коинов"
+        result = (f"🏆 Победил {_player_mention(winner_id, winner.get('username'))} "
+                  f"({r1} : {r2})\n💰 +{amount} коинов")
     active_challenges.pop(challenge_id, None)
     await callback.message.answer(f"🎲 <b>Кубы брошены!</b>\n\n{result}", parse_mode="HTML")
     await callback.answer()
@@ -2730,6 +2764,15 @@ def cmd_norm(text) -> str:
 def cmd_key(text) -> str:
     """То же, но склеенное: «все рп» → «всерп», «любовь инфа» → «любовьинфа»."""
     return cmd_norm(text).replace(" ", "")
+
+
+_RANDOM_RP_KEYS = ("рандомрп", "рпрандом", "случайноерп", "рандомноерп")
+
+
+def is_random_rp_cmd(text) -> bool:
+    """«!рандом рп» / «рандом рп» / «случайное рп» — без учёта регистра."""
+    key = cmd_key(text)
+    return any(key.startswith(prefix) for prefix in _RANDOM_RP_KEYS)
 
 
 _LOVE_INFO_KEYS = ("любовьинфа", "любовьинфо", "отнинфа", "отнинфо",
@@ -3056,10 +3099,10 @@ async def _player_name(user_id) -> str:
         return "игрок"
     cached = _LIVE_NAME_CACHE.get(int(user_id))
     if cached and time.time() - cached[0] < _LIVE_NAME_TTL and cached[1]:
-        return cached[1]
+        return _with_crown(cached[1], user_id)
     names = await _names_map([user_id])
     name = clean_name(names.get(int(user_id)))
-    return name or f"id{int(user_id)}"
+    return _with_crown(name or f"id{int(user_id)}", user_id)
 
 
 async def _display_name(message, user_id, known=None) -> str:
@@ -3074,7 +3117,7 @@ async def _display_name(message, user_id, known=None) -> str:
     #    в базе бывает «протухшим» (занят владельцем, который сменил ник).
     name = clean_name(known)
     if name:
-        return name
+        return _with_crown(name, user_id)
     if not user_id:
         return "игрок"
     # 2) Живое имя из Telegram — оно главнее базы: в `users.username` бывает
@@ -3082,13 +3125,13 @@ async def _display_name(message, user_id, known=None) -> str:
     #    вроде «Contact_blocked» вместо человека (задача 55).
     live = await _telegram_name(message, user_id)
     if live:
-        return live
+        return _with_crown(live, user_id)
     # 3) База: username, который игрок сам указывал боту.
     names = await _names_map([user_id])
     name = clean_name(names.get(int(user_id)))
     if name:
-        return name
-    return f"id{int(user_id)}"
+        return _with_crown(name, user_id)
+    return _with_crown(f"id{int(user_id)}", user_id)
 
 
 async def _telegram_name(message, user_id) -> str:
@@ -3119,12 +3162,41 @@ async def _telegram_name(message, user_id) -> str:
         return ""
 
 
+async def _telegram_name_by_id(user_id) -> str:
+    """Имя игрока из Telegram по id, без привязки к конкретному чату.
+
+    Задача 109: «вместо моего ника Брокер какой-то ебучий айдишник». В
+    `users.username` у админа пусто (он не заполнял профиль через бота),
+    поэтому топ отношений печатал `id638018270`. Здесь берём имя через
+    getChat — он отвечает и для тех, с кем бот уже знаком.
+    """
+    if not user_id:
+        return ""
+    uid = int(user_id)
+    cached = _LIVE_NAME_CACHE.get(uid)
+    if cached and time.time() - cached[0] < _LIVE_NAME_TTL and cached[1]:
+        return cached[1]
+    try:
+        chat = await bot.get_chat(uid)
+    except Exception:  # noqa: BLE001 — бот не знаком с игроком
+        return ""
+    name = clean_name(getattr(chat, "full_name", None)
+                      or getattr(chat, "first_name", None))
+    if not name:
+        name = clean_name(getattr(chat, "username", None))
+    if name:
+        _LIVE_NAME_CACHE[uid] = (time.time(), name)
+    return name
+
+
 def _player_mention(user_id, name=None) -> str:
     """Ник со ссылкой на профиль (HTML). Без «@» — так требует задача 44."""
     if not user_id:
         return "игрок"
     import html as html_module
-    label = html_module.escape(str(name or f"id{int(user_id)}").strip().lstrip("@"))
+    label = str(name or f"id{int(user_id)}").strip().lstrip("@")
+    # Задача 109: корона админа — внутри ссылки, рядом с ником.
+    label = html_module.escape(_with_crown(label, user_id))
     return f'<a href="tg://user?id={int(user_id)}">{label}</a>'
 
 
@@ -3783,6 +3855,38 @@ async def love_top_rows():
     return await asyncio.to_thread(_fetch)
 
 
+async def _fill_top_names(message, names: dict, pairs, solos) -> dict:
+    """Добирает ники, которых нет в базе, из Telegram (задача 109).
+
+    Порядок: база (`users.username`) → участник этого чата → getChat по id.
+    Участника чата спрашиваем первым: это дешевле и точнее (ник в чате может
+    отличаться от того, что записан в профиле бота).
+    """
+    ids = []
+    for row in list(pairs or []) + list(solos or []):
+        for key in ("user_a", "user_b", "user_id"):
+            try:
+                uid = int(row.get(key))
+            except (TypeError, ValueError):
+                continue
+            if uid and uid not in ids and not names.get(uid):
+                ids.append(uid)
+    for uid in ids[:40]:   # в топе максимум 10 пар + 10 одиночек
+        name = ""
+        try:
+            name = await _telegram_name(message, uid)
+        except Exception:  # noqa: BLE001
+            name = ""
+        if not name:
+            try:
+                name = await _telegram_name_by_id(uid)
+            except Exception:  # noqa: BLE001
+                name = ""
+        if name:
+            names[uid] = name
+    return names
+
+
 def _love_top_line(place, name_cell, score, solo: bool = False) -> str:
     """Строка таблицы: место, ник(и), уровень и прогресс по шкале.
 
@@ -3817,6 +3921,8 @@ async def cmd_top_love(message: Message):
     # должен появиться в таблице одиноких, а не исчезнуть из обеих.
     pairs = sorted(pairs, key=lambda row: int(row.get("love") or 0), reverse=True)
     solos = sorted(solos, key=lambda row: int(row.get("love") or 0), reverse=True)
+    # Задача 109: вместо `id638018270` — живой ник из Telegram.
+    names = await _fill_top_names(message, names, pairs[:10], solos[:10])
 
     lines = ["💗 <b>ТОП ОТНОШЕНИЙ</b>", "━━━━━━━━━━━━━━━━━━━━", ""]
     lines.append(f"💞 <b>В отношениях — {len(pairs)}</b>")
@@ -3830,7 +3936,7 @@ async def cmd_top_love(message: Message):
                 uid = int(row.get(key))
             except (TypeError, ValueError):
                 continue
-            pair.append(safe_text(names.get(uid) or f"id{uid}"))
+            pair.append(safe_text(_with_crown(names.get(uid) or f"id{uid}", uid)))
         cell = " 💞 ".join(pair) or "пара"
         lines.append(_love_top_line(index, cell, score))
     if len(pairs) > 10:
@@ -3846,8 +3952,9 @@ async def cmd_top_love(message: Message):
             uid = int(row.get("user_id"))
         except (TypeError, ValueError):
             continue
-        lines.append(_love_top_line(index, safe_text(names.get(uid) or f"id{uid}"),
-                                    score, solo=True))
+        lines.append(_love_top_line(
+            index, safe_text(_with_crown(names.get(uid) or f"id{uid}", uid)),
+            score, solo=True))
     if len(solos) > 10:
         lines.append(f"<i>…и ещё {len(solos) - 10}</i>")
 
@@ -3880,7 +3987,7 @@ async def _plain_name(user_id) -> str:
         name = await _player_name(int(user_id))
     except Exception:  # noqa: BLE001 — нет сети/игрока: не роняем команду
         name = ""
-    return str(name or f"id{int(user_id)}")
+    return _with_crown(str(name or f"id{int(user_id)}"), user_id)
 
 
 @dp.message(F.text.func(is_love_status_cmd))
@@ -4107,9 +4214,10 @@ async def cmd_rp_list(message: Message):
     механике здесь нет — она живёт в «любовь инфа» (ТЗ).
     """
     def row(key: str) -> str:
-        meta = RP_ACTIONS.get(key) or {}
-        return (f"{meta.get('emoji', '💗')} <code>{key}</code> — "
-                f"{meta.get('text', '')}")
+        # Задача 109: заказчик попросил убрать «команда — описание».
+        # Осталось «эмодзи + команда», все строки идут ровным потоком.
+        meta = rp_meta(key)
+        return f"{meta.get('emoji', '💗')} <code>{key}</code>"
 
     main_keys = [key for key in RP_MAIN_ACTIONS if key in RP_ACTIONS]
     extra_keys = [key for key in RP_ACTIONS if key not in RP_MAIN_ACTIONS]
@@ -4121,7 +4229,8 @@ async def cmd_rp_list(message: Message):
         lines += [""]
         lines += [row(key) for key in extra_keys]
     lines += ["", "Пиши команду и ник: <code>обнять @ник</code> "
-                  "(или ответом на сообщение)."]
+                  "(или ответом на сообщение).",
+              "🎲 <code>рандом рп</code> — бот сам выберет действие и выдаст сценку."]
     await message.answer("\n".join(lines), parse_mode="HTML")
 
 
@@ -4565,8 +4674,9 @@ def _rp_text(message: Message, key: str, meta: dict, target_id=None,
     склоняется.
     """
     actor_id = message.from_user.id
+    actor_name = _with_crown(message.from_user.full_name, actor_id)
     head = (f"{meta.get('emoji', '💗')} <a href=\"tg://user?id={actor_id}\">"
-            f"{safe_text(message.from_user.full_name)}</a> ")
+            f"{safe_text(actor_name)}</a> ")
     try:
         same = target_id is not None and int(target_id) == int(actor_id)
     except (TypeError, ValueError):
@@ -4649,6 +4759,19 @@ async def cmd_rp_action(message: Message):
     action, meta = rp_action_for(strip_prefix(message_text(message)))
     if not action:
         return
+    await _run_rp_action(message, action, meta)
+
+
+_RP_ROW_UNSET = object()
+
+
+async def _run_rp_action(message: Message, action: str, meta: dict, row=_RP_ROW_UNSET):
+    """Общий конвейер РП: цель → кулдаун → Love/Unlove → кулдаун-строка.
+
+    Вынесено из `cmd_rp_action` (задача 109), чтобы «рандом рп» играл ровно
+    ту же сценку и по тем же правилам, что и обычная команда: никакой второй
+    ветки наград и кулдаунов.
+    """
     # Задача 87: «Love (РП)» можно закрыть рубильником — тогда начислений нет.
     if not is_admin(message.from_user.id) and game_flags.closed(supabase, "love"):
         return await message.answer(game_flags.message("love"), parse_mode="HTML")
@@ -4659,7 +4782,8 @@ async def cmd_rp_action(message: Message):
             target_id, target_name = None, None
     except (TypeError, ValueError):
         target_id, target_name = None, None
-    row = await get_relationship(actor_id)
+    if row is _RP_ROW_UNSET:
+        row = await get_relationship(actor_id)
     # Задача 105/106: пол автора нужен для «саму себя / самого себя / он(а)».
     actor_gender = await detect_gender(actor_id, message.from_user.full_name,
                                        message.from_user.username or "")
@@ -4690,6 +4814,27 @@ async def cmd_rp_action(message: Message):
             return await message.answer(text, parse_mode="HTML")
     return await solo_rp_action(message, action, meta, target_id, target_name,
                                 actor_gender)
+
+
+@dp.message(F.text.func(is_random_rp_cmd))
+async def cmd_random_rp(message: Message):
+    """«!рандом рп» — бот сам выбирает РП-команду и сразу выдаёт действие.
+
+    Заказчик: «бот на рандом выбирает рп команду из списка и сам выдаёт
+    итоговое действие». Механика ровно та же, что у обычного РП: с партнёром —
+    Love и кулдаун 5 ч, одинокому — Unlove, со «свободным» чужим человеком —
+    просто сценка без начислений.
+
+    С шансом 5% выпадает СЕКРЕТНАЯ команда («измена»). Её нет в «все рп» и
+    нельзя вызвать по имени — только поймать рандомом.
+    """
+    if not message.from_user or message.from_user.is_bot:
+        return
+    row = await get_relationship(message.from_user.id)
+    action, meta = pick_random_rp(solo=not row)
+    logger.info("Рандом РП: %s выбрал «%s»", message.from_user.id, action)
+    # Строку пары передаём дальше: второй такой же SELECT не нужен.
+    await _run_rp_action(message, action, meta, row=row)
 
 
 async def pair_rp_action(message: Message, action: str, meta: dict, row,
@@ -5547,7 +5692,7 @@ async def cmd_help_command(message: Message):
     F.text.func(lambda t: strip_prefix(t).lower().startswith("помощь") or strip_prefix(t).lower().startswith("help")))
 async def cmd_help(message: Message):
     text = (
-        "📖 <b>СПИСОК КОМАНД БОТА</b>\n━━━━━━━━━━━━━━━━━━━━\n\n🎟️ <b>Промокоды:</b>\n• <code>промо код</code> — активировать промокод\n\n💰 <b>Экономика:</b>\n• <code>карман</code> — твой баланс\n• <code>карман @user</code> — баланс другого\n• <code>перевод @user сумма</code> — перевести\n• <code>перевод сумма</code> (ответом) — быстрый перевод\n• <code>топ</code> — топ-10 богачей\n• <code>магазин</code> — магазин\n\n🎲 <b>Игры:</b>\n• <code>кубы @user ставка</code> — дуэль в кости\n• <code>кубы ставка</code> (ответом) — быстрый вызов\n\n💗 <b>Отношения:</b>\n• <code>+любовь</code> (ответом на сообщение) — предложить отношения\n• <code>все рп</code> — список всех РП-команд\n• <code>поцеловать</code>, <code>обнять</code>, <code>помахать</code>… — РП-команды: в паре дают 1–10 ❤️ Love, кулдаун 5 ч на все команды\n• <code>любовь инфа</code> — партнёр, уровень, прогресс и кулдаун\n• <code>топ отношений</code> — пары сверху, одиночки снизу\n• <code>-любовь</code> — расставание\n\n🛡️ <b>Модерация чата:</b>\n• <code>!аурапред</code> (ответом или @ник) — предупреждение: 3 из 3 → игнор 5 ч в этом чате\n• <code>!аурапредлист</code> — предупреждения в этом чате\n• <code>!снять игнор</code> (ответом, @ник или id) — досрочно снять наказание\n\n• <code>апка</code> — ссылка и кнопка на приложение AURA GAME\n• <code>тег</code> — проверка бота\n• <code>помощь</code> — эта справка")
+        "📖 <b>СПИСОК КОМАНД БОТА</b>\n━━━━━━━━━━━━━━━━━━━━\n\n🎟️ <b>Промокоды:</b>\n• <code>промо код</code> — активировать промокод\n\n💰 <b>Экономика:</b>\n• <code>карман</code> — твой баланс\n• <code>карман @user</code> — баланс другого\n• <code>перевод @user сумма</code> — перевести\n• <code>перевод сумма</code> (ответом) — быстрый перевод\n• <code>топ</code> — топ-10 богачей\n• <code>магазин</code> — магазин\n\n🎲 <b>Игры:</b>\n• <code>кубы @user ставка</code> — дуэль в кости\n• <code>кубы ставка</code> (ответом) — быстрый вызов\n\n💗 <b>Отношения:</b>\n• <code>+любовь</code> (ответом на сообщение) — предложить отношения\n• <code>все рп</code> — список всех РП-команд\n• <code>рандом рп</code> — бот сам выберет действие\n• <code>поцеловать</code>, <code>обнять</code>, <code>помахать</code>… — РП-команды: в паре дают 1–10 ❤️ Love, кулдаун 5 ч на все команды\n• <code>любовь инфа</code> — партнёр, уровень, прогресс и кулдаун\n• <code>топ отношений</code> — пары сверху, одиночки снизу\n• <code>-любовь</code> — расставание\n\n🛡️ <b>Модерация чата:</b>\n• <code>!аурапред</code> (ответом или @ник) — предупреждение: 3 из 3 → игнор 5 ч в этом чате\n• <code>!аурапредлист</code> — предупреждения в этом чате\n• <code>!снять игнор</code> (ответом, @ник или id) — досрочно снять наказание\n\n• <code>апка</code> — ссылка и кнопка на приложение AURA GAME\n• <code>тег</code> — проверка бота\n• <code>помощь</code> — эта справка")
     await message.answer(text, parse_mode="HTML")
 
 

@@ -138,6 +138,10 @@ async function recoverApiUrl() {
 }
 // Каталог приходит с сервера и уже отфильтрован: капсулы для админов не попадают в ответ обычным игрокам.
 let SHOP_ITEMS = {};
+// Задача 109: отдельный каталог для инвентаря (приходит с сервера).
+// Витрина выбрасывает распроданные капсулы, а на руках они остаются —
+// поэтому «карман» строится не по списку магазина, иначе купленное исчезало.
+let INVENTORY_ITEMS = {};
 let shopItemsLoaded = false;
 // Актуальные картинки капсул (PNG с прозрачным фоном). Держим их и на клиенте:
 // если сервер отдаст старый jpg-путь или вообще без картинки,
@@ -691,7 +695,11 @@ function renderPocket() {
 function inventoryGridHtml() {
     const counts = {};
     inventory.forEach(itemId => { counts[itemId] = (counts[itemId] || 0) + 1; });
-    const owned = Object.entries(SHOP_ITEMS).filter(([itemId]) => counts[itemId] > 0);
+    // Задача 109: каталог инвентаря + витрина. Витрина выбрасывает распроданное,
+    // каталог инвентаря — нет; объединение нужно и для старых кэшей, где нового
+    // поля ещё нет (тогда работает ровно как раньше).
+    const catalog = Object.assign({}, SHOP_ITEMS, INVENTORY_ITEMS);
+    const owned = Object.entries(catalog).filter(([itemId]) => counts[itemId] > 0);
     if (!owned.length) return `<div class="inv-empty">📦 Инвентарь пуст</div>`;
     return owned.map(([itemId, item]) => {
         const art = inventoryImageFor(itemId, item);
@@ -3402,6 +3410,7 @@ function writeShopCache(payload) {
     try {
         localStorage.setItem(SHOP_CACHE_KEY, JSON.stringify({
             at: Date.now(), items: payload.items,
+            inventory_items: payload.inventory_items || [],
             sold_out: payload.sold_out || [], passive_rates: payload.passive_rates || null,
         }));
     } catch (e) { /* приватный режим — просто не кэшируем */ }
@@ -3413,6 +3422,16 @@ function applyShopPayload(data) {
     if (data.passive_rates && typeof data.passive_rates === 'object') {
         passiveRates = Object.assign({}, passiveRates, data.passive_rates);
     }
+    INVENTORY_ITEMS = {};
+    (data.inventory_items || []).forEach(item => {
+        INVENTORY_ITEMS[item.id] = {
+            name: item.name,
+            shortName: item.short_name,
+            emoji: item.emoji,
+            shopImage: item.shop_image,
+            inventoryImage: item.inventory_image,
+        };
+    });
     SHOP_ITEMS = {};
     (data.items || []).forEach(item => {
         SHOP_ITEMS[item.id] = {

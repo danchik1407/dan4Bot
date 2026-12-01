@@ -13,7 +13,7 @@ from supabase import create_client, Client
 from typing import Optional, Union
 from db_schema import audit as db_schema_audit
 from shop_catalog import SHOP_ITEMS, ShopPurchaseError, is_admin_id, parse_inventory, purchase_shop_item, \
-    serialize_shop_items, missing_stock_rows, shop_stock_snapshot, stock_diagnostics, \
+    serialize_inventory_items, serialize_shop_items, missing_stock_rows, shop_stock_snapshot, stock_diagnostics, \
     sold_out_items, STOCK_LIMITS_ENABLED, PASSIVE_INCOME_RATES as PASSIVE_INCOME_RATES_FROM_CATALOG
 import player_stats
 import game_flags
@@ -89,7 +89,7 @@ async def _http_json(url, method: str = "GET", params=None, payload=None, timeou
 
 # Номер сборки: по нему из /api/health видно, что на сервисе НЕ старый код.
 # Если после деплоя здесь прежнее значение — Render ещё не перезапустился.
-API_BUILD = "2026-10-27-task106c-cycle-rewards"
+API_BUILD = "2026-10-27-task109-inventory-nicks-rp"
 
 # Момент старта процесса. По нему видно, что сервис только что «проснулся»:
 # Render на бесплатном тарифе усыпляет Web Service через 15 минут без входящих
@@ -5942,6 +5942,10 @@ async def get_shop_items(data: ShopCatalogRequest):
     return {
         "is_admin": is_admin,
         "items": serialize_shop_items(is_admin, stock),
+        # Задача 109: инвентарь рисуем по ОТДЕЛЬНОМУ каталогу — иначе
+        # распроданная в магазине капсула пропадала и из профиля, хотя у
+        # игрока она на руках.
+        "inventory_items": serialize_inventory_items(is_admin),
         # Распроданные предметы: витрина должна сказать «Всё распродано»,
         # а не «Магазин пуст» — иначе это выглядит как поломка.
         "sold_out": sold_out_items(is_admin, stock),
