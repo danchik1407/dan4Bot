@@ -465,16 +465,19 @@ let upgradeBusy = false, upgradeStartedAt = 0;
 let upgradeArrowAngle = 0, upgradeArrowRaf = null, upgradeSpinToken = 0;
 let upgradeFetchPending = false;     // ждём ответ сервера по текущей ставке
 let upgradeBusyTimer = null;         // сторож «кнопка залипла»
-// Задача 107: заказчик: «апгрейд всегда идёт 5 секунд, крутка ВСЕГДА».
-// Есть ОДИН бюджет на весь прокрут — UPGRADE_DURATION = 5 000 мс от нажатия.
-// Ответ сервера приходит когда угодно: если он быстрый, стрелка продолжает
-// крутиться до конца бюджета и только потом тормозит; если медленный —
-// торможение тем короче, чем дольше ждали, чтобы сумма осталась ≈ 5 с.
+// Задача 110: заказчик: «я заебался ждать эту анимацию… пусть будет 3 секунды,
+// резко начинает крутиться и плавно тормозит, без рывков и без десяти кругов».
+// Есть ОДИН бюджет на весь прокрут — UPGRADE_DURATION = 3 000 мс от нажатия:
+// стрелка мгновенно выходит на свою скорость, а после ответа сервера плавно
+// замедляется до нуля ровно на выпавшем секторе.
+// Ответ сервера приходит когда угодно: если он быстрый, крутка идёт до конца
+// бюджета и только потом тормозит; если медленный — торможение короче, чтобы
+// сумма осталась ≈ 3 с.
 // ВАЖНО (грабли задачи 106): остаток НЕ прибавляется сверху к уже прошедшему
 // ожиданию — считается «сколько осталось от бюджета», иначе крутка растягивалась.
-const UPGRADE_DURATION = 5000;        // бюджет всего прокрута, мс — ВСЕГДА 5 секунд
-const UPGRADE_ARROW_SPEED = 1080;     // градусов в секунду в фазе ожидания ответа сервера
-const UPGRADE_ARROW_MIN_LAND = 600;   // минимум на затухание, если сервер ответил позже бюджета
+const UPGRADE_DURATION = 3000;        // бюджет всего прокрута, мс — ВСЕГДА 3 секунды
+const UPGRADE_ARROW_SPEED = 1200;     // градусов в секунду: «резко раскрутилась»
+const UPGRADE_ARROW_MIN_LAND = 700;   // минимум на затухание, если сервер ответил позже бюджета
 // Сколько ждём ответ сервера до решения «сеть/сервер не ответил». Было 8 с:
 // на холодном Render (сервис просыпается 20–50 с) запрос обрывался, игрок
 // видел «Сервер не ответил», хотя ставка уже была принята и сыграна.
@@ -483,12 +486,11 @@ const UPGRADE_MIN_COINS = 50, UPGRADE_MAX_COINS = 10000, UPGRADE_MAX_CAPSULES = 
 const UPGRADE_MAX_CHANCE = 95;
 // Задача 25: x4 и x8 убраны. x1.12…x1.75 — «почти монетка», x20/x50 — риск.
 const UPGRADE_MULTS = [1.12, 1.35, 1.55, 1.75, 20, 50];
-// Куда именно крутится стрелка: одна CSS-кривая на весь финиш, без рывков.
-// Задача 107: потолок торможения = весь бюджет, чтобы на быстром сервере
-// стрелка крутилась ровно до 5-й секунды и плавно встала.
-const UPGRADE_LAND_MS = 5000;
-// Кривая: резкий старт (малая производная в начале координат X) и длинный
-// плавный хвост торможения — стрелка не «доезжает» рывком в конце.
+// Куда именно крутится стрелка: финиш считается покадрово (см.
+// landUpgradeArrow), поэтому потолок торможения = весь бюджет раунда.
+const UPGRADE_LAND_MS = 3000;
+// Кривая для запасного пути (старый WebView без requestAnimationFrame):
+// быстрый старт и длинный плавный хвост торможения.
 const UPGRADE_LAND_EASING = 'cubic-bezier(0.1, 0.7, 0.1, 1)';
 const UPGRADE_FALLBACK_PRICES = {
     capsule: 100, uniq_capsule: 500, ruby: 1000, diamond: 5000,
@@ -3732,6 +3734,14 @@ function ensureUpgradeSourceValid() {
     // количество — подпись «Выигрыш» и круг разошлись бы с тем, что реально
     // ушло на сервер. После раунда renderUpgrade всё поправит сам.
     if (upgradeBusy) return;
+    // Задача 110: капсулы больше не ставка — источник всегда коины. Даже если
+    // в памяти остался старый выбор (страница жила с прошлой версии), форма
+    // сама вернётся на коины.
+    if (upgradeFrom !== 'coin') {
+        upgradeFrom = 'coin';
+        upgradeFromAmount = Math.min(UPGRADE_MAX_COINS,
+            Math.max(Math.round(Number(upgradeFromAmount) || UPGRADE_MIN_COINS), UPGRADE_MIN_COINS));
+    }
     if (upgradeFrom === 'coin') {
         upgradeFromAmount = Math.min(UPGRADE_MAX_COINS, Math.max(upgradeFromAmount, UPGRADE_MIN_COINS));
         return;
@@ -4055,35 +4065,24 @@ function onCustomMultCommit() {
 
 function renderUpgradeFromTabs() {
     const box = document.getElementById('up-from-tabs');
-    if (!box) return;
-    // Задача 45: полоса «🎒 Инвентарь» снова показывается — без неё нельзя
-    // поставить в апгрейд капсулу (игрок просил вернуть, а убирать надо было
-    // выбор ПРЕДМЕТА-ЦЕЛИ).
-    if (box.hidden) { box.hidden = false; box.style.display = ''; }
+    // Задача 110: капсулы больше НЕЛЬЗЯ ставить в апгрейд. Заказчик: «пусть
+    // люди копят капсулы, а не сливают их в казино — скоро их можно будет
+    // открывать». Ставка только коинами, а цель по-прежнему любая (коины →
+    // капсула работает как раньше).
+    //
+    // Вкладки инвентаря убраны совсем, вместо них — короткое объяснение,
+    // чтобы игрок не искал «куда пропали капсулы».
+    if (box) {
+        box.innerHTML = '';
+        box.hidden = true;
+        box.style.display = 'none';
+    }
     const title = document.getElementById('up-from-title');
-    if (title) { title.hidden = false; title.style.display = ''; }
-    const tabs = [{
-        id: 'coin',
-        label: 'Коины',
-        emoji: `<img class="coin-img" src="coin.png" alt="монета">`,
-        count: null,
-    }].concat(UPGRADE_ITEM_CATALOG.map(item => ({
-        id: item.id,
-        label: item.short,
-        emoji: item.emoji,
-        count: countItem(item.id),
-    })));
-
-    box.innerHTML = tabs.map(tab => {
-        const active = upgradeFrom === tab.id ? ' active' : '';
-        const empty = tab.count === 0 ? ' empty' : '';
-        const count = tab.count === null ? '' : ` <b>${tab.count}</b>`;
-        return `<button type="button" class="up-from-tab${active}${empty}" data-from="${tab.id}"
-                        onclick="selectUpgradeFrom('${tab.id}', this)">
-                    <span class="up-from-emoji">${tab.emoji}</span>
-                    <span class="up-from-label">${tab.label}${count}</span>
-                </button>`;
-    }).join('');
+    if (title) {
+        title.hidden = false;
+        title.style.display = '';
+        title.innerText = '🎒 Капсулы не ставятся — копи их, скоро их можно будет открывать';
+    }
 }
 
 function renderUpgrade() {
@@ -4785,10 +4784,18 @@ function upgradeArrowTargetFor(won, chance, rollValue) {
     return arc + free * 0.18 + Math.random() * free * 0.64;
 }
 
-// Фаза 2 — «как в рулетке»: несколько полных оборотов и плавное затухание
-// ровно на выпавшем числе. Раньше торможение считалось вручную кусками, и на
-// стыке фаз стрелка дёргалась. Теперь один CSS-transition с кривой
-// cubic-bezier(0.1, 0.7, 0.1, 1) на остаток бюджета раунда — без рывков.
+// Фаза 2 — плавное торможение «как в рулетке» (задача 110).
+//
+// Раньше финиш был одним CSS-transition с фиксированной кривой и числом
+// оборотов от длительности (на 5 с выходило 6 оборотов, а на стыке фаз
+// стрелка дёргалась). Теперь финиш считается покадрово по простой физике:
+//
+//     угол(t) = старт + span * (1 - (1 - p)^power),   p = t / total
+//
+// У такой кривой скорость в нуле равна `power * span / total`, а в конце —
+// ровно ноль: стрелка не «втыкается» и не делает лишних кругов. `power`
+// подбирается так, чтобы скорость на стыке с фазой ожидания совпала с
+// UPGRADE_ARROW_SPEED — переход из «крутится» в «тормозит» не виден.
 function landUpgradeArrow(won, chance, duration, token, onDone, rollValue) {
     stopUpgradeArrow();
     const arrow = document.getElementById('up-arrow');
@@ -4798,46 +4805,67 @@ function landUpgradeArrow(won, chance, duration, token, onDone, rollValue) {
     // Длительность торможения — из бюджета раунда (не больше потолка).
     const total = Math.max(UPGRADE_ARROW_MIN_LAND,
                            Math.min(UPGRADE_LAND_MS, Number(duration) || UPGRADE_LAND_MS));
-    // Обороты: не меньше трёх — иначе при совпадении углов стрелка «не крутится».
-    // Считаем от реальной длительности, иначе на коротком торможении стрелка
-    // делает 4 оборота за 1.2 с и выглядит как рябь.
-    const turns = Math.max(3, Math.ceil(total / 900));
-    const target = upgradeArrowAngle + turns * 360 + delta;
+    const startAngle = upgradeArrowAngle;
+    // Сколько градусов стрелка прошла бы за это время, если бы не тормозила.
+    const freeSpan = UPGRADE_ARROW_SPEED * total / 1000;
+    // Оборотов ровно столько, чтобы средняя скорость была примерно вдвое ниже
+    // свободной (≈2 оборота в секунду). Никаких «10 кругов и ступор».
+    const turns = Math.max(1, Math.round(freeSpan / 720));
+    const span = turns * 360 + delta;
+    // Показатель кривой = отношение «свободного» пути к реальному: скорость в
+    // начале торможения ровно та, с которой стрелка крутилась до ответа сервера.
+    const power = Math.max(1.05, Math.min(4, freeSpan / span));
+    const target = startAngle + span;
     let finished = false;
+    let rafId = null;
     let fallbackTimer = null;      // объявлен до finish: иначе TDZ при раннем выходе
+
+    const nowMs = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 
     const finish = () => {
         if (finished) return;
         finished = true;
-        if (arrow && arrow.removeEventListener) arrow.removeEventListener('transitionend', onTransitionEnd);
+        if (rafId !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId);
+        rafId = null;
+        upgradeArrowRaf = null;
         if (fallbackTimer) clearTimeout(fallbackTimer);
         if (token !== upgradeSpinToken) return;
-        // Фиксируем конечный угол: он уже кратен нужному (target ≡ desired mod 360).
-        setUpgradeArrowAngle(target);
+        // Конечный угол кратен нужному (target ≡ desired mod 360) — фиксируем
+        // нормализованное значение, чтобы число градусов не росло от раунда к раунду.
+        setUpgradeArrowAngle(((target % 360) + 360) % 360);
         if (typeof onDone === 'function') onDone();
     };
-    const onTransitionEnd = (event) => {
-        if (!event || event.target === arrow) finish();
-    };
 
-    if (!arrow || typeof arrow.style.transition !== 'string') {
+    if (!arrow) {
         upgradeArrowAngle = target;
         finish();
         return;
     }
 
-    // 1) Стартовый угол без анимации.
-    setUpgradeArrowAngle(upgradeArrowAngle);
-    // 2) Форсируем reflow: без него браузер склеит два transform и transition
-    //    не запустится (стрелка телепортируется).
-    void arrow.offsetWidth;
-    // 3) Плавный финиш одной кривой.
-    arrow.style.transition = `transform ${total}ms ${UPGRADE_LAND_EASING}`;
-    upgradeArrowAngle = target;
-    arrow.style.transform = `rotate(${target}deg)`;
-    if (arrow.addEventListener) arrow.addEventListener('transitionend', onTransitionEnd);
-    // Страховка: вкладка была свёрнута и transition не доехал.
-    fallbackTimer = setTimeout(finish, total + 300);
+    // Старый WebView без requestAnimationFrame — запасной путь на CSS.
+    if (typeof requestAnimationFrame !== 'function') {
+        setUpgradeArrowAngle(startAngle);
+        void arrow.offsetWidth;         // reflow: иначе браузер склеит transform
+        arrow.style.transition = `transform ${total}ms ${UPGRADE_LAND_EASING}`;
+        upgradeArrowAngle = target;
+        arrow.style.transform = `rotate(${target}deg)`;
+        fallbackTimer = setTimeout(finish, total + 150);
+        return;
+    }
+
+    const startedAt = nowMs();
+    const tick = () => {
+        if (finished) return;
+        if (token !== upgradeSpinToken) { finish(); return; }
+        const p = Math.min(1, (nowMs() - startedAt) / total);
+        if (p >= 1) { finish(); return; }
+        const eased = 1 - Math.pow(1 - p, power);
+        setUpgradeArrowAngle(startAngle + span * eased);
+        rafId = requestAnimationFrame(tick);
+        upgradeArrowRaf = rafId;
+    };
+    rafId = requestAnimationFrame(tick);
+    upgradeArrowRaf = rafId;
 }
 
 // ================= СПИСАНИЕ СТАВКИ СРАЗУ =================
@@ -5070,9 +5098,9 @@ async function startUpgrade() {
         return;
     }
 
-    // Задача 107: «крутка ВСЕГДА 5 секунд». Торможение = ровно остаток бюджета
+    // Задача 110: «крутка ВСЕГДА 3 секунды». Торможение = ровно остаток бюджета
     // UPGRADE_DURATION минус уже прошедшее ожидание. Никаких «+фикс. торможение»
-    // сверху: на быстром сервере суммарно выходит 5.0 с, на медленном —
+    // сверху: на быстром сервере суммарно выходит 3.0 с, на медленном —
     // ожидание + короткий плавный доворот (минимум UPGRADE_ARROW_MIN_LAND).
     const elapsed = Date.now() - upgradeStartedAt;
     const remaining = Math.min(UPGRADE_LAND_MS,
