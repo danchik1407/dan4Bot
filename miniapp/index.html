@@ -12,7 +12,7 @@
     <meta http-equiv="Pragma" content="no-cache">
     <meta http-equiv="Expires" content="0">
     <title>AURA GAME</title>
-    <link rel="stylesheet" href="style.css?v=aura-114">
+    <link rel="stylesheet" href="style.css?v=aura-115">
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
 </head>
 <body>
@@ -816,7 +816,7 @@
                          кругом и целью была простыня пустоты, а кнопка уезжала
                          вниз. Цель теперь в отдельной панели ниже. -->
                     <button class="up-upgrade-btn" id="upgrade-btn" onclick="onUpgradeButtonClick()">АПГРЕЙД</button>
-                    <div class="up-result" id="upgrade-result">Выбери множитель и жми АПГРЕЙД</div>
+                    <div class="up-result" id="upgrade-result">Выбери цель и жми АПГРЕЙД</div>
                 </section>
 
                 <!-- НИЗ: свой множитель + короткие пресеты (задача 56).
@@ -847,6 +847,13 @@
                         <!-- Быстрые пресеты: тот же выбор X, но одним тапом.
                              Список рисует app.js (renderUpgradePresets). -->
                         <div class="up-presets" id="up-presets"></div>
+
+                        <!-- Задача 115: «а где кнопки, на какую капсулу я хочу
+                             сыграть?» — цели-капсулы лежат прямо под множителями.
+                             Ставка по-прежнему только коинами (задача 110), а
+                             целью может быть любая капсула из каталога. -->
+                        <div class="up-items-title" id="up-items-title">🎯 Или играй на капсулу</div>
+                        <div class="up-item-chips" id="up-item-chips"></div>
                     </div>
                 </section>
 
@@ -947,6 +954,6 @@
          маленькой кнопкой ⚙️ рядом с ником в шапке (см. #admin-gear). -->
     </nav>
 
-    <script src="app.js?v=aura-114" defer></script>
+    <script src="app.js?v=aura-115" defer></script>
 </body>
 </html>

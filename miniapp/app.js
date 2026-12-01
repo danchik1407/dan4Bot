@@ -476,7 +476,14 @@ let upgradeBusyTimer = null;         // сторож «кнопка залипл
 // ВАЖНО (грабли задачи 106): остаток НЕ прибавляется сверху к уже прошедшему
 // ожиданию — считается «сколько осталось от бюджета», иначе крутка растягивалась.
 const UPGRADE_DURATION = 3000;        // бюджет всего прокрута, мс — ВСЕГДА 3 секунды
-const UPGRADE_ARROW_SPEED = 1200;     // градусов в секунду: «резко раскрутилась»
+// Задача 115: «резко раскрутилась и СРАЗУ плавно тормозит, как по льду».
+// Раньше стрелка держала 1200 °/с весь ожидаемый ответ и только потом тормозила —
+// со стороны это и было «500 прокрутов, а потом резкий стоп». Теперь скорость
+// максимальна В МОМЕНТ КЛИКА и с первого же кадра монотонно падает.
+const UPGRADE_ARROW_START_SPEED = 1500;   // °/с сразу после нажатия
+// Минимум скорости: пока ждём сервер, стрелка не должна умереть — иначе к
+// позднему ответу её пришлось бы РАЗГОНЯТЬ, а это рывок.
+const UPGRADE_ARROW_FLOOR_SPEED = 540;    // °/с в конце фазы ожидания
 // Минимум торможения: даже если сервер думал дольше бюджета, стрелка не
 // «втыкается» за пол-секунды — тормозит плавно не меньше 1.2 с (задача 112).
 const UPGRADE_ARROW_MIN_LAND = 1200;
@@ -3713,6 +3720,14 @@ function upgradeAmountLimits() {
     return { min: 1, max: Math.min(UPGRADE_MAX_CAPSULES, owned), step: 1 };
 }
 
+// Максимальная ставка, при которой выбранная цель ещё проходит проверку шанса.
+// Для множителя ограничения нет: там шанс задаёт сам X (90/X), а не сумма.
+function upgradeMaxBetForTarget() {
+    if (upgradeTarget.kind !== 'item') return Infinity;
+    const price = upgradePrice(upgradeTarget.value);
+    return Math.max(0, Math.floor(price * UPGRADE_MAX_CHANCE / 100));
+}
+
 function upgradeCanStart() {
     const value = upgradeSourceValue();
     if (value <= 0) return false;
@@ -4167,6 +4182,7 @@ function renderUpgrade() {
         }
     }
     renderUpgradeTargets();
+    renderUpgradeItemChips();
     // Задача 51: ползунок синхронизируем ПОСЛЕ нормализации цели. Раньше
     // syncUpgradeCustomMult() вызывался выше, когда upgradeTarget ещё мог быть
     // item, и в «Своём множителе» навсегда оставалось «выбери X» (баг со скрина).
@@ -4211,8 +4227,11 @@ function renderUpgradeTargets() {
     // на круге и «выбери цель подороже» без единой цели на экране.
     if (upgradeFrom === 'coin') {
         upgradeCapsuleCoinTarget = false;
-        if (upgradeTarget.kind === 'item') {
-            // Задача 52: возвращаемся к цели из сетки, а не к «x2», которой там нет.
+        // Задача 115: цель-капсула при ставке коинами — теперь нормальный режим
+        // (чипы под множителями). Сбрасываем её только если такой капсулы в
+        // каталоге больше нет — иначе выбор игрока жил бы вечно.
+        if (upgradeTarget.kind === 'item'
+            && !UPGRADE_ITEM_CATALOG.some(item => item.id === upgradeTarget.value)) {
             upgradeTarget = { kind: 'mult', value: UPGRADE_DEFAULT_MULT };
         }
     } else {
@@ -4460,6 +4479,82 @@ function renderUpgradePresets() {
     }).join('');
 }
 
+// ================= ЦЕЛИ-КАПСУЛЫ (задача 115) =================
+// Заказчик: «а где снизу кнопки, на какую капсулу я хочу сыграть?» — раньше при
+// ставке коинами цель всегда была множителем: капсулы в цели выбирались только
+// при ставке капсулой, а её отменили в задаче 110. Теперь под множителями лежат
+// чипы: «Коины» (тот же X) и каждая капсула каталога.
+//
+// Шанс на капсулу считается как на сервере: ставка / цена цели. Если ставка
+// больше, чем нужно (шанс > 95%), сервер такую игру отклонит — поэтому при
+// выборе капсулы ставка автоматически уменьшается до допустимой.
+function upgradeItemChance(itemId, fromValue) {
+    const price = upgradePrice(itemId);
+    const base = fromValue === undefined ? upgradeSourceValue() : fromValue;
+    return price > 0 ? (base / price) * 100 : 0;
+}
+
+function renderUpgradeItemChips() {
+    const box = document.getElementById('up-item-chips');
+    const title = document.getElementById('up-items-title');
+    if (!box) return;
+    // При ставке капсулой (старый режим задачи 65) цели рисует сетка плиток.
+    if (upgradeFrom !== 'coin') {
+        box.innerHTML = '';
+        box.hidden = true;
+        if (title) title.hidden = true;
+        return;
+    }
+    const fromValue = upgradeSourceValue();
+    const coinActive = upgradeTarget.kind !== 'item';
+    const mult = upgradeTarget.kind === 'mult'
+        ? Number(upgradeTarget.value)
+        : upgradeMultFromSlider(Number((document.getElementById('up-custom-range') || {}).value) || 0);
+    const coinChance = upgradeDisplayChance(upgradeMultChance(mult));
+    const chips = [`<button type="button" class="up-item-chip${coinActive ? ' active' : ''}"`
+        + ` onclick="selectUpgradeCoinTarget()">`
+        + `<b>💰 Коины</b><span>x${mult.toFixed(2)} · ${coinChance.toFixed(0)}%</span></button>`];
+    UPGRADE_ITEM_CATALOG.forEach(item => {
+        const chance = upgradeDisplayChance(upgradeItemChance(item.id, fromValue));
+        const active = upgradeTarget.kind === 'item' && upgradeTarget.value === item.id;
+        const tooCheap = chance > UPGRADE_MAX_CHANCE;     // ставка слишком велика
+        const tooDear = chance < 0.5;                     // ставка слишком мала
+        const label = tooCheap ? 'много' : (tooDear ? '—' : `${chance.toFixed(0)}%`);
+        chips.push(`<button type="button" class="up-item-chip${active ? ' active' : ''}`
+            + `${tooCheap || tooDear ? ' dim' : ''}" onclick="selectUpgradeItemTarget('${item.id}')">`
+            + `<b>${upgradeItemEmoji(item.id)} ${item.short}</b>`
+            + `<span>${coinAmount(upgradePrice(item.id))} · ${label}</span></button>`);
+    });
+    box.hidden = false;
+    box.innerHTML = chips.join('');
+    if (title) title.hidden = false;
+}
+
+// Вернуться к цели-коинам (тот же выбор X, что на ползунке).
+function selectUpgradeCoinTarget() {
+    if (upgradeBusy) return;
+    applyCustomMult();
+}
+
+// Выбрать целью капсулу. Ставку подрезаем до «шанс ≤ 95%», иначе сервер
+// ответит «шанс слишком высокий» — это единственный случай, когда мы трогаем
+// сумму за игрока, и он сразу видит новую ставку в поле.
+function selectUpgradeItemTarget(itemId) {
+    if (upgradeBusy) return;
+    if (!UPGRADE_ITEM_CATALOG.some(item => item.id === itemId)) return;
+    const price = upgradePrice(itemId);
+    const limits = upgradeAmountLimits();
+    const maxBet = Math.floor(price * UPGRADE_MAX_CHANCE / 100);
+    upgradeToTab = 'capsule';
+    upgradeTarget = { kind: 'item', value: itemId };
+    if (upgradeSourceValue() > maxBet) {
+        upgradeFromAmount = Math.min(limits.max, Math.max(limits.min, maxBet));
+    }
+    clearUpgradeResult();
+    playSound('click');
+    renderUpgrade();
+}
+
 function selectUpgradePreset(mult) {
     if (upgradeBusy) return;
     const value = Math.max(UPGRADE_MULT_MIN, Math.min(UPGRADE_MULT_MAX, Number(mult) || UPGRADE_MULT_MIN));
@@ -4521,6 +4616,9 @@ function setUpgradeAmount(value) {
     let next = value === 'max' ? Math.min(UPGRADE_MAX_COINS, limits.max) : Number(value);
     if (!Number.isFinite(next)) return;
     next = Math.min(limits.max, Math.max(limits.min, Math.round(next)));
+    // Задача 115: если целью выбрана капсула, ставка не может быть больше её
+    // цены с шансом 95% — иначе сервер отклонит раунд «шанс слишком высокий».
+    next = Math.min(next, upgradeMaxBetForTarget());
     upgradeFromAmount = next;
     clearUpgradeResult();
     renderUpgrade();
@@ -4533,6 +4631,7 @@ function syncUpgradeAmountFromInput() {
     let value = Math.round(Number(input.value));
     if (!Number.isFinite(value)) value = limits.min;
     value = Math.min(limits.max, Math.max(limits.min, value));
+    value = Math.min(value, upgradeMaxBetForTarget());
     upgradeFromAmount = value;
     clearUpgradeResult();
     renderUpgrade();
@@ -4703,17 +4802,52 @@ function resetUpgradeArrow() {
     setUpgradeArrowAngle(0);
 }
 
-// Фаза 1: пока ждём ответ сервера — стрелка просто ровно крутится.
+// Сколько длится текущая крутка. Нужно на стыке фаз: торможение начинается
+// ровно с той скорости, с которой стрелка крутится в этот момент.
+let upgradeSpinElapsedMs = 0;
+
+// Скорость стрелки на фазе ожидания. Линейное затухание = постоянное «трение»:
+// максимум в момент клика и сразу вниз, без участка постоянной скорости.
+function upgradeSpinSpeedAt(elapsedMs) {
+    const t = Math.max(0, Number(elapsedMs) || 0);
+    const free = UPGRADE_ARROW_START_SPEED * (1 - t / UPGRADE_DURATION);
+    return Math.max(UPGRADE_ARROW_FLOOR_SPEED, free);
+}
+
+// Сколько градусов стрелка прошла за фазу ожидания — интеграл скорости.
+// Считаем аналитически (а не «v*dt по кадрам»), чтобы скорость на стыке с
+// торможением совпадала ровно: иначе на переходе виден рывок.
+function upgradeSpinDistance(elapsedMs) {
+    const t = Math.max(0, Number(elapsedMs) || 0);
+    const start = UPGRADE_ARROW_START_SPEED;
+    const floor = UPGRADE_ARROW_FLOOR_SPEED;
+    const budget = UPGRADE_DURATION / 1000;              // секунды
+    // Момент, когда линейное затухание упирается в минимум (мс).
+    const floorAt = Math.max(0, budget * (1 - floor / start) * 1000);
+    const capped = Math.min(t, floorAt) / 1000;          // секунды
+    // Путь до минимума — интеграл линейно падающей скорости.
+    const before = start * capped - start * capped * capped / (2 * budget);
+    // Дальше — равномерно с минимальной скоростью.
+    const after = (Math.max(0, t - floorAt) / 1000) * floor;
+    return before + after;
+}
+
+// Фаза 1: пока ждём ответ сервера — стрелка крутится и уже тормозит.
 function startUpgradeArrowSpin(token) {
     stopUpgradeArrow();
     const nowMs = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
-    let last = nowMs();
+    const startedAt = nowMs();
+    const baseAngle = upgradeArrowAngle;
+    // Бюджет отсчитывается от КЛИКА, а не от запуска этой функции (обычно 0).
+    const elapsedAtStart = Math.max(0, Date.now() - (Number(upgradeStartedAt) || Date.now()));
+    // Сразу фиксируем стык: если ответ придёт раньше первого кадра, торможение
+    // всё равно начнётся с правильной скорости (а не с прошлого раунда).
+    upgradeSpinElapsedMs = elapsedAtStart;
     const step = () => {
         if (token !== upgradeSpinToken) return;
-        const now = nowMs();
-        const dt = Math.max(0, Math.min(now - last, 120));
-        last = now;
-        setUpgradeArrowAngle(upgradeArrowAngle + UPGRADE_ARROW_SPEED * dt / 1000);
+        const elapsed = elapsedAtStart + Math.max(0, nowMs() - startedAt);
+        upgradeSpinElapsedMs = elapsed;
+        setUpgradeArrowAngle(baseAngle + upgradeSpinDistance(elapsed));
         upgradeArrowRaf = typeof requestAnimationFrame === 'function'
             ? requestAnimationFrame(step)
             : setTimeout(() => step(), 16);
@@ -4786,18 +4920,19 @@ function upgradeArrowTargetFor(won, chance, rollValue) {
     return arc + free * 0.18 + Math.random() * free * 0.64;
 }
 
-// Фаза 2 — плавное торможение «как в рулетке» (задача 110).
+// Фаза 2 — торможение, продолжающее то, что началось в момент клика (задача 115).
 //
-// Раньше финиш был одним CSS-transition с фиксированной кривой и числом
-// оборотов от длительности (на 5 с выходило 6 оборотов, а на стыке фаз
-// стрелка дёргалась). Теперь финиш считается покадрово по простой физике:
+// Заказчик: «резкий прокрут, и СРАЗУ плавно тормозит, как по льду, а не резко
+// тормозит в конце». Поэтому финиш — не отдельная фаза с новой кривой, а
+// продолжение той же монотонно падающей скорости:
 //
-//     угол(t) = старт + span * (1 - (1 - p)^power),   p = t / total
+//     угол(u) = старт + span * h(u),   h(u) = (a-2)u³ + (3-2a)u² + a·u
 //
-// У такой кривой скорость в нуле равна `power * span / total`, а в конце —
-// ровно ноль: стрелка не «втыкается» и не делает лишних кругов. `power`
-// подбирается так, чтобы скорость на стыке с фазой ожидания совпала с
-// UPGRADE_ARROW_SPEED — переход из «крутится» в «тормозит» не виден.
+// Здесь h'(0) = a (скорость в начале торможения), h'(1) = 0 (встали мягко),
+// h(1) = 1 (попали ровно в сектор). `a = v·T/span` подобран так, чтобы
+// скорость на стыке с фазой ожидания совпала КАК ЕСТЬ — рывка нет ни одного
+// кадра. Число оборотов — минимальное, при котором a ≤ 2: при a > 2 кривая
+// начинает «разгоняться» в середине, а это и есть то самое «резко тормозит».
 function landUpgradeArrow(won, chance, duration, token, onDone, rollValue) {
     stopUpgradeArrow();
     const arrow = document.getElementById('up-arrow');
@@ -4808,15 +4943,18 @@ function landUpgradeArrow(won, chance, duration, token, onDone, rollValue) {
     const total = Math.max(UPGRADE_ARROW_MIN_LAND,
                            Math.min(UPGRADE_LAND_MS, Number(duration) || UPGRADE_LAND_MS));
     const startAngle = upgradeArrowAngle;
-    // Сколько градусов стрелка прошла бы за это время, если бы не тормозила.
-    const freeSpan = UPGRADE_ARROW_SPEED * total / 1000;
-    // Оборотов ровно столько, чтобы средняя скорость была примерно вдвое ниже
-    // свободной (≈2 оборота в секунду). Никаких «10 кругов и ступор».
-    const turns = Math.max(1, Math.round(freeSpan / 720));
-    const span = turns * 360 + delta;
-    // Показатель кривой = отношение «свободного» пути к реальному: скорость в
-    // начале торможения ровно та, с которой стрелка крутилась до ответа сервера.
-    const power = Math.max(1.05, Math.min(4, freeSpan / span));
+    const seconds = total / 1000;
+    // Скорость на стыке фаз — та, с которой стрелка крутится прямо сейчас.
+    const entrySpeed = upgradeSpinSpeedAt(upgradeSpinElapsedMs);
+    // Минимальный путь, который можно пройти за `seconds`, тормозя до нуля и не
+    // разгоняясь: равнозамедленное движение даёт ровно v·t/2.
+    const minSpan = entrySpeed * seconds / 2;
+    // Оборотов ровно столько, чтобы попасть на сектор, а торможение осталось
+    // монотонным (лишние обороты = «разгон» в середине = рывок).
+    const turns = Math.max(0, Math.ceil((minSpan - delta) / 360 - 1e-9));
+    const span = delta + turns * 360;
+    // a — начальная скорость кривой в тех же единицах, что и доля пути.
+    const alpha = span > 0 ? Math.min(2, entrySpeed * seconds / span) : 0;
     const target = startAngle + span;
     let finished = false;
     let rafId = null;
@@ -4861,7 +4999,8 @@ function landUpgradeArrow(won, chance, duration, token, onDone, rollValue) {
         if (token !== upgradeSpinToken) { finish(); return; }
         const p = Math.min(1, (nowMs() - startedAt) / total);
         if (p >= 1) { finish(); return; }
-        const eased = 1 - Math.pow(1 - p, power);
+        // Кубическая кривая Эрмита: скорость на входе = entrySpeed, на выходе 0.
+        const eased = (alpha - 2) * p * p * p + (3 - 2 * alpha) * p * p + alpha * p;
         setUpgradeArrowAngle(startAngle + span * eased);
         rafId = requestAnimationFrame(tick);
         upgradeArrowRaf = rafId;
@@ -5846,7 +5985,7 @@ function renderArenaCircle(state) {
 // пяти секундах она сбрасывала почти всё замедление в первые полсекунды, и
 // выглядело так, будто стрелка резко тормозит, а потом ползёт.
 // Задача 37: затухание считаем на каждом кадре (requestAnimationFrame).
-const ARENA_POINTER_SPEED = 900;          // °/с — как UPGRADE_ARROW_SPEED
+const ARENA_POINTER_SPEED = 900;          // °/с — как стартовая скорость апгрейда
 const ARENA_POINTER_LAND_MS = 5000;       // длительность финишного доезда
 // Задача 42: прокрут как в апгрейде — РАЗГОН (скорость растёт постепенно),
 // потом ТОРМОЖЕНИЕ, причём на последней секунде стрелка уже еле ползёт.
