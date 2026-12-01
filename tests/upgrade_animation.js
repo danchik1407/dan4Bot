@@ -139,16 +139,25 @@ check('доворот встаёт на угол',
     [norm(spin.endAngle), norm(spin.expected)]);
 check('угол нормализован после финиша', Math.abs(spin.endAngle) < 360, spin.endAngle);
 
-console.log('\n— старт крутки не ждёт сеть (задача 112) —');
-const startFn = fnText('async function startUpgrade(', '    try {');
+console.log('\n— крутка не ждёт сеть (задачи 112 и 114) —');
+const startIdx = src.indexOf('async function startUpgrade(');
+const nextFnIdx = src.indexOf('\n// Задача 70: id последнего отправленного раунда', startIdx);
+const startFn = src.slice(startIdx, nextFnIdx > startIdx ? nextFnIdx : startIdx + 9000);
 check('бюджет считается от клика, а не от ответа', /upgradeStartedAt = Date\.now\(\);/.test(startFn));
-check('стрелка стартует ДО загрузки профиля',
-    startFn.indexOf('beginUpgradeRoundVisual()') >= 0 &&
-    startFn.indexOf('beginUpgradeRoundVisual()') < src.indexOf('await ensureUserLoaded()', src.indexOf('async function startUpgrade(')),
-    startFn.indexOf('beginUpgradeRoundVisual()'));
 check('визуальный старт вынесен в отдельную функцию', /function beginUpgradeRoundVisual\(\)/.test(src));
+check('стрелка стартует раньше любого ожидания сети',
+    startFn.indexOf('beginUpgradeRoundVisual()') >= 0 &&
+    startFn.indexOf('beginUpgradeRoundVisual()') < startFn.indexOf('profilePromise'),
+    startFn.indexOf('beginUpgradeRoundVisual()'));
+check('профиль грузится параллельно (нет await перед запросом)',
+    !/await ensureUserLoaded\(\)/.test(startFn) && /const profilePromise = ensureUserLoaded\(\)/.test(startFn));
+check('запрос на сервер стартует до ожидания профиля',
+    startFn.indexOf('const requestPromise') >= 0 &&
+    startFn.indexOf('const requestPromise') < startFn.indexOf('await Promise.race'),
+    [startFn.indexOf('const requestPromise'), startFn.indexOf('await Promise.race')]);
+check('профиль не задерживает результат дольше 600 мс', /setTimeout\(\(\) => resolve\(null\), 600\)/.test(startFn));
 check('время ответа пишется в консоль (диагностика)', /Апгрейд: ответ сервера за/.test(src));
-check('ассеты обновлены до aura-112', /app\.js\?v=aura-112/.test(html),
+check('ассеты обновлены до aura-114', /app\.js\?v=aura-114/.test(html),
     (html.match(/app\.js\?v=[\w-]+/) || [])[0]);
 
 console.log('\nИТОГО: ' + ok + ' ok, ' + fail + ' fail');

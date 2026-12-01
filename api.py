@@ -89,7 +89,7 @@ async def _http_json(url, method: str = "GET", params=None, payload=None, timeou
 
 # Номер сборки: по нему из /api/health видно, что на сервисе НЕ старый код.
 # Если после деплоя здесь прежнее значение — Render ещё не перезапустился.
-API_BUILD = "2026-10-27-task113-galactic-plus3"
+API_BUILD = "2026-10-27-task114-upgrade-net-free"
 
 # Момент старта процесса. По нему видно, что сервис только что «проснулся»:
 # Render на бесплатном тарифе усыпляет Web Service через 15 минут без входящих
@@ -6421,12 +6421,17 @@ async def upgrade_action(data: UpgradeAction):
         # Техработы закончились — играют все, НО апгрейд пока только админам.
         raise HTTPException(status_code=403, detail=UPGRADE_ADMIN_ONLY_MESSAGE)
 
-    check_ban(str(user_id))
     require_game_open("upgrade", user_id)  # задача 87: рубильник «Апгрейда»
 
-    # Идемпотентность: повторная отправка того же апгрейда не спишет ставку снова.
+    # Задача 114: «апгрейд опять долгий» — каждая лишняя секунда ответа растягивает
+    # крутку. Проверка бана и поиск прошлого ответа по idempotency-ключу друг от
+    # друга не зависят, поэтому идём в базу ОДНОВРЕМЕННО: это минус один
+    # последовательный round-trip к Supabase на каждый раунд.
     idem_key = _idempotency_key(user_id, data.request_id, "upgrade")
-    cached = idempotency_lookup(idem_key)
+    _, cached = await asyncio.gather(
+        asyncio.to_thread(check_ban, str(user_id)),     # бросит 403, если забанен
+        asyncio.to_thread(idempotency_lookup, idem_key),
+    )
     if cached is not None:
         cached["idempotent_replay"] = True
         return cached
