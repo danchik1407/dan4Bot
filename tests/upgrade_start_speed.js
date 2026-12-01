@@ -174,7 +174,7 @@ async function run({ profileDelay, serverDelay, userDataLoaded = true }) {
 }
 
 (async () => {
-    console.log('— задача 114: крутка 3 секунды от клика —');
+    console.log('— задачи 114/116: крутка стартует от клика и не ждёт сеть —');
 
     // 1. Медленный профиль (2 с) и быстрый сервер: запрос всё равно уходит сразу.
     const slowProfile = await run({ profileDelay: 2000, serverDelay: 200 });
@@ -184,7 +184,7 @@ async function run({ profileDelay, serverDelay, userDataLoaded = true }) {
     check('запрос идёт на /api/upgrade_action',
         /\/api\/upgrade_action$/.test(String(slowProfile.fetchUrl)), slowProfile.fetchUrl);
     check('ждали ответ сервера, а не профиль', slowProfile.landAt === 200, slowProfile.landAt);
-    check('бюджет 3 с не растянут профилем',
+    check('бюджет раунда не растянут профилем',
         slowProfile.landAt + slowProfile.landRemaining === DURATION,
         [slowProfile.landAt, slowProfile.landRemaining]);
     check('фаза торможения — остаток бюджета', slowProfile.landRemaining === DURATION - 200,
@@ -197,7 +197,7 @@ async function run({ profileDelay, serverDelay, userDataLoaded = true }) {
 
     // 3. Медленный сервер: сеть не прячется, но доворот короткий и плавный.
     const slowServer = await run({ profileDelay: 300, serverDelay: 5000 });
-    check('на медленном сервере доворот = минимум 1.2 с',
+    check('на медленном сервере доворот = минимум 1.6 с',
         slowServer.landRemaining === MIN_LAND, slowServer.landRemaining);
     check('на медленном сервере доворот не длиннее max',
         slowServer.landRemaining <= LAND_MS, slowServer.landRemaining);

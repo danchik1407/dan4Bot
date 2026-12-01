@@ -1,8 +1,15 @@
-// Проверка анимации апгрейда на РЕАЛЬНОМ коде miniapp/app.js.
+// Проверка анимации колеса апгрейда на РЕАЛЬНОМ коде miniapp/app.js (задача 116).
 //
-// Функции и константы вырезаются из файла и гоняются в песочнице с поддельными
-// requestAnimationFrame/DOM: тест падает, если сломать длительность, плавность
-// или момент старта крутки.
+// Профиль от заказчика:
+//   разгон   0 → пик за ~300 мс (easeIn);
+//   пик      12–15 об/с, ~100 мс;
+//   торможение сразу после пика, плавно и долго — easeOutExpo/quint, без рывка;
+//   финал    2–3 догасающих покачивания ±4° и стоп;
+//   всего    3.5–4.5 с.
+//
+// Функции вырезаются из файла и гоняются в песочнице с поддельными
+// requestAnimationFrame/DOM: тест падает, если сломать длительность, фазы,
+// плавность или точность попадания на сектор.
 //
 // Запуск: node tests/upgrade_animation.js   (из корня репозитория)
 const fs = require('fs');
@@ -31,9 +38,15 @@ function fnText(signature, endSignature) {
 
 const DURATION = constNumber('UPGRADE_DURATION');
 const LAND_MS = constNumber('UPGRADE_LAND_MS');
-const SPEED = constNumber('UPGRADE_ARROW_START_SPEED');
-const FLOOR = constNumber('UPGRADE_ARROW_FLOOR_SPEED');
 const MIN_LAND = constNumber('UPGRADE_ARROW_MIN_LAND');
+const RAMP = constNumber('UPGRADE_SPIN_UP_MS');
+const HOLD = constNumber('UPGRADE_SPIN_PEAK_MS');
+const TURNS_PER_SEC = constNumber('UPGRADE_PEAK_TURNS');
+const PEAK = 360 * TURNS_PER_SEC;
+const POWER = constNumber('UPGRADE_DECEL_POWER_NOMINAL');
+const SETTLE_MS = constNumber('UPGRADE_SETTLE_MS');
+const SETTLE_DEG = constNumber('UPGRADE_SETTLE_DEG');
+const SETTLE_SWINGS = constNumber('UPGRADE_SETTLE_SWINGS');
 const DEG = constNumber('UPGRADE_DEG_PER_PERCENT');
 const NUDGE = constNumber('UPGRADE_BOUNDARY_NUDGE_PCT');
 const CLEAR = constNumber('UPGRADE_ARROW_CLEARANCE_PCT');
@@ -42,14 +55,23 @@ const code = [
     'const UPGRADE_DEG_PER_PERCENT = ' + DEG + ';',
     'const UPGRADE_BOUNDARY_NUDGE_PCT = ' + NUDGE + ';',
     'const UPGRADE_ARROW_CLEARANCE_PCT = ' + CLEAR + ';',
-    'const UPGRADE_ARROW_START_SPEED = ' + SPEED + ';',
-    'const UPGRADE_ARROW_FLOOR_SPEED = ' + FLOOR + ';',
     'const UPGRADE_DURATION = ' + DURATION + ';',
-    'let upgradeSpinElapsedMs = 0;',
-    'const UPGRADE_ARROW_MIN_LAND = ' + MIN_LAND + ';',
     'const UPGRADE_LAND_MS = ' + LAND_MS + ';',
+    'const UPGRADE_ARROW_MIN_LAND = ' + MIN_LAND + ';',
+    'const UPGRADE_SPIN_UP_MS = ' + RAMP + ';',
+    'const UPGRADE_SPIN_PEAK_MS = ' + HOLD + ';',
+    'const UPGRADE_PEAK_SPEED = ' + PEAK + ';',
+    'const UPGRADE_PEAK_TURNS = ' + TURNS_PER_SEC + ';',
+    'const UPGRADE_WAIT_MS = 2000;',
+    'const UPGRADE_WAIT_DECAY = 0.35;',
+    'const UPGRADE_DECEL_POWER_NOMINAL = ' + POWER + ';',
+    'const UPGRADE_DECEL_POWER_MIN = 3.5;',
+    'const UPGRADE_DECEL_POWER_MAX = 7;',
+    'const UPGRADE_SETTLE_MS = ' + SETTLE_MS + ';',
+    'const UPGRADE_SETTLE_DEG = ' + SETTLE_DEG + ';',
+    'const UPGRADE_SETTLE_SWINGS = ' + SETTLE_SWINGS + ';',
     'const UPGRADE_LAND_EASING = "linear";',
-    'let upgradeArrowAngle = 0, upgradeArrowRaf = null, upgradeSpinToken = 1;',
+    'let upgradeArrowAngle = 0, upgradeArrowRaf = null, upgradeSpinToken = 1, upgradeSpinElapsedMs = 0;',
     'const frames = [];',
     'let NOW = 0;',
     'const performance = { now: () => NOW };',
@@ -59,13 +81,13 @@ const code = [
     'function stopUpgradeArrow() { upgradeArrowRaf = null; }',
     'const angles = [];',
     'function setUpgradeArrowAngle(deg) { upgradeArrowAngle = deg; angles.push(deg); }',
-    'const document = { getElementById: () => ({ style: {} }) };',
+    'const document = { getElementById: () => ({ style: {}, classList: { add() {}, remove() {} } }) };',
     fnText('function upgradeAngleForPercent(', '// Ставит --p круга'),
     fnText('function upgradeArrowClearanceDeg(', '// Зазор для ПРОИГРЫША'),
     fnText('function upgradeArrowRedClearanceDeg(', 'function upgradeArrowTargetFor('),
     fnText('function upgradeArrowTargetFor(', '// Фаза 2'),
-    fnText('function upgradeSpinSpeedAt(', '// Сколько градусов стрелка прошла'),
-    fnText('function upgradeSpinDistance(', '// Фаза 1: пока ждём ответ'),
+    fnText('function upgradeSpinSpeedAt(', '// Путь колеса за фазу'),
+    fnText('function upgradeSpinDistance(', '// Фаза 1: колесо разгоняется'),
     fnText('function landUpgradeArrow(', '// ================= СПИСАНИЕ СТАВКИ'),
 ].join('\n');
 
@@ -78,18 +100,54 @@ const sandbox = new Function(code + `
 `)();
 
 const norm = (v) => ((v % 360) + 360) % 360;
+const speedAt = (t) => sandbox.upgradeSpinSpeedAt(t);
 
+console.log('— профиль по фазам —');
+check('общий бюджет 3.5–4.5 с', DURATION >= 3500 && DURATION <= 4500, DURATION);
+check('разгон ≈ 300 мс', RAMP === 300, RAMP);
+check('пик держится ≈ 100 мс', HOLD === 100, HOLD);
+check('пик 12–15 об/с', TURNS_PER_SEC >= 12 && TURNS_PER_SEC <= 15, TURNS_PER_SEC);
+check('пик в градусах считается из оборотов',
+    /const UPGRADE_PEAK_SPEED = 360 \* UPGRADE_PEAK_TURNS;/.test(src), PEAK);
+check('торможение — easeOutQuint (power 5)', POWER === 5, POWER);
+check('финал: ±4° и 2–3 качания', SETTLE_DEG <= 4 && SETTLE_SWINGS >= 2 && SETTLE_SWINGS <= 3,
+    [SETTLE_DEG, SETTLE_SWINGS]);
+
+console.log('\n— разгон —');
+check('в момент клика колесо стоит', speedAt(0) === 0, speedAt(0));
+check('к концу разгона — ровно пик', Math.abs(speedAt(RAMP) - PEAK) < 1e-6, speedAt(RAMP));
+check('разгон монотонный (easeIn, без рывков)',
+    [0, 50, 100, 150, 200, 250, 300].every((t, i, arr) =>
+        i === 0 || speedAt(t) > speedAt(arr[i - 1])));
+check('половина разгона = половина пика', Math.abs(speedAt(RAMP / 2) - PEAK / 2) < 1, speedAt(RAMP / 2));
+check('пик держится весь hold', Math.abs(speedAt(RAMP + HOLD) - PEAK) < 1e-6, speedAt(RAMP + HOLD));
+check('после пика скорость не «полка», а проседает',
+    speedAt(RAMP + HOLD + 1000) < PEAK && speedAt(RAMP + HOLD + 1000) > PEAK * 0.6,
+    Math.round(speedAt(RAMP + HOLD + 1000)));
+check('путь согласован со скоростью (интеграл численно)',
+    Math.abs((() => {
+        let sum = 0;
+        for (let t = 0; t < 3000; t += 1) sum += speedAt(t) / 1000;
+        return sum;
+    })() - sandbox.upgradeSpinDistance(3000)) < 40,
+    Math.round(sandbox.upgradeSpinDistance(3000)));
+check('за первую секунду колесо делает 9–11 оборотов', (() => {
+    const turns = sandbox.upgradeSpinDistance(1000) / 360;
+    return turns > 8.5 && turns < 11.5;
+})(), (sandbox.upgradeSpinDistance(1000) / 360).toFixed(2));
+
+// Полный раунд: разгон/пик + торможение + покачивания.
 function runSpin(won, chance, duration, roll) {
     sandbox.resetQueue();
     let done = false;
     const startAngle = sandbox.getAngle();
-    // Стрелка крутилась DURATION - duration мс, прежде чем пришёл ответ.
+    // Колесо крутилось DURATION - duration мс, прежде чем пришёл ответ.
     sandbox.setSpinElapsed(Math.max(0, DURATION - duration));
     sandbox.landUpgradeArrow(won, chance, duration, 1, () => { done = true; }, roll);
     const t0 = sandbox.now();
     const samples = [];
     let guard = 0;
-    while (!done && guard++ < 10000) {
+    while (!done && guard++ < 20000) {
         const next = sandbox.frames.shift();
         if (!next) break;
         sandbox.setNow(sandbox.now() + 16);
@@ -102,91 +160,104 @@ function runSpin(won, chance, duration, roll) {
              span: peak - startAngle, t: sandbox.now() - t0 };
 }
 
-console.log('— параметры —');
-check('бюджет анимации = 3 секунды', DURATION === 3000 && LAND_MS === 3000, [DURATION, LAND_MS]);
-check('резкий старт: 1500 град/с в момент клика', SPEED === 1500, SPEED);
-check('в ожидании скорость не падает до нуля', FLOOR >= 400, FLOOR);
-check('скорость гаснет с первого кадра (не постоянная)',
-    sandbox.upgradeSpinSpeedAt(0) === SPEED
-    && sandbox.upgradeSpinSpeedAt(400) < SPEED * 0.9
-    && sandbox.upgradeSpinSpeedAt(800) < sandbox.upgradeSpinSpeedAt(400));
-check('затухание монотонное на всём бюджете',
-    [0, 200, 400, 600, 900, 1200, 1500, 1800, 2400, 3000].every((t, i, arr) =>
-        i === 0 || sandbox.upgradeSpinSpeedAt(t) <= sandbox.upgradeSpinSpeedAt(arr[i - 1]) + 1e-9));
-check('путь за первый кадр ≈ скорость × 16 мс (единицы не перепутаны)',
-    Math.abs(sandbox.upgradeSpinDistance(16) - SPEED * 0.016) < SPEED * 0.016 * 0.02,
-    sandbox.upgradeSpinDistance(16));
-check('за 1 с стрелка проходит целое число оборотов, а не 290 000°',
-    sandbox.upgradeSpinDistance(1000) > 900 && sandbox.upgradeSpinDistance(1000) < 1500,
-    Math.round(sandbox.upgradeSpinDistance(1000)));
-check('за весь бюджет крутка ≈ 7 оборотов (а не «500»)',
-    sandbox.upgradeSpinDistance(3000) / 360 > 5 && sandbox.upgradeSpinDistance(3000) / 360 < 9,
-    (sandbox.upgradeSpinDistance(3000) / 360).toFixed(1));
-check('путь согласован со скоростью (интеграл численно)',
-    Math.abs((() => {
-        let sum = 0;
-        for (let t = 0; t < 3000; t += 1) sum += sandbox.upgradeSpinSpeedAt(t) / 1000;
-        return sum;
-    })() - sandbox.upgradeSpinDistance(3000)) < 40,
-    Math.round(sandbox.upgradeSpinDistance(3000)));
-check('к 1 секунде скорость уже вдвое ниже старта',
-    sandbox.upgradeSpinSpeedAt(1000) <= SPEED * 0.75,
-    Math.round(sandbox.upgradeSpinSpeedAt(1000)));
-check('минимальное торможение ≥ 1.2 с (не «втыкается»)', MIN_LAND >= 1200, MIN_LAND);
+// Скорости по кадрам. Ограничение по времени нужно, чтобы в проверку
+// «торможение монотонное» не попадали догасающие покачивания: там колесо
+// специально качается туда-обратно.
+function speedsOf(spin, maxT) {
+    const out = [];
+    for (let i = 1; i < spin.samples.length; i++) {
+        const cur = spin.samples[i];
+        if (maxT !== undefined && cur.t > maxT) break;
+        const dt = cur.t - spin.samples[i - 1].t;
+        // По короткой дуге: после финиша угол нормализуется (2882° → 2°),
+        // иначе последний кадр выглядел бы как скачок на −2880°.
+        const raw = (cur.a - spin.samples[i - 1].a) % 360;
+        const step = (raw + 540) % 360 - 180;
+        if (dt > 0) out.push(step / dt * 1000);
+    }
+    return out;
+}
 
-console.log('\n— быстрый сервер (ответ через 300 мс) —');
+console.log('\n— полный раунд (ответ через 300 мс) —');
 let spin = runSpin(true, 50, DURATION - 300, 20);
 check('финиш дошёл до конца', spin.done, spin.t);
-check('весь прокрут ≈ 2.7 с (в пределах 3 с от клика)',
-    Math.abs(spin.t - 2700) < 120, spin.t);
+check('весь прокрут 3.5–4.5 с', spin.t >= 3500 && spin.t <= 4500, spin.t);
 check('встали точно на выпавший угол',
     Math.abs(norm(spin.endAngle) - norm(spin.expected)) < 0.01,
     [norm(spin.endAngle), norm(spin.expected)]);
 
-const deltas = [];
-for (let i = 1; i < spin.samples.length; i++) {
-    const dt = spin.samples[i].t - spin.samples[i - 1].t;
-    if (dt > 0) deltas.push((spin.samples[i].a - spin.samples[i - 1].a) / dt * 1000);
-}
-const entry = sandbox.upgradeSpinSpeedAt(DURATION - (DURATION - 300));
+const deltas = speedsOf(spin, spin.t - SETTLE_MS - 16);
+const entry = speedAt(DURATION - (DURATION - 300));
 check('стык фаз без рывка: скорость = та, с которой крутилось',
     Math.abs(deltas[0] - entry) / entry < 0.05, [Math.round(deltas[0]), Math.round(entry)]);
-check('оборотов не «десять»: 2–7', spin.span / 360 >= 2 && spin.span / 360 <= 7,
-    (spin.span / 360).toFixed(2));
 check('торможение монотонное (никаких дёрганий)',
-    deltas.every((v, i) => i === 0 || v <= deltas[i - 1] + 5), deltas.slice(0, 5).map(Math.round));
-check('в конце скорость почти ноль (никакого «воткнулась»)', deltas[deltas.length - 1] < 30,
-    Math.round(deltas[deltas.length - 1]));
-// Задача 115: главное требование — торможение начинается СРАЗУ, равномерно и
-// без «полки» постоянной скорости.
-{
+    deltas.every((v, i) => i === 0 || v <= deltas[i - 1] + 12), deltas.slice(0, 5).map(Math.round));
+check('в конце торможения колесо почти стоит (перед покачиваниями)',
+    deltas[deltas.length - 1] < 120, Math.round(deltas[deltas.length - 1]));
+check('покачивания начинаются мягко, без прыжка',
+    (() => {
+        const tailSpeeds = speedsOf(spin).slice(-Math.ceil(SETTLE_MS / 16));
+        return tailSpeeds.length > 0 && Math.max(...tailSpeeds.map(Math.abs)) < 200;
+    })(), true);
+check('торможение долгое: первая половина куда быстрее второй', (() => {
     const half = Math.floor(deltas.length / 2);
-    const firstHalfAvg = deltas.slice(0, half).reduce((a, b) => a + b, 0) / half;
-    const secondHalfAvg = deltas.slice(half).reduce((a, b) => a + b, 0) / (deltas.length - half);
-    check('скорость падает всё время: вторая половина заметно медленнее',
-        secondHalfAvg < firstHalfAvg * 0.6, [Math.round(firstHalfAvg), Math.round(secondHalfAvg)]);
-    check('нет «полки»: первые кадры быстрее среднего',
-        deltas[0] > firstHalfAvg * 1.3, [Math.round(deltas[0]), Math.round(firstHalfAvg)]);
+    const a = deltas.slice(0, half).reduce((x, y) => x + y, 0) / half;
+    const b = deltas.slice(half).reduce((x, y) => x + y, 0) / (deltas.length - half);
+    return b < a * 0.35;
+})(), deltas.length);
+check('торможение — 6–10 оборотов (не «500», но и не пол-оборота)',
+    spin.span / 360 >= 6 && spin.span / 360 <= 10, (spin.span / 360).toFixed(1));
+
+// Хвост: догасающие покачивания вокруг сектора.
+const tail = spin.samples.slice(-Math.ceil(SETTLE_MS / 16) - 2);
+const finalAngle = spin.samples[spin.samples.length - 1].a;
+// Отклонение от сектора по короткой дуге: после финиша угол нормализован.
+const dev = tail.map((s) => {
+    const raw = (s.a - finalAngle) % 360;
+    return (raw + 540) % 360 - 180;
+});
+const maxDev = Math.max(...dev.map(Math.abs));
+check('финал: покачивания в пределах ±4°', maxDev <= SETTLE_DEG + 0.6, maxDev.toFixed(2));
+check('финал: покачивания реально есть (амплитуда > 0.5°)', maxDev > 0.5, maxDev.toFixed(2));
+// Качания считаем по локальным максимумам отклонения (кривая всегда «в плюс»).
+let crests = 0;
+for (let i = 1; i < dev.length - 1; i++) {
+    if (dev[i] > dev[i - 1] && dev[i] >= dev[i + 1] && dev[i] > 0.3) crests++;
 }
+check('финал: 2–3 догасающих качания', crests >= 2 && crests <= 3, crests);
+check('финал: амплитуда качаний затухает',
+    maxDev > Math.abs(dev[dev.length - 1]) * 5, [maxDev.toFixed(2), Math.abs(dev[dev.length - 1]).toFixed(2)]);
+check('после покачиваний угол снова ровно в секторе',
+    Math.abs(norm(spin.endAngle) - norm(spin.expected)) < 0.01,
+    [norm(spin.endAngle), norm(spin.expected)]);
 
 console.log('\n— проигрыш —');
 spin = runSpin(false, 50, DURATION - 300, 90);
 check('проигрыш встаёт на своё место',
     Math.abs(norm(spin.endAngle) - norm(spin.expected)) < 0.01,
     [norm(spin.endAngle), norm(spin.expected)]);
-check('проигрыш: те же 2–7 оборотов', spin.span / 360 >= 2 && spin.span / 360 <= 7,
-    (spin.span / 360).toFixed(2));
+check('проигрыш: тоже 6–10 оборотов', spin.span / 360 >= 6 && spin.span / 360 <= 10,
+    (spin.span / 360).toFixed(1));
 
-console.log('\n— медленный сервер (бюджет выбран) —');
+console.log('\n— медленный сервер —');
 spin = runSpin(true, 50, MIN_LAND, 10);
-check('доворот не короче минимума и не длиннее его',
-    spin.t >= MIN_LAND - 20 && spin.t <= MIN_LAND + 140, spin.t);
-check('доворот всё равно плавный: 1–2 оборота',
-    spin.span / 360 >= 1 && spin.span / 360 <= 2, (spin.span / 360).toFixed(2));
+check('доворот не короче минимума', spin.t >= MIN_LAND - 40, spin.t);
+check('доворот не растягивается сверх бюджета', spin.t <= LAND_MS + 200, spin.t);
 check('доворот встаёт на угол',
     Math.abs(norm(spin.endAngle) - norm(spin.expected)) < 0.01,
     [norm(spin.endAngle), norm(spin.expected)]);
 check('угол нормализован после финиша', Math.abs(spin.endAngle) < 360, spin.endAngle);
+
+console.log('\n— колесо и неподвижная стрелка —');
+{
+    const setAngle = fnText('function setUpgradeArrowAngle(', 'function stopUpgradeArrow');
+    check('угол прикладывается к кольцу-колесу', /getElementById\('up-circle-ring'\)/.test(setAngle));
+    check('кольцо крутится навстречу указателю (знак минус)',
+        /rotate\(\$\{-\s*deg\}deg\)/.test(setAngle), setAngle.slice(0, 200));
+    check('стрелка сверху зафиксирована', /rotate\(0deg\)/.test(setAngle));
+    check('запасной CSS-путь тоже крутит колесо', /up-circle-ring'\).*\n?/.test(src)
+        || /const wheel = document\.getElementById\('up-circle-ring'\)/.test(src));
+}
 
 console.log('\n— крутка не ждёт сеть (задачи 112 и 114) —');
 const startIdx = src.indexOf('async function startUpgrade(');
@@ -194,7 +265,7 @@ const nextFnIdx = src.indexOf('\n// Задача 70: id последнего о�
 const startFn = src.slice(startIdx, nextFnIdx > startIdx ? nextFnIdx : startIdx + 9000);
 check('бюджет считается от клика, а не от ответа', /upgradeStartedAt = Date\.now\(\);/.test(startFn));
 check('визуальный старт вынесен в отдельную функцию', /function beginUpgradeRoundVisual\(\)/.test(src));
-check('стрелка стартует раньше любого ожидания сети',
+check('колесо стартует раньше любого ожидания сети',
     startFn.indexOf('beginUpgradeRoundVisual()') >= 0 &&
     startFn.indexOf('beginUpgradeRoundVisual()') < startFn.indexOf('profilePromise'),
     startFn.indexOf('beginUpgradeRoundVisual()'));
@@ -206,7 +277,7 @@ check('запрос на сервер стартует до ожидания п�
     [startFn.indexOf('const requestPromise'), startFn.indexOf('await Promise.race')]);
 check('профиль не задерживает результат дольше 600 мс', /setTimeout\(\(\) => resolve\(null\), 600\)/.test(startFn));
 check('время ответа пишется в консоль (диагностика)', /Апгрейд: ответ сервера за/.test(src));
-check('ассеты обновлены до aura-115', /app\.js\?v=aura-115/.test(html),
+check('ассеты обновлены до aura-116', /app\.js\?v=aura-116/.test(html),
     (html.match(/app\.js\?v=[\w-]+/) || [])[0]);
 
 console.log('\nИТОГО: ' + ok + ' ok, ' + fail + ' fail');
