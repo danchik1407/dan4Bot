@@ -309,6 +309,33 @@ def sold_out_items(is_admin: bool, stock: dict[str, int] | None = None) -> list[
     return result
 
 
+def serialize_inventory_items(is_admin: bool) -> list[dict]:
+    """Каталог для «кармана»/инвентаря — БЕЗ учёта остатка в магазине.
+
+    Задача 109: «как только капсулы полностью скупают с магазина, они исчезают
+    и в профиле». Причина была не в базе (капсулы у игрока оставались), а в
+    витрине: `serialize_shop_items` выбрасывает распроданные предметы, а Mini
+    App рисовал инвентарь именно по этому списку. Нет карточки — нет и строки
+    «Капсула x500», хотя капсулы на руках.
+
+    Поэтому инвентарю отдаём ОТДЕЛЬНЫЙ каталог: всё, что игрок в принципе может
+    держать (включая снятые с продажи капсулы и распроданный тираж), с теми же
+    названиями/иконками, но без цен и остатков.
+    """
+    payload = []
+    for item_id, item in visible_inventory_items(is_admin).items():
+        payload.append({
+            "id": item_id,
+            "name": item["name"],
+            "short_name": item["short_name"],
+            "emoji": item["emoji"],
+            "shop_image": item["shop_image"],
+            "inventory_image": item["inventory_image"],
+            "sellable": item_id in SHOP_ITEMS,
+        })
+    return payload
+
+
 def serialize_shop_items(is_admin: bool, stock: dict[str, int] | None = None) -> list[dict]:
     """JSON-ready catalog for the Mini App, already filtered for the viewer and the stock.
 
