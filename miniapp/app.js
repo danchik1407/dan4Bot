@@ -475,18 +475,23 @@ let upgradeBusyTimer = null;         // сторож «кнопка залипл
 // сумма осталась ≈ 3 с.
 // ВАЖНО (грабли задачи 106): остаток НЕ прибавляется сверху к уже прошедшему
 // ожиданию — считается «сколько осталось от бюджета», иначе крутка растягивалась.
-const UPGRADE_DURATION = 3000;        // бюджет всего прокрута, мс — ВСЕГДА 3 секунды
-// Задача 115: «резко раскрутилась и СРАЗУ плавно тормозит, как по льду».
-// Раньше стрелка держала 1200 °/с весь ожидаемый ответ и только потом тормозила —
-// со стороны это и было «500 прокрутов, а потом резкий стоп». Теперь скорость
-// максимальна В МОМЕНТ КЛИКА и с первого же кадра монотонно падает.
-const UPGRADE_ARROW_START_SPEED = 1500;   // °/с сразу после нажатия
-// Минимум скорости: пока ждём сервер, стрелка не должна умереть — иначе к
-// позднему ответу её пришлось бы РАЗГОНЯТЬ, а это рывок.
-const UPGRADE_ARROW_FLOOR_SPEED = 540;    // °/с в конце фазы ожидания
-// Минимум торможения: даже если сервер думал дольше бюджета, стрелка не
-// «втыкается» за пол-секунды — тормозит плавно не меньше 1.2 с (задача 112).
-const UPGRADE_ARROW_MIN_LAND = 1200;
+// Задача 116: заказчик расписал профиль колеса по фазам (разгон 300 мс, пик
+// 12–15 об/с ~100 мс, долгое easeOutQuint, 2–3 догасающих качания) и общий
+// бюджет 3.5–4.5 с. Берём ровно 4 с: до 3.5 с не хватает «долгого» торможения,
+// а после 4.5 с крутку уже хочется прекратить.
+const UPGRADE_DURATION = 4000;        // бюджет всего прокрута от клика, мс
+// Минимум торможения: даже если сервер думал дольше бюджета, колесо не
+// «втыкается» за пол-секунды — тормозит плавно не меньше 1.6 с.
+const UPGRADE_ARROW_MIN_LAND = 1600;
+// easeOutQuint: 5 — «эталонная» кривая заказчика. Диапазон нужен, чтобы точно
+// совпасть скоростью на стыке фаз, не растягивая полёт лишними оборотами.
+const UPGRADE_DECEL_POWER_NOMINAL = 5;
+const UPGRADE_DECEL_POWER_MIN = 3.5;
+const UPGRADE_DECEL_POWER_MAX = 7;
+// Догасающие покачивания в финале: ±4°, ~2.5 качания, ~0.45 с.
+const UPGRADE_SETTLE_MS = 450;
+const UPGRADE_SETTLE_DEG = 4;
+const UPGRADE_SETTLE_SWINGS = 2.5;
 // Сколько ждём ответ сервера до решения «сеть/сервер не ответил». Было 8 с:
 // на холодном Render (сервис просыпается 20–50 с) запрос обрывался, игрок
 // видел «Сервер не ответил», хотя ставка уже была принята и сыграна.
@@ -497,7 +502,7 @@ const UPGRADE_MAX_CHANCE = 95;
 const UPGRADE_MULTS = [1.12, 1.35, 1.55, 1.75, 20, 50];
 // Куда именно крутится стрелка: финиш считается покадрово (см.
 // landUpgradeArrow), поэтому потолок торможения = весь бюджет раунда.
-const UPGRADE_LAND_MS = 3000;
+const UPGRADE_LAND_MS = 4000;
 // Кривая для запасного пути (старый WebView без requestAnimationFrame):
 // быстрый старт и длинный плавный хвост торможения.
 const UPGRADE_LAND_EASING = 'cubic-bezier(0.1, 0.7, 0.1, 1)';
@@ -4782,14 +4787,25 @@ async function openUpgrade() {
 }
 
 // ================= БЕЛАЯ СТРЕЛКА =================
+// Задача 116: «сверху фиксированная стрелка, вращается колесо». Поэтому угол
+// прикладываем к КОЛЬЦУ (оно и есть колесо с секторами), а стрелка-указатель
+// сверху стоит неподвижно. Знак минус — потому что колесо едет навстречу
+// указателю: при угле +90° сектор «+90°» должен оказаться под верхней стрелкой.
 function setUpgradeArrowAngle(deg, options) {
     upgradeArrowAngle = deg;
+    const wheel = document.getElementById('up-circle-ring');
     const arrow = document.getElementById('up-arrow');
-    if (!arrow) return;
     // По умолчанию угол ставится мгновенно (фаза спина, сброс). Плавный финиш
     // включает transition сам и вызывает этот хелпер с keepTransition.
-    if (!(options && options.keepTransition)) arrow.style.transition = 'none';
-    arrow.style.transform = `rotate(${deg}deg)`;
+    if (wheel) {
+        if (!(options && options.keepTransition)) wheel.style.transition = 'none';
+        wheel.style.transform = `rotate(${-deg}deg)`;
+    }
+    // Стрелка всегда смотрит вниз, на колесо.
+    if (arrow) {
+        arrow.style.transition = 'none';
+        arrow.style.transform = 'rotate(0deg)';
+    }
 }
 
 function stopUpgradeArrow() {
@@ -4803,36 +4819,66 @@ function resetUpgradeArrow() {
 }
 
 // Сколько длится текущая крутка. Нужно на стыке фаз: торможение начинается
-// ровно с той скорости, с которой стрелка крутится в этот момент.
+// ровно с той скорости, с которой колесо крутится в этот момент.
 let upgradeSpinElapsedMs = 0;
 
-// Скорость стрелки на фазе ожидания. Линейное затухание = постоянное «трение»:
-// максимум в момент клика и сразу вниз, без участка постоянной скорости.
+// ================= ФАЗА РАЗГОНА И ПИКА (задача 116) =================
+// Заказчик расписал профиль по фазам:
+//   разгон   0 → пик за ~300 мс, легко (easeIn);
+//   пик      12–15 об/с, держится ~100 мс;
+//   торможение сразу после пика, плавно и долго (easeOutQuint);
+//   финал    2–3 догасающих покачивания ±4° и стоп;
+//   всего    3.5–4.5 с.
+//
+// Скорость считаем в градусах в секунду, угол — интегралом (аналитически), чтобы
+// на стыке фаз скорость совпадала ровно и не было рывка.
+const UPGRADE_SPIN_UP_MS = 300;         // разгон до пика
+const UPGRADE_SPIN_PEAK_MS = 100;       // сколько держим пик
+const UPGRADE_PEAK_TURNS = 12.5;        // об/с на пике (в диапазоне 12–15)
+const UPGRADE_PEAK_SPEED = 360 * UPGRADE_PEAK_TURNS;   // 4500 °/с
+// Пока ждём сервер, колесо не может «стоять на полке» — скорость медленно
+// проседает до 65% пика. Тогда даже с опоздавшим ответом нет участка с
+// постоянной скоростью: торможение всё равно начинается не с нуля.
+const UPGRADE_WAIT_MS = 2000;
+const UPGRADE_WAIT_DECAY = 0.35;
+
+// Скорость колеса в фазе разгона / пика / ожидания ответа.
 function upgradeSpinSpeedAt(elapsedMs) {
     const t = Math.max(0, Number(elapsedMs) || 0);
-    const free = UPGRADE_ARROW_START_SPEED * (1 - t / UPGRADE_DURATION);
-    return Math.max(UPGRADE_ARROW_FLOOR_SPEED, free);
+    if (t <= UPGRADE_SPIN_UP_MS) {
+        // easeIn: скорость растёт линейно — угол, значит, квадратично.
+        return UPGRADE_PEAK_SPEED * (t / UPGRADE_SPIN_UP_MS);
+    }
+    const afterHold = t - UPGRADE_SPIN_UP_MS - UPGRADE_SPIN_PEAK_MS;
+    if (afterHold <= 0) return UPGRADE_PEAK_SPEED;
+    const decay = Math.min(1, afterHold / UPGRADE_WAIT_MS);
+    return UPGRADE_PEAK_SPEED * (1 - UPGRADE_WAIT_DECAY * decay);
 }
 
-// Сколько градусов стрелка прошла за фазу ожидания — интеграл скорости.
-// Считаем аналитически (а не «v*dt по кадрам»), чтобы скорость на стыке с
-// торможением совпадала ровно: иначе на переходе виден рывок.
+// Путь колеса за фазу разгона/пика/ожидания — интеграл скорости по времени.
 function upgradeSpinDistance(elapsedMs) {
     const t = Math.max(0, Number(elapsedMs) || 0);
-    const start = UPGRADE_ARROW_START_SPEED;
-    const floor = UPGRADE_ARROW_FLOOR_SPEED;
-    const budget = UPGRADE_DURATION / 1000;              // секунды
-    // Момент, когда линейное затухание упирается в минимум (мс).
-    const floorAt = Math.max(0, budget * (1 - floor / start) * 1000);
-    const capped = Math.min(t, floorAt) / 1000;          // секунды
-    // Путь до минимума — интеграл линейно падающей скорости.
-    const before = start * capped - start * capped * capped / (2 * budget);
-    // Дальше — равномерно с минимальной скоростью.
-    const after = (Math.max(0, t - floorAt) / 1000) * floor;
-    return before + after;
+    const peak = UPGRADE_PEAK_SPEED;
+    const up = UPGRADE_SPIN_UP_MS;
+    const hold = UPGRADE_SPIN_PEAK_MS;
+    // 1) разгон: v = peak * t/up  →  путь = peak * t² / (2*up)
+    const rise = Math.min(t, up);
+    let distance = peak * rise * rise / (2 * up) / 1000;
+    if (t <= up) return distance;
+    // 2) пик
+    const atPeak = Math.min(t - up, hold);
+    distance += peak * atPeak / 1000;
+    if (t <= up + hold) return distance;
+    // 3) ожидание сервера: скорость плавно проседает до 65% пика
+    const wait = Math.min(t - up - hold, UPGRADE_WAIT_MS);
+    distance += peak * (wait - UPGRADE_WAIT_DECAY * wait * wait / (2 * UPGRADE_WAIT_MS)) / 1000;
+    if (t <= up + hold + UPGRADE_WAIT_MS) return distance;
+    // 4) совсем поздний ответ — 65% пика
+    distance += peak * (1 - UPGRADE_WAIT_DECAY) * (t - up - hold - UPGRADE_WAIT_MS) / 1000;
+    return distance;
 }
 
-// Фаза 1: пока ждём ответ сервера — стрелка крутится и уже тормозит.
+// Фаза 1: колесо разгоняется, выходит на пик и ждёт ответ сервера.
 function startUpgradeArrowSpin(token) {
     stopUpgradeArrow();
     const nowMs = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
@@ -4920,41 +4966,46 @@ function upgradeArrowTargetFor(won, chance, rollValue) {
     return arc + free * 0.18 + Math.random() * free * 0.64;
 }
 
-// Фаза 2 — торможение, продолжающее то, что началось в момент клика (задача 115).
+// Фаза 2 — долгое торможение easeOutQuint и догасающие покачивания (задача 116).
 //
-// Заказчик: «резкий прокрут, и СРАЗУ плавно тормозит, как по льду, а не резко
-// тормозит в конце». Поэтому финиш — не отдельная фаза с новой кривой, а
-// продолжение той же монотонно падающей скорости:
+// Заказчик: «сразу после пика плавно и долго замедляется, как коньки по льду,
+// без остановки рывком; в финале 2–3 догасающих покачивания ±4° и стоп».
 //
-//     угол(u) = старт + span * h(u),   h(u) = (a-2)u³ + (3-2a)u² + a·u
+//     угол(u) = старт + span * (1 - (1 - u)^power),   u = t / total
 //
-// Здесь h'(0) = a (скорость в начале торможения), h'(1) = 0 (встали мягко),
-// h(1) = 1 (попали ровно в сектор). `a = v·T/span` подобран так, чтобы
-// скорость на стыке с фазой ожидания совпала КАК ЕСТЬ — рывка нет ни одного
-// кадра. Число оборотов — минимальное, при котором a ≤ 2: при a > 2 кривая
-// начинает «разгоняться» в середине, а это и есть то самое «резко тормозит».
+// Такая кривая монотонно тормозит (скорость = power·span/total·(1-u)^(power-1))
+// и приходит в ноль ровно на выпавшем секторе. `power` считаем из скорости на
+// стыке фаз: торможение начинается с той скорости, с которой колесо крутилось,
+// — перехода «крутится → тормозит» не видно. Обычно power ≈ 5 (quint).
+//
+// Оборотов — ровно столько, чтобы попасть в сектор при этой скорости.
+// В самом конце — 2–3 затухающих качания ±UPGRADE_SETTLE_DEG: колесо чуть
+// перекатывается через риску и замирает.
 function landUpgradeArrow(won, chance, duration, token, onDone, rollValue) {
     stopUpgradeArrow();
     const arrow = document.getElementById('up-arrow');
     const desired = ((upgradeArrowTargetFor(won, chance, rollValue) % 360) + 360) % 360;
     const current = ((upgradeArrowAngle % 360) + 360) % 360;
     const delta = ((desired - current) % 360 + 360) % 360;
-    // Длительность торможения — из бюджета раунда (не больше потолка).
-    const total = Math.max(UPGRADE_ARROW_MIN_LAND,
-                           Math.min(UPGRADE_LAND_MS, Number(duration) || UPGRADE_LAND_MS));
+    const budget = Math.max(UPGRADE_ARROW_MIN_LAND,
+                            Math.min(UPGRADE_LAND_MS, Number(duration) || UPGRADE_LAND_MS));
+    // Покачивания входят в бюджет раунда, а не добавляются сверху.
+    const settleMs = Math.min(UPGRADE_SETTLE_MS, Math.max(120, budget * 0.2));
+    const total = Math.max(UPGRADE_ARROW_MIN_LAND, budget - settleMs);
     const startAngle = upgradeArrowAngle;
     const seconds = total / 1000;
-    // Скорость на стыке фаз — та, с которой стрелка крутится прямо сейчас.
+    // Скорость на стыке фаз — та, с которой колесо крутится прямо сейчас.
     const entrySpeed = upgradeSpinSpeedAt(upgradeSpinElapsedMs);
-    // Минимальный путь, который можно пройти за `seconds`, тормозя до нуля и не
-    // разгоняясь: равнозамедленное движение даёт ровно v·t/2.
-    const minSpan = entrySpeed * seconds / 2;
-    // Оборотов ровно столько, чтобы попасть на сектор, а торможение осталось
-    // монотонным (лишние обороты = «разгон» в середине = рывок).
-    const turns = Math.max(0, Math.ceil((minSpan - delta) / 360 - 1e-9));
+    // Естественный путь для easeOutQuint: средняя скорость = v/power.
+    const natural = entrySpeed * seconds / UPGRADE_DECEL_POWER_NOMINAL;
+    // Оборотов ровно столько, чтобы попасть на сектор: лишние обороты только
+    // растягивают полёт, недостающие — заставляют колесо «переть» на финише.
+    const turns = Math.max(0, Math.round((natural - delta) / 360));
     const span = delta + turns * 360;
-    // a — начальная скорость кривой в тех же единицах, что и доля пути.
-    const alpha = span > 0 ? Math.min(2, entrySpeed * seconds / span) : 0;
+    // power подбираем так, чтобы стартовая скорость кривой совпала с entrySpeed.
+    const power = Math.max(UPGRADE_DECEL_POWER_MIN,
+        Math.min(UPGRADE_DECEL_POWER_MAX,
+            entrySpeed * seconds / Math.max(span, 1e-6)));
     const target = startAngle + span;
     let finished = false;
     let rafId = null;
@@ -4986,10 +5037,11 @@ function landUpgradeArrow(won, chance, duration, token, onDone, rollValue) {
     if (typeof requestAnimationFrame !== 'function') {
         setUpgradeArrowAngle(startAngle);
         void arrow.offsetWidth;         // reflow: иначе браузер склеит transform
-        arrow.style.transition = `transform ${total}ms ${UPGRADE_LAND_EASING}`;
+        const wheel = document.getElementById('up-circle-ring') || arrow;
+        wheel.style.transition = `transform ${total + settleMs}ms ${UPGRADE_LAND_EASING}`;
         upgradeArrowAngle = target;
-        arrow.style.transform = `rotate(${target}deg)`;
-        fallbackTimer = setTimeout(finish, total + 150);
+        wheel.style.transform = `rotate(${-target}deg)`;
+        fallbackTimer = setTimeout(finish, total + settleMs + 150);
         return;
     }
 
@@ -4997,11 +5049,23 @@ function landUpgradeArrow(won, chance, duration, token, onDone, rollValue) {
     const tick = () => {
         if (finished) return;
         if (token !== upgradeSpinToken) { finish(); return; }
-        const p = Math.min(1, (nowMs() - startedAt) / total);
-        if (p >= 1) { finish(); return; }
-        // Кубическая кривая Эрмита: скорость на входе = entrySpeed, на выходе 0.
-        const eased = (alpha - 2) * p * p * p + (3 - 2 * alpha) * p * p + alpha * p;
-        setUpgradeArrowAngle(startAngle + span * eased);
+        const elapsed = nowMs() - startedAt;
+        if (elapsed < total) {
+            // Торможение: easeOutQuint от скорости на стыке до нуля.
+            const u = elapsed / total;
+            const eased = 1 - Math.pow(1 - u, power);
+            setUpgradeArrowAngle(startAngle + span * eased);
+        } else {
+            // Покачивания: 2–3 догасающих качания вокруг сектора, максимум ±4°.
+            // Берём (1 - cos)/2, а не sin: у такой кривой скорость в нуле тоже
+            // нулевая, поэтому колесо не «прыгает» на стыке с торможением —
+            // оно именно докатывается и замирает.
+            const tau = Math.min(1, (elapsed - total) / Math.max(1, settleMs));
+            const wobble = UPGRADE_SETTLE_DEG * Math.exp(-3.5 * tau)
+                * (1 - Math.cos(2 * Math.PI * UPGRADE_SETTLE_SWINGS * tau)) / 2;
+            setUpgradeArrowAngle(target + wobble);
+            if (tau >= 1) { finish(); return; }
+        }
         rafId = requestAnimationFrame(tick);
         upgradeArrowRaf = rafId;
     };
