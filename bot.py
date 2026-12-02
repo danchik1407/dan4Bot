@@ -2025,7 +2025,10 @@ async def promo_wizard_amount(message: Message, state: FSMContext):
 
     await state.update_data(amount=amount)
     await state.set_state(PromoCreate.uses)
-    what = f"капсул «{inventory_item(data.get('item_id'))['name']}»" if is_capsule else "коинов"
+    # Задача 120: капсулу могли снять с игры, пока админ шёл по шагам визарда —
+    # без фолбэка здесь был бы TypeError на None.
+    reward_item = inventory_item(data.get('item_id')) or {}
+    what = (f"капсул «{reward_item.get('name', 'капсула')}»" if is_capsule else "коинов")
     await message.answer(f"✅ Награда: <b>{amount}</b> {what}\n\n"
                          "Шаг 3/3 — сколько всего активаций? Отправь число.",
                          parse_mode="HTML")

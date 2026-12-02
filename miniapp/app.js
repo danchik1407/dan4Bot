@@ -159,8 +159,6 @@ const INV_IMAGE_FALLBACK = {
     ruby: 'inv_ruby.png',
     diamond: 'inv_diamond.png',
     galactic: 'inv_galactic.png',
-    malachite: 'inv_malachite.png',
-    emerald: 'inv_emerald.png',
 };
 
 function shopImageFor(itemId, item) {
@@ -510,7 +508,7 @@ const UPGRADE_LAND_MS = 3000;
 const UPGRADE_LAND_EASING = 'cubic-bezier(0.1, 0.7, 0.1, 1)';
 const UPGRADE_FALLBACK_PRICES = {
     capsule: 100, uniq_capsule: 500, ruby: 1000, diamond: 5000,
-    galactic: 10000, malachite: 3000, emerald: 5000,
+    galactic: 10000,
 };
 // Полный каталог капсул: в апгрейд можно ставить ЛЮБУЮ капсулу из инвентаря,
 // а не только обычную и уникальную. Порядок = порядок вкладок «Инвентарь».
@@ -520,8 +518,7 @@ const UPGRADE_ITEM_CATALOG = [
     { id: 'ruby', short: 'Рубиновая', emoji: '♦️' },
     { id: 'diamond', short: 'Алмазная', emoji: '💎' },
     { id: 'galactic', short: 'Галактич.', emoji: '🌌' },
-    { id: 'malachite', short: 'Малахит', emoji: '🟢' },
-    { id: 'emerald', short: 'Изумруд', emoji: '💚' },
+    // Задача 120: малахитовой и изумрудной капсул в игре больше нет.
 ];
 const upgradeStats = { total: 0, wins: 0, best: 0 };
 // Шанс, с которым реально играет текущий раунд. Пока он зафиксирован, круг и
@@ -3609,7 +3606,6 @@ function upgradePrice(itemId) {
 const UPGRADE_ITEM_NAMES = {
     capsule: 'Обычная капсула', uniq_capsule: 'Уникальная капсула', ruby: 'Рубиновая капсула',
     diamond: 'Алмазная капсула', galactic: 'Галактическая капсула',
-    malachite: 'Малахитовая капсула', emerald: 'Изумрудная капсула',
 };
 
 function upgradeItemName(itemId) {
