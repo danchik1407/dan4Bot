@@ -63,6 +63,7 @@ async function run({ profileDelay, serverDelay, userDataLoaded = true }) {
         finishAt: null,
         visualAt: null,
         alerts: [],
+        results: [],
         userDataLoaded,
     };
     const clock = makeClock(state);
@@ -124,7 +125,7 @@ async function run({ profileDelay, serverDelay, userDataLoaded = true }) {
     const releaseUpgradeChance = () => {};
     const applyUpgradeStakePreview = () => {};
     const restoreUpgradeStakePreview = () => {};
-    const setUpgradeResult = () => {};
+    const setUpgradeResult = (text, kind) => { __s.results.push([Date.now(), text, kind]); };
     const renderUpgrade = () => {};
     const updateUI = () => {};
     const updateUpgradeAccess = () => {};
@@ -202,7 +203,17 @@ async function run({ profileDelay, serverDelay, userDataLoaded = true }) {
     check('на медленном сервере доворот не длиннее max',
         slowServer.landRemaining <= LAND_MS, slowServer.landRemaining);
 
-    // 4. Состав: проверки стоят до сети, но не мешают ей.
+    // 4. Долгий холодный старт: под колесом честно пишем «Сервер просыпается…».
+    check('при долгом ответе показана подсказка про сон сервера',
+        slowServer.results.some((r) => /Сервер просыпается/.test(r[1])), slowServer.results);
+    check('на быстром ответе подсказка не мелькает',
+        !slowProfile.results.some((r) => /Сервер просыпается/.test(r[1])), slowProfile.results);
+
+    // 5. Прогрев сервера на старте аппки.
+    check('pingServer() вызывается при открытии приложения',
+        /DOMContentLoaded[\s\S]{0,400}pingServer\(\)/.test(src));
+
+    // 6. Состав: проверки стоят до сети, но не мешают ей.
     check('нет блокирующего await ensureUserLoaded()', !/await ensureUserLoaded\(\)/.test(startFn));
     check('профиль и запрос идут параллельно',
         startFn.indexOf('const profilePromise') < startFn.indexOf('const requestPromise')

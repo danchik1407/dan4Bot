@@ -44,6 +44,8 @@ const HOLD = constNumber('UPGRADE_SPIN_PEAK_MS');
 const TURNS_PER_SEC = constNumber('UPGRADE_PEAK_TURNS');
 const PEAK = 360 * TURNS_PER_SEC;
 const POWER = constNumber('UPGRADE_DECEL_POWER_NOMINAL');
+const WAIT_TAU = constNumber('UPGRADE_WAIT_TAU');
+const WAIT_FLOOR = constNumber('UPGRADE_WAIT_FLOOR_SPEED');
 const SETTLE_MS = constNumber('UPGRADE_SETTLE_MS');
 const SETTLE_DEG = constNumber('UPGRADE_SETTLE_DEG');
 const SETTLE_SWINGS = constNumber('UPGRADE_SETTLE_SWINGS');
@@ -62,8 +64,8 @@ const code = [
     'const UPGRADE_SPIN_PEAK_MS = ' + HOLD + ';',
     'const UPGRADE_PEAK_SPEED = ' + PEAK + ';',
     'const UPGRADE_PEAK_TURNS = ' + TURNS_PER_SEC + ';',
-    'const UPGRADE_WAIT_MS = 2000;',
-    'const UPGRADE_WAIT_DECAY = 0.35;',
+    'const UPGRADE_WAIT_TAU = ' + WAIT_TAU + ';',
+    'const UPGRADE_WAIT_FLOOR_SPEED = ' + WAIT_FLOOR + ';',
     'const UPGRADE_DECEL_POWER_NOMINAL = ' + POWER + ';',
     'const UPGRADE_DECEL_POWER_MIN = 3.5;',
     'const UPGRADE_DECEL_POWER_MAX = 7;',
@@ -122,8 +124,15 @@ check('разгон монотонный (easeIn, без рывков)',
 check('половина разгона = половина пика', Math.abs(speedAt(RAMP / 2) - PEAK / 2) < 1, speedAt(RAMP / 2));
 check('пик держится весь hold', Math.abs(speedAt(RAMP + HOLD) - PEAK) < 1e-6, speedAt(RAMP + HOLD));
 check('после пика скорость не «полка», а проседает',
-    speedAt(RAMP + HOLD + 1000) < PEAK && speedAt(RAMP + HOLD + 1000) > PEAK * 0.6,
+    speedAt(RAMP + HOLD + 1000) < PEAK * 0.5 && speedAt(RAMP + HOLD + 1000) > WAIT_FLOOR,
     Math.round(speedAt(RAMP + HOLD + 1000)));
+check('к 2 с после пика — спокойный ход ожидания (≤ 1.5 об/с)',
+    speedAt(RAMP + HOLD + 2000) <= 360 * 1.5, Math.round(speedAt(RAMP + HOLD + 2000)));
+check('даже через 20 с ожидания колесо не «блендер»',
+    speedAt(20000) === WAIT_FLOOR, speedAt(20000));
+check('скорость ожидания монотонно падает до пола',
+    [500, 800, 1200, 1600, 2000, 3000, 5000].every((dt, i, arr) =>
+        i === 0 || speedAt(RAMP + HOLD + dt) <= speedAt(RAMP + HOLD + arr[i - 1]) + 1e-9));
 check('путь согласован со скоростью (интеграл численно)',
     Math.abs((() => {
         let sum = 0;
@@ -131,10 +140,15 @@ check('путь согласован со скоростью (интеграл �
         return sum;
     })() - sandbox.upgradeSpinDistance(3000)) < 40,
     Math.round(sandbox.upgradeSpinDistance(3000)));
-check('за первую секунду колесо делает 9–11 оборотов', (() => {
+check('за первую секунду колесо делает 7–10 оборотов', (() => {
     const turns = sandbox.upgradeSpinDistance(1000) / 360;
-    return turns > 8.5 && turns < 11.5;
+    return turns > 7 && turns < 10;
 })(), (sandbox.upgradeSpinDistance(1000) / 360).toFixed(2));
+// 20 с холодного старта ≈ 32 оборота = 1.6 об/с в среднем: спокойно, а не блендер.
+check('за 20 с ожидания — меньше 2 об/с в среднем', (() => {
+    const turns = sandbox.upgradeSpinDistance(20000) / 360;
+    return turns / 20 < 2;
+})(), (sandbox.upgradeSpinDistance(20000) / 360 / 20).toFixed(2));
 
 // Полный раунд: разгон/пик + торможение + покачивания.
 function runSpin(won, chance, duration, roll) {
@@ -283,7 +297,7 @@ check('запрос на сервер стартует до ожидания п�
     [startFn.indexOf('const requestPromise'), startFn.indexOf('await Promise.race')]);
 check('профиль не задерживает результат дольше 600 мс', /setTimeout\(\(\) => resolve\(null\), 600\)/.test(startFn));
 check('время ответа пишется в консоль (диагностика)', /Апгрейд: ответ сервера за/.test(src));
-check('ассеты обновлены до aura-117', /app\.js\?v=aura-117/.test(html),
+check('ассеты обновлены до aura-118', /app\.js\?v=aura-118/.test(html),
     (html.match(/app\.js\?v=[\w-]+/) || [])[0]);
 
 console.log('\nИТОГО: ' + ok + ' ok, ' + fail + ' fail');
