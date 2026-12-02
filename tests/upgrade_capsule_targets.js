@@ -41,7 +41,7 @@ const code = `
 ${catalogSrc}
 const SHOP_ITEMS = {};
 const UPGRADE_FALLBACK_PRICES = { capsule: 100, uniq_capsule: 500, ruby: 1000, diamond: 5000,
-    galactic: 10000, malachite: 3000, emerald: 5000 };
+    galactic: 10000 };
 const UPGRADE_MAX_CHANCE = ${num('UPGRADE_MAX_CHANCE')};
 const UPGRADE_MIN_COINS = ${num('UPGRADE_MIN_COINS')};
 const UPGRADE_MAX_COINS = ${num('UPGRADE_MAX_COINS')};
@@ -127,9 +127,11 @@ app.renderUpgradeItemChips();
 check('выбор капсулы виден в режиме коинов', chipsBox.hidden === false);
 const chipsHtml = chipsBox.innerHTML;
 const chipCount = (chipsHtml.match(/class="up-item-chip/g) || []).length;
-check('коины + все капсулы каталога (8 чипов)', chipCount === 8, chipCount);
+check('коины + все капсулы каталога (6 чипов)', chipCount === 6, chipCount);
+check('малахитовой и изумрудной капсул в каталоге нет',
+    !/malachite|emerald/.test(chipsHtml) && !/malachite|emerald/.test(src));
 check('у каждого чипа есть подпись со шансом',
-    (chipsHtml.match(/· (много|—|[0-9]+%)<\/span>/g) || []).length === 8,
+    (chipsHtml.match(/· (много|—|[0-9]+%)<\/span>/g) || []).length === 6,
     (chipsHtml.match(/· (много|—|[0-9]+%)<\/span>/g) || []).length);
 check('активен чип «Коины»', /up-item-chip active" onclick="selectUpgradeCoinTarget\(\)/.test(chipsHtml));
 check('обычная капсула при ставке 100 помечена «много» (шанс 100%)',
