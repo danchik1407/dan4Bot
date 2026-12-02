@@ -248,15 +248,21 @@ check('доворот встаёт на угол',
     [norm(spin.endAngle), norm(spin.expected)]);
 check('угол нормализован после финиша', Math.abs(spin.endAngle) < 360, spin.endAngle);
 
-console.log('\n— колесо и неподвижная стрелка —');
+console.log('\n— крутится стрелка, круг стоит (задача 117) —');
 {
     const setAngle = fnText('function setUpgradeArrowAngle(', 'function stopUpgradeArrow');
-    check('угол прикладывается к кольцу-колесу', /getElementById\('up-circle-ring'\)/.test(setAngle));
-    check('кольцо крутится навстречу указателю (знак минус)',
-        /rotate\(\$\{-\s*deg\}deg\)/.test(setAngle), setAngle.slice(0, 200));
-    check('стрелка сверху зафиксирована', /rotate\(0deg\)/.test(setAngle));
-    check('запасной CSS-путь тоже крутит колесо', /up-circle-ring'\).*\n?/.test(src)
-        || /const wheel = document\.getElementById\('up-circle-ring'\)/.test(src));
+    check('угол прикладывается к стрелке',
+        /getElementById\('up-arrow'\)/.test(setAngle)
+        && /arrow\.style\.transform = `rotate\(\$\{deg\}deg\)`/.test(setAngle),
+        setAngle.slice(0, 240));
+    check('круг зафиксирован (transform гасится)', /up-circle-ring/.test(setAngle)
+        && /rotate\(0deg\)/.test(setAngle));
+    check('круг не крутится навстречу указателю (минуса нет)',
+        !/rotate\(\$\{-/.test(setAngle));
+    const fallback = fnText('if (typeof requestAnimationFrame !== ', 'const startedAt = nowMs();');
+    check('запасной CSS-путь тоже крутит стрелку',
+        /arrow\.style\.transform = `rotate\(\$\{target\}deg\)`/.test(fallback),
+        fallback.slice(0, 200));
 }
 
 console.log('\n— крутка не ждёт сеть (задачи 112 и 114) —');
@@ -277,7 +283,7 @@ check('запрос на сервер стартует до ожидания п�
     [startFn.indexOf('const requestPromise'), startFn.indexOf('await Promise.race')]);
 check('профиль не задерживает результат дольше 600 мс', /setTimeout\(\(\) => resolve\(null\), 600\)/.test(startFn));
 check('время ответа пишется в консоль (диагностика)', /Апгрейд: ответ сервера за/.test(src));
-check('ассеты обновлены до aura-116', /app\.js\?v=aura-116/.test(html),
+check('ассеты обновлены до aura-117', /app\.js\?v=aura-117/.test(html),
     (html.match(/app\.js\?v=[\w-]+/) || [])[0]);
 
 console.log('\nИТОГО: ' + ok + ' ok, ' + fail + ' fail');
