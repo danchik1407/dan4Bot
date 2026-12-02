@@ -4787,24 +4787,27 @@ async function openUpgrade() {
 }
 
 // ================= БЕЛАЯ СТРЕЛКА =================
-// Задача 116: «сверху фиксированная стрелка, вращается колесо». Поэтому угол
-// прикладываем к КОЛЬЦУ (оно и есть колесо с секторами), а стрелка-указатель
-// сверху стоит неподвижно. Знак минус — потому что колесо едет навстречу
-// указателю: при угле +90° сектор «+90°» должен оказаться под верхней стрелкой.
+// Задача 117: «крутится стрелка, а круг стоит на месте». Так и делаем: круг —
+// это разметка зон шанса (зелёное/красное), она неподвижна; вращается только
+// стрелка-указатель внутри него.
+//
+// В задаче 116 было наоборот (крутилось кольцо, стрелка стояла) — заказчику не
+// понравилось: у круга нет метки, и вращение читалось как «крутится сам круг,
+// почти бесконечно».
 function setUpgradeArrowAngle(deg, options) {
     upgradeArrowAngle = deg;
-    const wheel = document.getElementById('up-circle-ring');
     const arrow = document.getElementById('up-arrow');
+    if (!arrow) return;
     // По умолчанию угол ставится мгновенно (фаза спина, сброс). Плавный финиш
     // включает transition сам и вызывает этот хелпер с keepTransition.
+    if (!(options && options.keepTransition)) arrow.style.transition = 'none';
+    arrow.style.transform = `rotate(${deg}deg)`;
+    // Круг обязан стоять: гасим любой transform, который мог остаться на нём
+    // от прошлой версии (тогда крутилось именно кольцо).
+    const wheel = document.getElementById('up-circle-ring');
     if (wheel) {
-        if (!(options && options.keepTransition)) wheel.style.transition = 'none';
-        wheel.style.transform = `rotate(${-deg}deg)`;
-    }
-    // Стрелка всегда смотрит вниз, на колесо.
-    if (arrow) {
-        arrow.style.transition = 'none';
-        arrow.style.transform = 'rotate(0deg)';
+        wheel.style.transition = 'none';
+        wheel.style.transform = 'rotate(0deg)';
     }
 }
 
@@ -5034,13 +5037,13 @@ function landUpgradeArrow(won, chance, duration, token, onDone, rollValue) {
     }
 
     // Старый WebView без requestAnimationFrame — запасной путь на CSS.
+    // Крутится по-прежнему стрелка, круг стоит.
     if (typeof requestAnimationFrame !== 'function') {
         setUpgradeArrowAngle(startAngle);
         void arrow.offsetWidth;         // reflow: иначе браузер склеит transform
-        const wheel = document.getElementById('up-circle-ring') || arrow;
-        wheel.style.transition = `transform ${total + settleMs}ms ${UPGRADE_LAND_EASING}`;
+        arrow.style.transition = `transform ${total + settleMs}ms ${UPGRADE_LAND_EASING}`;
         upgradeArrowAngle = target;
-        wheel.style.transform = `rotate(${-target}deg)`;
+        arrow.style.transform = `rotate(${target}deg)`;
         fallbackTimer = setTimeout(finish, total + settleMs + 150);
         return;
     }
