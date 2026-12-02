@@ -4839,11 +4839,14 @@ const UPGRADE_SPIN_UP_MS = 300;         // разгон до пика
 const UPGRADE_SPIN_PEAK_MS = 100;       // сколько держим пик
 const UPGRADE_PEAK_TURNS = 12.5;        // об/с на пике (в диапазоне 12–15)
 const UPGRADE_PEAK_SPEED = 360 * UPGRADE_PEAK_TURNS;   // 4500 °/с
-// Пока ждём сервер, колесо не может «стоять на полке» — скорость медленно
-// проседает до 65% пика. Тогда даже с опоздавшим ответом нет участка с
-// постоянной скоростью: торможение всё равно начинается не с нуля.
-const UPGRADE_WAIT_MS = 2000;
-const UPGRADE_WAIT_DECAY = 0.35;
+// Задача 118: «как только захожу в апку, первый прокрут очень долгий».
+// Причина — холодный первый запрос: пока сервер просыпается, колесо продолжало
+// вертеться почти на пиковой скорости, и ожидание выглядело бесконечным.
+// Теперь после пика скорость затухает экспоненциально и быстро упирается в
+// спокойный «ход ожидания» ~1.2 об/с: даже 20 секунд холодного старта выглядят
+// как ленивое вращение, а не как блендер.
+const UPGRADE_WAIT_TAU = 700;              // мс: постоянная затухания после пика
+const UPGRADE_WAIT_FLOOR_SPEED = 420;      // °/с ≈ 1.2 об/с — «спокойно ждём»
 
 // Скорость колеса в фазе разгона / пика / ожидания ответа.
 function upgradeSpinSpeedAt(elapsedMs) {
@@ -4854,8 +4857,10 @@ function upgradeSpinSpeedAt(elapsedMs) {
     }
     const afterHold = t - UPGRADE_SPIN_UP_MS - UPGRADE_SPIN_PEAK_MS;
     if (afterHold <= 0) return UPGRADE_PEAK_SPEED;
-    const decay = Math.min(1, afterHold / UPGRADE_WAIT_MS);
-    return UPGRADE_PEAK_SPEED * (1 - UPGRADE_WAIT_DECAY * decay);
+    // Экспоненциальное затухание до «хода ожидания»: сервер может думать
+    // сколько угодно, а колесо уже спокойно.
+    return Math.max(UPGRADE_WAIT_FLOOR_SPEED,
+        UPGRADE_PEAK_SPEED * Math.exp(-afterHold / UPGRADE_WAIT_TAU));
 }
 
 // Путь колеса за фазу разгона/пика/ожидания — интеграл скорости по времени.
@@ -4872,12 +4877,16 @@ function upgradeSpinDistance(elapsedMs) {
     const atPeak = Math.min(t - up, hold);
     distance += peak * atPeak / 1000;
     if (t <= up + hold) return distance;
-    // 3) ожидание сервера: скорость плавно проседает до 65% пика
-    const wait = Math.min(t - up - hold, UPGRADE_WAIT_MS);
-    distance += peak * (wait - UPGRADE_WAIT_DECAY * wait * wait / (2 * UPGRADE_WAIT_MS)) / 1000;
-    if (t <= up + hold + UPGRADE_WAIT_MS) return distance;
-    // 4) совсем поздний ответ — 65% пика
-    distance += peak * (1 - UPGRADE_WAIT_DECAY) * (t - up - hold - UPGRADE_WAIT_MS) / 1000;
+    // 3) ожидание сервера: экспоненциальное затухание до «хода ожидания»
+    const wait = t - up - hold;
+    const floor = UPGRADE_WAIT_FLOOR_SPEED;
+    const tau = UPGRADE_WAIT_TAU;
+    // Момент, когда затухание упирается в минимум.
+    const floorAt = peak > floor ? tau * Math.log(peak / floor) : 0;
+    const decaying = Math.min(wait, floorAt);
+    distance += peak * tau * (1 - Math.exp(-decaying / tau)) / 1000;
+    // 4) дальше — ровный спокойный ход
+    if (wait > floorAt) distance += floor * (wait - floorAt) / 1000;
     return distance;
 }
 
@@ -5211,6 +5220,14 @@ async function startUpgrade() {
     const token = beginUpgradeRoundVisual();
     armUpgradeBusyWatchdog();
 
+    // Задача 118: если сервер просыпается дольше бюджета, честно говорим об этом
+    // под колесом — иначе игрок решает, что игра зависла.
+    const sleepyTimer = setTimeout(() => {
+        if (upgradeBusy && token === upgradeSpinToken) {
+            setUpgradeResult('Сервер просыпается…', 'spinning');
+        }
+    }, UPGRADE_DURATION + 400);
+
     // Задача 114: профиль грузим ПАРАЛЛЕЛЬНО с запросом, а не до него.
     //
     // Раньше апгрейд сначала ждал `ensureUserLoaded()`, а тот внутри делает до
@@ -5319,6 +5336,7 @@ async function startUpgrade() {
 
     const answer = await requestPromise;
     roundSettled = true;
+    clearTimeout(sleepyTimer);
     if (abortTimer) clearTimeout(abortTimer);
     upgradeFetchPending = false;
     if (answer.error) {
@@ -7644,6 +7662,10 @@ function startLoaderClock() {
 // ================= СТАРТ =================
 document.addEventListener('DOMContentLoaded', async () => {
     startLoaderClock();
+    // Задача 118: первый запрос сессии — самый дорогой (холодный Render,
+    // первое соединение с базой). Будим сервис сразу, а не в момент первого
+    // апгрейда: к нажатию кнопки он уже проснулся.
+    pingServer();
     // Задача 96: неотправленные снежинки переживают перезагрузку — браузер
     // может закрыть вкладку раньше, чем уйдёт пачка. Поднимаем её до профиля.
     try { restoreSnowPending(); } catch (e) {}
