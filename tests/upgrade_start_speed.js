@@ -198,16 +198,15 @@ async function run({ profileDelay, serverDelay, userDataLoaded = true }) {
 
     // 3. Медленный сервер: сеть не прячется, но доворот короткий и плавный.
     const slowServer = await run({ profileDelay: 300, serverDelay: 5000 });
-    check('на медленном сервере доворот = минимум 1.6 с',
+    check('на медленном сервере доворот = минимум 1.2 с',
         slowServer.landRemaining === MIN_LAND, slowServer.landRemaining);
     check('на медленном сервере доворот не длиннее max',
         slowServer.landRemaining <= LAND_MS, slowServer.landRemaining);
 
-    // 4. Долгий холодный старт: под колесом честно пишем «Сервер просыпается…».
-    check('при долгом ответе показана подсказка про сон сервера',
-        slowServer.results.some((r) => /Сервер просыпается/.test(r[1])), slowServer.results);
-    check('на быстром ответе подсказка не мелькает',
-        !slowProfile.results.some((r) => /Сервер просыпается/.test(r[1])), slowProfile.results);
+    // 4. Никаких надписей «Сервер просыпается…» — заказчик просил убрать.
+    check('подписи про сон сервера нет в коде', !/Сервер просыпается/.test(src));
+    check('подписи про сон сервера нет в прогоне',
+        !slowServer.results.some((r) => /просыпается/i.test(String(r[1]))), slowServer.results);
 
     // 5. Прогрев сервера на старте аппки.
     check('pingServer() вызывается при открытии приложения',

@@ -105,7 +105,7 @@ const norm = (v) => ((v % 360) + 360) % 360;
 const speedAt = (t) => sandbox.upgradeSpinSpeedAt(t);
 
 console.log('— профиль по фазам —');
-check('общий бюджет 3.5–4.5 с', DURATION >= 3500 && DURATION <= 4500, DURATION);
+check('общий бюджет ровно 3 с', DURATION === 3000 && LAND_MS === 3000, [DURATION, LAND_MS]);
 check('разгон ≈ 300 мс', RAMP === 300, RAMP);
 check('пик держится ≈ 100 мс', HOLD === 100, HOLD);
 check('пик 12–15 об/с', TURNS_PER_SEC >= 12 && TURNS_PER_SEC <= 15, TURNS_PER_SEC);
@@ -195,7 +195,10 @@ function speedsOf(spin, maxT) {
 console.log('\n— полный раунд (ответ через 300 мс) —');
 let spin = runSpin(true, 50, DURATION - 300, 20);
 check('финиш дошёл до конца', spin.done, spin.t);
-check('весь прокрут 3.5–4.5 с', spin.t >= 3500 && spin.t <= 4500, spin.t);
+// Харнесс стартует в момент ответа (300 мс после клика) — полный раунд
+// считается от клика.
+check('весь прокрут ≈ 3 с от клика (как просил заказчик)',
+    300 + spin.t >= 2850 && 300 + spin.t <= 3150, 300 + spin.t);
 check('встали точно на выпавший угол',
     Math.abs(norm(spin.endAngle) - norm(spin.expected)) < 0.01,
     [norm(spin.endAngle), norm(spin.expected)]);
@@ -219,8 +222,8 @@ check('торможение долгое: первая половина куда
     const b = deltas.slice(half).reduce((x, y) => x + y, 0) / (deltas.length - half);
     return b < a * 0.35;
 })(), deltas.length);
-check('торможение — 6–10 оборотов (не «500», но и не пол-оборота)',
-    spin.span / 360 >= 6 && spin.span / 360 <= 10, (spin.span / 360).toFixed(1));
+check('торможение — 4–9 оборотов (не «500», но и не пол-оборота)',
+    spin.span / 360 >= 4 && spin.span / 360 <= 9, (spin.span / 360).toFixed(1));
 
 // Хвост: догасающие покачивания вокруг сектора.
 const tail = spin.samples.slice(-Math.ceil(SETTLE_MS / 16) - 2);
@@ -250,7 +253,7 @@ spin = runSpin(false, 50, DURATION - 300, 90);
 check('проигрыш встаёт на своё место',
     Math.abs(norm(spin.endAngle) - norm(spin.expected)) < 0.01,
     [norm(spin.endAngle), norm(spin.expected)]);
-check('проигрыш: тоже 6–10 оборотов', spin.span / 360 >= 6 && spin.span / 360 <= 10,
+check('проигрыш: тоже 4–9 оборотов', spin.span / 360 >= 4 && spin.span / 360 <= 9,
     (spin.span / 360).toFixed(1));
 
 console.log('\n— медленный сервер —');
@@ -261,6 +264,13 @@ check('доворот встаёт на угол',
     Math.abs(norm(spin.endAngle) - norm(spin.expected)) < 0.01,
     [norm(spin.endAngle), norm(spin.expected)]);
 check('угол нормализован после финиша', Math.abs(spin.endAngle) < 360, spin.endAngle);
+{
+    const slowDeltas = speedsOf(spin);
+    const slowEntry = speedAt(DURATION - MIN_LAND);
+    check('на позднем ответе стык тоже без рывка (не разгоняется)',
+        slowDeltas.length > 0 && slowDeltas[0] <= slowEntry * 1.05,
+        [Math.round(slowDeltas[0]), Math.round(slowEntry)]);
+}
 
 console.log('\n— крутится стрелка, круг стоит (задача 117) —');
 {
@@ -297,7 +307,7 @@ check('запрос на сервер стартует до ожидания п�
     [startFn.indexOf('const requestPromise'), startFn.indexOf('await Promise.race')]);
 check('профиль не задерживает результат дольше 600 мс', /setTimeout\(\(\) => resolve\(null\), 600\)/.test(startFn));
 check('время ответа пишется в консоль (диагностика)', /Апгрейд: ответ сервера за/.test(src));
-check('ассеты обновлены до aura-118', /app\.js\?v=aura-118/.test(html),
+check('ассеты обновлены до aura-119', /app\.js\?v=aura-119/.test(html),
     (html.match(/app\.js\?v=[\w-]+/) || [])[0]);
 
 console.log('\nИТОГО: ' + ok + ' ok, ' + fail + ' fail');
