@@ -12,7 +12,7 @@
     <meta http-equiv="Pragma" content="no-cache">
     <meta http-equiv="Expires" content="0">
     <title>AURA GAME</title>
-    <link rel="stylesheet" href="style.css?v=aura-122">
+    <link rel="stylesheet" href="style.css?v=aura-123">
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
 </head>
 <body>
@@ -940,16 +940,23 @@
                 <button class="road-back" onclick="closeRoad()" aria-label="Назад">←</button>
                 <div class="road-title">Перейди дорогу<span>AURA ROAD</span></div>
                 <div class="road-balance"><img src="coin.png" alt=""><span id="road-balance">…</span></div>
+                <div class="road-garland" aria-hidden="true"></div>
             </div>
 
             <div class="road-stage" id="road-stage">
                 <div class="road-world" id="road-world">
                     <div class="road-side">
+                        <div class="road-garland" aria-hidden="true"></div>
                         <div class="rd-kiosk">
                             <div class="rd-umbrella"></div>
                             <div class="rd-booth"></div>
+                            <div class="rd-snowcap" style="bottom:-4px;width:64%"></div>
+                        </div>
+                        <div class="rd-tree" aria-hidden="true">
+                            <b></b><i></i><i></i><i></i>
                         </div>
                         <div class="rd-bush"></div>
+                        <div class="rd-snowcap" style="bottom:22%;width:80%"></div>
                         <div class="rd-sign"></div>
                     </div>
                     <div class="road-traffic" id="road-traffic"></div>
@@ -958,6 +965,8 @@
                         <img class="road-hero-img" id="road-hero-img" src="road/hero.webp" alt="Редо" draggable="false">
                     </div>
                 </div>
+
+                <div class="rd-snow" id="rd-snow" aria-hidden="true"><i></i><i></i></div>
 
                 <div class="road-tools">
                     <button class="road-tool" id="road-sound" onclick="roadToggleSound()" aria-label="Звук">🔊</button>
@@ -1022,9 +1031,9 @@
             <h3>🐶 Как играть</h3>
             <p>Редо перебегает дорогу по люкам. Каждый шаг — новая полоса, и на каждой есть шанс, что собьёт машина.</p>
             <p>Множитель растёт с каждым шагом, а «Забрать» доступно в любой момент: забрал — коины твои, даже если следующий шаг был бы смертельным.</p>
-            <p>Сложность меняет риск: «Лёгкая» почти не бьёт, «Хардкор» — почти всегда. Чем выше риск, тем быстрее растёт множитель.</p>
-            <div id="road-rules-table"></div>
-            <p>Максимум шагов за раунд и максимум выплаты ограничены сервером. Возврат в игру — 96% (RTP).</p>
+            <p>Сложность меняет риск: чем выше, тем чаще сбивает машина — и тем быстрее растёт множитель.</p>
+            <p>Максимум шагов за раунд и максимум выплаты ограничены сервером.</p>
+            <div class="road-rules-limits" id="road-rules-limits"></div>
             <button class="road-modal-close" onclick="roadCloseModal(null, 'road-modal-rules')">Понятно</button>
         </div>
     </div>
@@ -1032,8 +1041,7 @@
     <div class="road-modal" id="road-modal-fair" onclick="roadCloseModal(event, 'road-modal-fair')">
         <div class="road-modal-card" onclick="event.stopPropagation()">
             <h3>🛡️ Честная игра</h3>
-            <p>Исход шага считает сервер: <code>HMAC_SHA256(server_seed, "client_seed:nonce:шаг")</code> даёт число 0..1, и если оно меньше вероятности выживания — шаг пройден.</p>
-            <p>Перед раундом сервер отдаёт <b>хеш</b> своего сида: подменить его задним числом нельзя. После раунда сид раскрывается — можно пересчитать все шаги и убедиться, что результат честный.</p>
+            <p>Исход каждого шага считается на сервере по закрытому сиду. Перед раундом сервер отдаёт его <b>хеш</b>, после раунда — сам сид: подменить результат задним числом нельзя.</p>
             <div id="road-fair-body"></div>
             <button class="road-modal-close" onclick="roadCloseModal(null, 'road-modal-fair')">Понятно</button>
         </div>
@@ -1076,6 +1084,6 @@
          маленькой кнопкой ⚙️ рядом с ником в шапке (см. #admin-gear). -->
     </nav>
 
-    <script src="app.js?v=aura-122" defer></script>
+    <script src="app.js?v=aura-123" defer></script>
 </body>
 </html>

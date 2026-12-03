@@ -99,6 +99,13 @@ def main():
         # попаданий, и RTP там шумит сильнее самой игры.
         target = road.difficulty_rtp(difficulty)
         for depth in DEPTHS:
+            # Задача 123: на высоких сложностях глубокая стратегия доходит до
+            # вывода реже 2% раундов — там шумит выборка, а не игра. Такие
+            # стратегии печатаем, но в проверку RTP не берём.
+            if road.survival(difficulty) ** depth < 0.02:
+                print(f"  ({depth} шагов: доходят {road.survival(difficulty) ** depth:.2%} —"
+                      " пропуск, мало данных)")
+                continue
             worst = max(worst, abs(res["strategies"][depth]["rtp"] - target))
     print(f"\nМаксимальное отклонение RTP от цели: {worst:.2%}")
     # Статистический допуск: на 1M раундов отклонение в 1% — это шум, в 0.4% — норма.

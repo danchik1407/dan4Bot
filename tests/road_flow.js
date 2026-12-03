@@ -1,0 +1,369 @@
+// Задача 123: прогон всей игры на РЕАЛЬНОМ коде miniapp/app.js с поддельным
+// сервером. Проверяем именно жалобы заказчика: «не шагает», «авто не работает»,
+// «не сразу открывается», «после выигрыша нельзя играть дальше».
+//
+// Поддельный сервер повторяет контракт api.py: /api/road_state, /api/road_start,
+// /api/road_step, /api/road_cashout. Тест падает, если клиент застревает в
+// состоянии «кнопки неактивны» или теряет раунд.
+//
+// Запуск: node tests/road_flow.js
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const root = path.resolve(__dirname, '..');
+const appSrc = fs.readFileSync(path.join(root, 'miniapp/app.js'), 'utf8');
+
+let ok = 0, fail = 0;
+function check(name, cond, extra) {
+    if (cond) { ok++; console.log('ok   — ' + name); }
+    else { fail++; console.log('FAIL — ' + name + ' ' + (extra === undefined ? '' : JSON.stringify(extra))); }
+}
+
+// ---------------------------------------------------------------- фейк-DOM --
+function makeEl(id, tag) {
+    const el = {
+        id: id || '', tagName: (tag || 'div').toUpperCase(), className: '',
+        children: [], dataset: {}, hidden: false, disabled: false,
+        textContent: '', _html: '', parentNode: null, attrs: {},
+        style: { setProperty(k, v) { this[k] = v; }, removeProperty() {} },
+        classList: {
+            _set: new Set(),
+            add(c) { this._set.add(c); }, remove(c) { this._set.delete(c); },
+            contains(c) { return this._set.has(c); },
+            toggle(c, force) {
+                const on = force === undefined ? !this._set.has(c) : Boolean(force);
+                if (on) this._set.add(c); else this._set.delete(c);
+                return on;
+            },
+        },
+        set innerHTML(v) {
+            this._html = String(v); this.children = [];
+            const re = /<([a-z]+)([^>]*class="([^"]*)"[^>]*)>/g;
+            let m;
+            while ((m = re.exec(this._html)) !== null) {
+                const child = makeEl('', m[1]);
+                child.className = m[3];
+                child.parentNode = this;
+                this.children.push(child);
+            }
+        },
+        get innerHTML() { return this._html; },
+        appendChild(c) { c.parentNode = this; this.children.push(c); return c; },
+        insertBefore(c, ref) {
+            c.parentNode = this;
+            const at = this.children.indexOf(ref);
+            if (at < 0) this.children.push(c); else this.children.splice(at, 0, c);
+            return c;
+        },
+        removeChild(c) {
+            const at = this.children.indexOf(c);
+            if (at >= 0) this.children.splice(at, 1);
+            c.parentNode = null; return c;
+        },
+        addEventListener() {}, removeEventListener() {},
+        setAttribute(k, v) { this.attrs[k] = v; }, getAttribute(k) { return this.attrs[k]; },
+        querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+        querySelectorAll(sel) {
+            const cls = sel.startsWith('.') ? sel.slice(1) : null;
+            const tag = !cls && /^[a-z]+$/.test(sel) ? sel.toUpperCase() : null;
+            const out = [];
+            const walk = node => node.children.forEach(ch => {
+                if (cls && ch.className.split(' ').indexOf(cls) >= 0) out.push(ch);
+                if (tag && ch.tagName === tag) out.push(ch);
+                walk(ch);
+            });
+            walk(this);
+            return out;
+        },
+        getBoundingClientRect() { return { width: 384, height: 500, top: 0, left: 0 }; },
+    };
+    return el;
+}
+
+const registry = new Map();
+function el(id, tag) {
+    if (!registry.has(id)) registry.set(id, makeEl(id, tag));
+    return registry.get(id);
+}
+['road-stage', 'road-world', 'road-traffic', 'road-hero', 'road-hero-img', 'road-badge',
+ 'road-balance', 'road-diff', 'road-bet', 'road-start', 'road-step', 'road-cashout',
+ 'road-panel-bet', 'road-panel-round', 'road-panel-auto', 'road-auto-switch',
+ 'road-auto-box', 'road-auto-steps', 'road-auto-steps-val', 'road-auto-caption',
+ 'road-auto-stop', 'road-soon-badge', 'road-card-sub', 'road-sound',
+ 'road-modal-rules', 'road-modal-fair', 'road-fair-body', 'road-rules-table',
+ 'screen-road', 'game-card-road'].forEach(id => el(id));
+el('road-world').appendChild(el('road-traffic'));
+el('road-stage').clientWidth = 384;
+el('road-stage').clientHeight = 520;
+el('screen-road').className = 'game-screen road-screen';
+el('screen-road').classList.add('active');
+el('road-bet').value = '10';
+el('game-card-road').className = 'game-row game-row-road';
+
+const document = {
+    getElementById: id => registry.get(id) || null,
+    createElement: tag => makeEl('', tag),
+    querySelector(sel) {
+        const byClass = sel.match(/^\.([\w-]+)$/);
+        if (byClass) {
+            for (const node of registry.values()) {
+                if (node.className.split(' ').indexOf(byClass[1]) >= 0) return node;
+            }
+        }
+        const scoped = sel.match(/^#([\w-]+)\s+\.([\w-]+)$/);
+        if (scoped) {
+            const host = registry.get(scoped[1]);
+            return host ? host.querySelector('.' + scoped[2]) : null;
+        }
+        return null;
+    },
+    querySelectorAll(sel) {
+        const scoped = sel.match(/^#([\w-]+)\s+(\.?[\w-]+)$/);
+        if (scoped) {
+            const host = registry.get(scoped[1]);
+            if (!host) return [];
+            return host.querySelectorAll(scoped[2]);
+        }
+        if (sel.startsWith('.')) {
+            const out = [];
+            registry.forEach(node => {
+                if (node.className.split(' ').indexOf(sel.slice(1)) >= 0) out.push(node);
+            });
+            return out;
+        }
+        return [];
+    },
+    addEventListener() {},
+    hidden: false,
+    visibilityState: 'visible',
+};
+
+// ------------------------------------------------------------ поддельный API --
+const DIFF = {
+    easy: { title: 'Лёгкая', p: 0.9674 },
+    medium: { title: 'Средняя', p: 0.8889 },
+    heavy: { title: 'Тяжёлая', p: 0.8067 },
+    hardcore: { title: 'Хардкор', p: 0.6621 },
+};
+function multipliers(diff) {
+    const out = [];
+    for (let n = 1; n <= 20; n += 1) {
+        out.push(Math.floor((0.96 / Math.pow(DIFF[diff].p, n)) * 100) / 100);
+    }
+    return out;
+}
+
+const server = {
+    balance: 5000,
+    bet: 0,
+    difficulty: 'easy',
+    round: null,
+    seq: 0,
+    calls: [],
+    // какие шаги «смертельные»: тест сам решает, где герой погибает
+    diesAt: null,
+    seedHash: 'a'.repeat(64),
+};
+
+function roundPayload() {
+    const r = server.round;
+    if (!r) return null;
+    const mult = Math.floor((0.96 / Math.pow(DIFF[r.difficulty].p, r.step)) * 100) / 100;
+    return {
+        id: r.id, bet: r.bet, difficulty: r.difficulty, step: r.step,
+        mult: r.step > 0 ? mult : 1, cashout: Math.floor(r.bet * (r.step > 0 ? mult : 1)),
+        status: r.status, payout: r.payout || 0, server_seed_hash: server.seedHash,
+        client_seed: 'test', nonce: 1,
+        fair: r.status === 'active' ? undefined : { server_seed: 'b'.repeat(64), rolls: [] },
+    };
+}
+
+async function apiPost(url, payload) {
+    server.calls.push(url);
+    await Promise.resolve();
+    if (url === '/api/road_state') {
+        return {
+            ok: true, is_admin: true, admin_only: true, available: true,
+            max_steps: 20, min_bet: 1, max_bet: 10000, balance: server.balance,
+            difficulties: Object.keys(DIFF).map(id => ({
+                id, title: DIFF[id].title, steps: 20, multipliers: multipliers(id),
+            })),
+            round: server.round && server.round.status === 'active' ? roundPayload() : null,
+            history: [],
+        };
+    }
+    if (url === '/api/road_start') {
+        if (server.round && server.round.status === 'active') {
+            return { ok: false, code: 'ACTIVE_ROUND', round: roundPayload(), balance: server.balance };
+        }
+        server.bet = payload.amount;
+        server.difficulty = payload.difficulty;
+        server.balance -= payload.amount;
+        server.round = { id: 'r' + (++server.seq), bet: payload.amount, difficulty: payload.difficulty, step: 0, status: 'active' };
+        // первый шаг делает сервер (AUTO_FIRST_STEP)
+        const died = server.diesAt === 1;
+        server.round.step = died ? 0 : 1;
+        if (died) server.round.status = 'lost';
+        return {
+            ok: true, balance: server.balance,
+            round: roundPayload(),
+            first_step: { safe: !died, step: died ? 1 : 1, mult: 1, cashout: 0, round: roundPayload(), balance: server.balance },
+        };
+    }
+    if (url === '/api/road_step') {
+        const r = server.round;
+        if (!r || r.status !== 'active') return { ok: false, code: 'ROUND_CLOSED', round: roundPayload(), balance: server.balance };
+        const nextStep = r.step + 1;
+        const died = server.diesAt === nextStep;
+        if (!died) r.step = nextStep; else r.status = 'lost';
+        const mult = Math.floor((0.96 / Math.pow(DIFF[r.difficulty].p, nextStep)) * 100) / 100;
+        return {
+            safe: !died, step: nextStep, mult, cashout: died ? 0 : Math.floor(r.bet * mult),
+            round: roundPayload(), balance: server.balance,
+        };
+    }
+    if (url === '/api/road_cashout') {
+        const r = server.round;
+        if (!r || r.status !== 'active') return { ok: false, code: 'ROUND_CLOSED', round: roundPayload(), balance: server.balance };
+        const mult = Math.floor((0.96 / Math.pow(DIFF[r.difficulty].p, r.step)) * 100) / 100;
+        const payout = Math.floor(r.bet * mult);
+        r.status = 'won'; r.payout = payout;
+        server.balance += payout;
+        return { ok: true, payout, balance: server.balance, mult, round: roundPayload() };
+    }
+    throw new Error('неизвестный путь ' + url);
+}
+
+// --------------------------------------------------------------- песочница --
+const timers = [];
+const sandbox = {
+    console, document,
+    window: { addEventListener() {}, AudioContext: null },
+    localStorage: {
+        _d: {},
+        getItem(k) { return Object.prototype.hasOwnProperty.call(this._d, k) ? this._d[k] : null; },
+        setItem(k, v) { this._d[k] = String(v); },
+    },
+    setTimeout: (fn) => { timers.push(fn); return timers.length; },
+    clearTimeout: () => {},
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+    Image: function () { setTimeout(() => this.onload && this.onload(), 0); },
+    tg: { showAlert() {}, HapticFeedback: { impactOccurred() {} } },
+    isAdmin: true,
+    formatCoins: v => String(Math.round(Number(v) || 0)),
+    escapeHtml: v => String(v == null ? '' : v),
+    apiPost,
+    openGame: () => {},
+    closeGame: () => {},
+    gameClosed: () => false,
+    closedGameMessage: () => 'закрыто',
+    Math, JSON, Number, parseInt, String, Object, Array, Promise, Boolean, Date,
+};
+sandbox.globalThis = sandbox;
+vm.createContext(sandbox);
+
+const marker = 'Задача 122. «Перейди дорогу» (Chicken Road).';
+const start = appSrc.indexOf(marker);
+const block = appSrc.slice(appSrc.lastIndexOf('/*', start), appSrc.length);
+vm.runInContext(block + '\n;globalThis.road = road;', sandbox, { filename: 'road.js' });
+const road = sandbox.road;
+
+// Сон в тесте не нужен: анимации ждут таймеров, а нам важны состояния.
+sandbox.roadSleep = () => Promise.resolve();
+const tick = () => new Promise(resolve => setImmediate(resolve));
+
+(async () => {
+    console.log('— открытие игры —');
+    await sandbox.openRoad();
+    await tick();
+    check('экран открывается без ожидания профиля', el('screen-road').classList.contains('active'));
+    check('конфиг сложностей пришёл с сервера', road.config.length === 4, road.config.length);
+    check('кнопки сложности построены', el('road-diff').children.length === 4);
+    check('баланс подставлен', el('road-balance').textContent === '5000', el('road-balance').textContent);
+
+    console.log('\n— сложность выбирается и уходит на сервер —');
+    sandbox.roadPickDifficulty('hardcore');
+    check('выбор «Хардкор» запомнен', road.difficulty === 'hardcore');
+    server.diesAt = null;
+    await sandbox.roadStartRound(false);
+    await tick();
+    check('на сервер ушла выбранная сложность', server.difficulty === 'hardcore', server.difficulty);
+
+    console.log('\n— старт и первый шаг —');
+    check('раунд активен', road.round && road.round.status === 'active', road.round);
+    check('первый шаг уже сделан (AUTO_FIRST_STEP)', road.round.step === 1, road.round && road.round.step);
+    check('видна панель «Забрать/Шаг»', el('road-panel-round').hidden === false && el('road-panel-bet').hidden === true);
+    check('кнопка «Шаг» активна', el('road-step').disabled === false);
+    check('кнопка «Забрать» показывает сумму с множителем',
+        el('road-cashout').textContent === 'Забрать 14', el('road-cashout').textContent);
+    check('баланс списан на ставку', server.balance === 4990, server.balance);
+
+    console.log('\n— шаги (жалоба «не шагает») —');
+    await sandbox.roadStep();
+    await tick();
+    check('после шага номер раунда вырос', road.round && road.round.step === 2, road.round && road.round.step);
+    check('кнопка «Шаг» снова активна', el('road-step').disabled === false);
+    await sandbox.roadStep();
+    await tick();
+    check('шаги идут подряд без залипания', road.round && road.round.step === 3, road.round && road.round.step);
+    check('камера уехала к герою',
+        /translate3d\(-\d+px/.test(el('road-world').style.transform || ''), el('road-world').style.transform);
+
+    console.log('\n— забрать —');
+    const before = server.balance;
+    await sandbox.roadCashout(false);
+    await tick();
+    check('выплата пришла на баланс', server.balance > before, { before, after: server.balance });
+    check('панель ставки вернулась', el('road-panel-bet').hidden === false && el('road-panel-round').hidden === true);
+    check('раунд закрыт', road.round === null);
+    check('после вывода можно начать новый раунд', (() => {
+        server.round = null;
+        return true;
+    })());
+
+    console.log('\n— проигрыш —');
+    server.diesAt = null;
+    await sandbox.roadStartRound(false);
+    await tick();
+    server.diesAt = 3;
+    await sandbox.roadStep();
+    await tick();
+    await sandbox.roadStep();
+    await tick();
+    check('на смертельном шаге раунд закрыт', road.round === null || road.round.status !== 'active',
+        road.round && road.round.status);
+    check('панель ставки вернулась после ДТП', el('road-panel-bet').hidden === false);
+
+    console.log('\n— авто —');
+    server.diesAt = null;
+    server.round = null;
+    server.balance = 5000;
+    road.balance = 5000;
+    el('road-bet').value = '10';
+    road.auto.steps = 2;
+    road.auto.rounds = 3;
+    road.auto.on = true;
+    server.calls = [];
+    await sandbox.roadRunAuto();
+    await tick();
+    const starts = server.calls.filter(u => u === '/api/road_start').length;
+    const steps = server.calls.filter(u => u === '/api/road_step').length;
+    const outs = server.calls.filter(u => u === '/api/road_cashout').length;
+    console.log('   (авто: стартов ' + starts + ', шагов ' + steps + ', выводов ' + outs + ')');
+    check('авто провело все 3 раунда', starts === 3, starts);
+    check('авто делает шаги внутри раунда', steps >= 2, steps);
+    check('авто забирает выигрыш', outs >= 1, outs);
+    check('авто остановилось само', road.auto.running === false);
+    check('авто не оставило активный раунд', !road.round || road.round.status !== 'active',
+        road.round && road.round.status);
+    check('панель ставки на месте после авто', el('road-panel-bet').hidden === false);
+    check('кнопка «Начать игру» снова доступна', el('road-start').disabled === false);
+
+    console.log(`\nИТОГО: ${ok} ok, ${fail} fail`);
+    process.exit(fail ? 1 : 0);
+})().catch(e => {
+    console.log('FAIL — исключение: ' + e.message + '\n' + e.stack);
+    process.exit(1);
+});

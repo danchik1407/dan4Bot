@@ -307,8 +307,13 @@ check('запрос на сервер стартует до ожидания п�
     [startFn.indexOf('const requestPromise'), startFn.indexOf('await Promise.race')]);
 check('профиль не задерживает результат дольше 600 мс', /setTimeout\(\(\) => resolve\(null\), 600\)/.test(startFn));
 check('время ответа пишется в консоль (диагностика)', /Апгрейд: ответ сервера за/.test(src));
-check('ассеты обновлены до aura-122', /app\.js\?v=aura-122/.test(html),
-    (html.match(/app\.js\?v=[\w-]+/) || [])[0]);
+// Версия ассетов растёт с каждой задачей — проверяем, что она проставлена и
+// совпадает у css и js (иначе клиент половину правок возьмёт из кэша).
+check('ассеты версионированы одинаково', (() => {
+    const js = (html.match(/app\.js\?v=([\w-]+)/) || [])[1];
+    const css = (html.match(/style\.css\?v=([\w-]+)/) || [])[1];
+    return Boolean(js) && js === css;
+})(), [(html.match(/app\.js\?v=[\w-]+/) || [])[0], (html.match(/style\.css\?v=[\w-]+/) || [])[0]]);
 
 console.log('\nИТОГО: ' + ok + ' ok, ' + fail + ' fail');
 process.exit(fail ? 1 : 0);

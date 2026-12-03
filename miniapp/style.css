@@ -3717,6 +3717,7 @@ html.ny .ny-board-row.top-3 .ny-board-place { color: #ffd75e; }
 
 .road-lane {
     position: relative;
+    contain: layout paint style;
     flex: 0 0 var(--lane);
     background: linear-gradient(180deg, #1b2547 0%, #1e294e 100%);
     border-right: 2px dashed rgba(160, 180, 235, 0.22);
@@ -3741,8 +3742,12 @@ html.ny .ny-board-row.top-3 .ny-board-place { color: #ffd75e; }
 .rd-hatch {
     position: absolute; left: 50%; top: var(--hatch-y); transform: translate(-50%, -50%);
     width: 40px; height: 40px; border-radius: 50%;
-    background: repeating-conic-gradient(#20294d 0 18deg, #18203f 18deg 36deg);
+    /* Задача 123: было repeating-conic-gradient — на 20 полосах это самое
+       дорогое место при перерисовке. Теперь обычный радиальный градиент и
+       внутреннее кольцо тенью: выглядит так же, стоит копейки. */
+    background: radial-gradient(circle at 50% 45%, #232e57 0%, #17203f 72%);
     border: 2px solid #2b3660;
+    box-shadow: inset 0 0 0 4px rgba(12, 18, 38, 0.55);
     transition: transform 0.25s ease, box-shadow 0.25s ease;
 }
 .rd-mult {
@@ -3796,8 +3801,11 @@ html.ny .ny-board-row.top-3 .ny-board-place { color: #ffd75e; }
     width: 100%; height: 100%; object-fit: contain;
     display: block;
     transform-origin: 50% 88%;
+    /* Задача 123: без drop-shadow — фильтр на анимированном элементе заставлял
+       WebView перерисовывать слой каждый кадр, из-за этого игра «лагала». Тень
+       рисует круглая подложка .road-hero-shadow. */
     animation: roadIdle 2.6s ease-in-out infinite;
-    filter: drop-shadow(0 3px 4px rgba(0, 0, 0, 0.45));
+    will-change: transform;
 }
 .road-hero-shadow {
     position: absolute; left: 50%; bottom: 2px; width: 46px; height: 12px;
@@ -3838,6 +3846,7 @@ html.ny .ny-board-row.top-3 .ny-board-place { color: #ffd75e; }
 .road-car {
     position: absolute; top: 0; left: 0;
     width: var(--car-w);
+    contain: layout paint;
     will-change: transform;
     transform: translate3d(0, -200px, 0);
 }
@@ -3855,9 +3864,9 @@ html.ny .ny-board-row.top-3 .ny-board-place { color: #ffd75e; }
 .road-tool {
     width: 36px; height: 36px; border-radius: 50%;
     border: 1px solid rgba(150, 175, 235, 0.3);
-    background: rgba(14, 22, 46, 0.72);
+    background: rgba(14, 22, 46, 0.86);
     color: #cfd9f5; font-size: 15px; font-weight: 800; line-height: 1;
-    cursor: pointer; backdrop-filter: blur(4px);
+    cursor: pointer;
 }
 .road-tool:active { transform: scale(0.92); }
 .road-tools .road-tool:first-child { margin-right: auto; }
@@ -4009,3 +4018,161 @@ html.ny .ny-board-row.top-3 .ny-board-place { color: #ffd75e; }
 
 /* Карточка игры: бейдж «SOON» поверх строки. */
 .game-row-road { position: relative; }
+
+/* ============================================================================
+   Задача 123. Новогоднее оформление «Перейди дорогу» + красота.
+   Снег, гирлянда, ёлка у киоска и снежные шапки рисуются только CSS, без
+   картинок: анимируются transform'ы (GPU), а не фон, поэтому не тормозят.
+   ========================================================================== */
+
+/* Мягкая виньетка: поле выглядит глубже, а край экрана не «режет» полосы. */
+.road-stage::after {
+    content: ''; position: absolute; inset: 0; pointer-events: none; z-index: 4;
+    background:
+        radial-gradient(ellipse at 50% 40%, transparent 52%, rgba(4, 9, 22, 0.55) 100%),
+        linear-gradient(180deg, rgba(8, 14, 32, 0.35) 0%, transparent 18%, transparent 82%, rgba(8, 14, 32, 0.45) 100%);
+}
+
+/* Гирлянда в шапке экрана: ряд лампочек с мерцанием. */
+.road-garland {
+    position: absolute; left: 0; right: 0; bottom: -2px; height: 12px;
+    pointer-events: none; z-index: 5;
+    background-image:
+        radial-gradient(circle at 6px 4px, rgba(255, 222, 130, 0.95) 0 2.2px, transparent 3px),
+        radial-gradient(circle at 26px 6px, rgba(255, 120, 120, 0.9) 0 2.2px, transparent 3px),
+        radial-gradient(circle at 46px 4px, rgba(140, 220, 255, 0.9) 0 2.2px, transparent 3px),
+        radial-gradient(circle at 66px 6px, rgba(180, 255, 170, 0.9) 0 2.2px, transparent 3px);
+    background-size: 86px 12px;
+    background-repeat: repeat-x;
+    filter: drop-shadow(0 0 4px rgba(255, 210, 120, 0.55));
+    animation: roadGarland 3.2s ease-in-out infinite;
+}
+.road-topbar { position: relative; }
+@keyframes roadGarland {
+    0%, 100% { opacity: 0.75; }
+    50% { opacity: 1; }
+}
+
+/* Снег: два слоя с разной скоростью, только transform. */
+.rd-snow { position: absolute; inset: 0; pointer-events: none; z-index: 4; overflow: hidden; }
+.rd-snow i {
+    position: absolute; inset: -40% 0 -40% 0;
+    background-image:
+        radial-gradient(circle at 12% 8%, rgba(255, 255, 255, 0.85) 0 1.5px, transparent 2px),
+        radial-gradient(circle at 38% 22%, rgba(255, 255, 255, 0.7) 0 1.3px, transparent 2px),
+        radial-gradient(circle at 62% 12%, rgba(255, 255, 255, 0.8) 0 1.6px, transparent 2.2px),
+        radial-gradient(circle at 84% 30%, rgba(255, 255, 255, 0.65) 0 1.2px, transparent 2px),
+        radial-gradient(circle at 22% 52%, rgba(255, 255, 255, 0.6) 0 1.4px, transparent 2px),
+        radial-gradient(circle at 74% 64%, rgba(255, 255, 255, 0.7) 0 1.5px, transparent 2px);
+    background-size: 120px 120px;
+    animation: roadSnow 9s linear infinite;
+    will-change: transform;
+}
+.rd-snow i:nth-child(2) {
+    background-size: 78px 78px;
+    opacity: 0.55;
+    animation-duration: 14s;
+    animation-direction: reverse;
+}
+@keyframes roadSnow {
+    from { transform: translate3d(0, -120px, 0); }
+    to { transform: translate3d(-26px, 120px, 0); }
+}
+
+/* Ёлка у киоска: три треугольника + ствол + снежная шапка. */
+.rd-tree {
+    position: absolute; left: 50%; bottom: 34%; width: 54px; height: 74px;
+    transform: translateX(-50%);
+    filter: drop-shadow(0 4px 6px rgba(0, 0, 0, 0.45));
+    z-index: 1;
+}
+.rd-tree::before {
+    content: ''; position: absolute; left: 25%; bottom: 0; width: 50%; height: 14px;
+    background: #6b4a2b; border-radius: 0 0 3px 3px;
+}
+.rd-tree i {
+    position: absolute; left: 50%; transform: translateX(-50%);
+    width: 0; height: 0; border-left: 26px solid transparent; border-right: 26px solid transparent;
+    border-bottom: 26px solid #2f7f52;
+}
+.rd-tree i:nth-child(1) { bottom: 44px; border-bottom-color: #2a7048; }
+.rd-tree i:nth-child(2) { bottom: 30px; border-left-width: 22px; border-right-width: 22px;
+    border-bottom-width: 24px; border-bottom-color: #348c58; }
+.rd-tree i:nth-child(3) { bottom: 16px; border-left-width: 18px; border-right-width: 18px;
+    border-bottom-width: 22px; border-bottom-color: #3d9a61; }
+.rd-tree b {
+    position: absolute; left: 50%; top: -6px; width: 8px; height: 8px;
+    margin-left: -4px; border-radius: 50%; background: #ffd45e;
+    box-shadow: 0 0 8px rgba(255, 205, 80, 0.9);
+    animation: roadStarPulse 2.4s ease-in-out infinite;
+}
+@keyframes roadStarPulse {
+    0%, 100% { transform: scale(1); opacity: 0.85; }
+    50% { transform: scale(1.25); opacity: 1; }
+}
+
+/* Снежные шапки: зонт киоска и знак «нельзя» припорошены. */
+.rd-umbrella::before {
+    content: ''; position: absolute; left: 6%; right: 6%; top: -5px; height: 8px;
+    border-radius: 50%;
+    background: linear-gradient(180deg, #ffffff 0%, #dfe9ff 100%);
+    opacity: 0.9;
+}
+.rd-sign { border-color: #e0453a; }
+.rd-sign::marker { content: none; }
+.rd-snowcap {
+    position: absolute; left: 50%; transform: translateX(-50%);
+    width: 74%; height: 9px; border-radius: 50%;
+    background: linear-gradient(180deg, #ffffff 0%, #dbe6ff 100%);
+    opacity: 0.85; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+}
+
+/* Полоса: лёгкий снежный крап и тёплое свечение у текущей полосы. */
+.road-lane::after {
+    content: ''; position: absolute; inset: 0; pointer-events: none;
+    background-image:
+        radial-gradient(circle at 30% 20%, rgba(255, 255, 255, 0.06) 0 1px, transparent 1.6px),
+        radial-gradient(circle at 70% 46%, rgba(255, 255, 255, 0.05) 0 1px, transparent 1.6px),
+        radial-gradient(circle at 40% 78%, rgba(255, 255, 255, 0.05) 0 1px, transparent 1.6px);
+    background-size: 64px 64px;
+    opacity: 0.9;
+}
+.road-lane.is-current { background: linear-gradient(180deg, #22305c 0%, #26355f 100%); }
+.road-lane.is-current::before {
+    content: ''; position: absolute; left: 0; right: 0; top: 0; bottom: 0;
+    background: radial-gradient(ellipse at 50% 62%, rgba(120, 160, 255, 0.18) 0%, transparent 62%);
+    pointer-events: none;
+}
+
+/* Пройденная полоса: золотистый отблеск и снежок под монетой. */
+.road-lane.is-done { background: linear-gradient(180deg, #1f2a4b 0%, #233055 100%); }
+.road-lane.is-done .rd-hatch::after {
+    content: ''; position: absolute; inset: 6px; border-radius: 50%;
+    border: 2px solid rgba(255, 230, 160, 0.65);
+}
+
+/* Барьер: тёплые отблески, как у новогоднего ограждения. */
+.rd-barrier {
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4), 0 0 10px rgba(255, 200, 90, 0.18);
+}
+
+/* Бейдж вывода — с лёгким зимним сиянием. */
+.road-badge {
+    box-shadow: 0 10px 24px rgba(70, 110, 255, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.14) inset;
+}
+
+/* Задача 123: в правилах остались только лимиты ставки, без таблиц шансов. */
+.road-rules-limits {
+    margin-top: 10px;
+    padding: 10px 12px;
+    border-radius: 12px;
+    background: rgba(143, 209, 255, 0.10);
+    border: 1px solid rgba(160, 220, 255, 0.22);
+    font-size: 13px;
+    line-height: 1.45;
+    color: #dcecff;
+}
+
+.road-rules-limits p {
+    margin: 0;
+}
