@@ -8468,6 +8468,10 @@ if (document.readyState === 'loading') {
      * авто-режим (шаги + раунды), звук и вибро;
      * аккуратная уборка: при выходе останавливаются rAF, таймеры и авто.
    ========================================================================== */
+// Версия клиента игры. Показывается в правилах: по скриншоту сразу видно,
+// какая сборка запущена (WebView любит держать старый app.js в кэше).
+const ROAD_BUILD = '124';
+
 const ROAD_IMG = {
     hero: 'road/hero.webp',
     cars: ['road/gray.webp', 'road/black.webp', 'road/blue.webp', 'road/red.webp'],
@@ -8489,6 +8493,7 @@ const road = {
     busy: false,
     busyAt: 0,             // когда выставили busy (страховка от «залипания»)
     stageTapBound: false,  // тап по дороге = шаг
+    queuedStep: false,     // игрок нажал «Шаг» во время анимации
     heroLane: 0,           // 0 = тротуар, 1..N = полоса
     heroX: 0,
     heroY: 0,
@@ -8653,6 +8658,7 @@ function closeRoad() {
 
 function roadExit() {
     // Всё, что может жить после выхода, останавливаем явно: rAF, таймеры, авто.
+    road.queuedStep = false;
     road.auto.running = false;
     road.auto.on = false;
     roadSetAutoSwitch(false);
@@ -8728,7 +8734,7 @@ function roadBindStageTap() {
 }
 
 function roadStageTap(event) {
-    if (roadIsBusy() || road.auto.running) return;
+    if (road.auto.running) return;
     if (!road.round || road.round.status !== 'active') return;
     const target = event && event.target;
     if (target && target.closest && target.closest('button, .road-tools, .road-badge, .road-modal')) {
@@ -8774,6 +8780,7 @@ function roadApplyState(data) {
     roadBuildDifficulty();
     roadRenderBalance();
     roadRulesTable(data);
+    roadRenderBuild();
     if (!road.entered || !roadScreenActive()) return;   // экран закрыт/за заставкой
     if (road.round && road.round.status === 'active') {
         roadResumeRound();
@@ -8784,13 +8791,16 @@ function roadApplyState(data) {
 }
 
 function roadApplyCardState() {
+    // Задача 125: пока игра закрыта кому-то, у него карточки НЕТ вообще —
+    // никакого «SOON» и размытого превью, игры в списке просто не существует.
+    const card = document.getElementById('game-card-road');
+    if (card) card.hidden = !road.available;
     const badge = document.getElementById('road-soon-badge');
+    if (badge) badge.hidden = true;
     const thumb = document.querySelector('#game-card-road .game-thumb');
+    if (thumb) thumb.classList.remove('game-card-soon');
     const sub = document.getElementById('road-card-sub');
-    const soon = road.adminOnly && !road.available;
-    if (badge) badge.hidden = !soon;
-    if (thumb) thumb.classList.toggle('game-card-soon', soon);
-    if (sub) sub.textContent = soon ? 'Скоро откроем' : 'Дойди и забери куш';
+    if (sub) sub.textContent = 'Дойди и забери куш';
 }
 
 function roadRenderBalance() {
@@ -9078,8 +9088,11 @@ function roadUpdateButtons() {
     const active = road.round && road.round.status === 'active';
     const step = active ? roadNumber(road.round.step) : 0;
     if (stepBtn) {
-        stepBtn.disabled = !road.available || !active || busy || step >= road.maxSteps;
-        // Видимый отклик: пока летит запрос, кнопка честно говорит «жду».
+        // На время запроса/анимации кнопку НЕ выключаем: иначе тап просто
+        // пропадает (disabled не получает кликов) и игрок думает, что «не
+        // шагает». Нажатие во время анимации встаёт в очередь.
+        stepBtn.disabled = !road.available || !active || step >= road.maxSteps;
+        stepBtn.classList.toggle('is-waiting', busy && active);
         stepBtn.textContent = busy && active ? '…' : '→ Шаг';
     }
     if (cashBtn) {
@@ -9251,6 +9264,7 @@ async function roadStartRound(silent) {
     } finally {
         roadSetBusy(false);
         roadUpdateButtons();
+        roadFlushQueuedStep();
     }
     return true;
 }
@@ -9274,11 +9288,25 @@ function roadResumeRound() {
 }
 
 // -------------------------------------------------------------- шаг --------
+// Нажатие во время анимации не теряем: запоминаем и делаем шаг сразу после.
+function roadFlushQueuedStep() {
+    if (!road.queuedStep || roadIsBusy()) return;
+    road.queuedStep = false;
+    if (road.auto.running) return;
+    if (!road.round || road.round.status !== 'active') return;
+    if (roadNumber(road.round.step) >= road.maxSteps) return;
+    roadStep();
+}
+
 async function roadStep() {
-    if (roadIsBusy()) return false;
     if (!road.available) { roadAlert(roadSoonText()); return false; }
     if (!road.round || road.round.status !== 'active') return false;
     if (roadNumber(road.round.step) >= road.maxSteps) return false;
+    if (roadIsBusy()) {
+        // Идёт анимация или запрос: ставим шаг в очередь, а не игнорируем тап.
+        road.queuedStep = true;
+        return false;
+    }
     try {
         return await roadDoStep(false);
     } catch (e) {
@@ -9342,6 +9370,7 @@ async function roadDoStep(silent, retried) {
     } finally {
         roadSetBusy(false);
         roadUpdateButtons();
+        roadFlushQueuedStep();
     }
     return Boolean(data && data.safe);
 }
@@ -9559,6 +9588,11 @@ function roadStopAuto() {
 }
 
 // ----------------------------------------------------------- модалки -------
+function roadRenderBuild() {
+    const el = document.getElementById('road-build');
+    if (el) el.textContent = `Клиент игры: сборка ${ROAD_BUILD}`;
+}
+
 function roadRulesTable(state) {
     // Задача 123: заказчик попросил убрать «лишнюю инфу про шансы» — таблицу
     // вероятностей и RTP из правил убрали. Остались только лимиты ставки.
