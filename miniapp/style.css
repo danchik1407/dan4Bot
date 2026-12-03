@@ -4231,3 +4231,19 @@ html.ny .ny-board-row.top-3 .ny-board-place { color: #ffd75e; }
 /* Дорога — тоже кнопка «Шаг»: подсвечиваем, что по ней можно тапать. */
 .road-screen.active .road-stage { cursor: pointer; }
 .road-screen.active .road-stage:active { filter: brightness(1.06); }
+
+/* Задача 125: кнопка «Шаг» на время анимации остаётся нажимаемой (тап встаёт
+   в очередь), поэтому «жду» показываем не серым disabled, а приглушённо. */
+.road-cta.is-waiting { opacity: 0.72; }
+.road-cta:disabled { opacity: 0.45; }
+
+/* Карточка игры, пока она закрыта, не показывается вообще. */
+.game-row-road[hidden] { display: none; }
+
+/* Версия клиента в правилах: по скриншоту видно, какая сборка запущена. */
+.road-build {
+    margin-top: 10px;
+    font-size: 11px;
+    color: #6f7fac;
+    text-align: center;
+}

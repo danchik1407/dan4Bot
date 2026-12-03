@@ -89,7 +89,7 @@ async def _http_json(url, method: str = "GET", params=None, payload=None, timeou
 
 
 # Номер сборки: по нему из /api/health видно, что на сервисе НЕ старый код.
-API_BUILD = "2026-10-27-task124-road-access"
+API_BUILD = "2026-10-27-task125-road-admin-only"
 API_BUILD = "2026-10-27-task121-new-stars-prices"
 
 # Момент старта процесса. По нему видно, что сервис только что «проснулся»:
@@ -143,10 +143,30 @@ def miniapp_ready() -> bool:
     """
     return os.path.isfile(MINIAPP_INDEX)
 
+class _MiniAppStatic(StaticFiles):
+    """Статика Mini App: HTML не кэшируем.
+
+    Задача 125. Telegram WebView держал index.html сутками, поэтому игрок
+    запускал старый app.js со старыми `?v=` — правки выходили, а «у меня
+    по-прежнему не работает» оставалось. Страница обязана перепроверяться.
+    """
+
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        try:
+            if response.status_code == 200 and (not path or path.endswith(".html")):
+                response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+                response.headers["Pragma"] = "no-cache"
+                response.headers["Expires"] = "0"
+        except Exception:  # noqa: BLE001 — заголовки не повод падать
+            pass
+        return response
+
+
 if os.path.isdir(MINIAPP_DIR):
     # То же самое, что app.mount("/miniapp", StaticFiles(directory="miniapp", html=True)),
     # только путь абсолютный: на Render рабочий каталог процесса может отличаться от корня репозитория.
-    app.mount("/miniapp", StaticFiles(directory=MINIAPP_DIR, html=True), name="miniapp")
+    app.mount("/miniapp", _MiniAppStatic(directory=MINIAPP_DIR, html=True), name="miniapp")
 else:  # pragma: no cover — защита от кривого деплоя
     logger.error("Папка miniapp не найдена (%s): Mini App не будет раздаваться", MINIAPP_DIR)
 
