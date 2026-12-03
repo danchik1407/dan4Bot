@@ -4176,3 +4176,58 @@ html.ny .ny-board-row.top-3 .ny-board-place { color: #ffd75e; }
 .road-rules-limits p {
     margin: 0;
 }
+
+/* ============================================================================
+   Задача 124. Заставка доступа и отклик на тап.
+   Экран «Перейди дорогу» открывается мгновенно, но пока сервер не подтвердил
+   доступ, вместо поля показывается эта заставка: играть нельзя.
+   ========================================================================== */
+.road-gate {
+    position: absolute;
+    inset: 0;
+    z-index: 30;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: radial-gradient(ellipse at 50% 35%, #16223f 0%, #0b1226 75%);
+    padding: 20px;
+}
+.road-gate[hidden] { display: none; }
+.road-gate-card {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 14px;
+    text-align: center;
+    max-width: 260px;
+}
+.road-gate-card p {
+    font-size: 14px;
+    font-weight: 700;
+    line-height: 1.45;
+    color: #b9c8ee;
+}
+.road-gate-spinner {
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    border: 3px solid rgba(120, 150, 230, 0.25);
+    border-top-color: #7d9bff;
+    animation: roadGateSpin 0.9s linear infinite;
+}
+@keyframes roadGateSpin {
+    to { transform: rotate(360deg); }
+}
+
+/* Подсказка «тапни по дороге» в панели раунда. */
+.road-tap-hint {
+    text-align: center;
+    font-size: 11px;
+    font-weight: 700;
+    color: #7f8fbb;
+    letter-spacing: 0.2px;
+}
+
+/* Дорога — тоже кнопка «Шаг»: подсвечиваем, что по ней можно тапать. */
+.road-screen.active .road-stage { cursor: pointer; }
+.road-screen.active .road-stage:active { filter: brightness(1.06); }

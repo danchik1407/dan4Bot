@@ -346,8 +346,13 @@ Promise.resolve(sandbox.openRoad()).then(() => {
     const openBlock = (block.match(/function openRoad\(\)[\s\S]*?\n\}/) || [''])[0];
     check('карточка открывает экран сразу, без ожидания сети',
         !/async function openRoad/.test(openBlock) && /roadEnter\(\)/.test(openBlock));
+    const enterBlock = (block.match(/function roadEnter\(\)[\s\S]*?\n\}/) || [''])[0];
     check('скрытая игра не открывается через карточку',
-        (openBlock.match(/!road\.available/g) || []).length >= 2);
+        /!road\.available/.test(openBlock) && /roadDenyAccess\(\)/.test(enterBlock));
+    check('поле строится только после подтверждения доступа',
+        /roadEnterReady/.test(enterBlock) && /if \(road\.available\)/.test(enterBlock));
+    check('не-админа уводит из экрана серверным отказом',
+        /function roadDenyAccess\(\)[\s\S]{0,200}closeGame\(\)/.test(block));
     check('исход не приходит с клиента: шаг отправляет только id раунда',
         /\/api\/road_step[\s\S]{0,200}round_id/.test(block) && !/safe:\s*true/.test(block));
     check('каждый шаг/вывод имеет id действия (идемпотентность)',

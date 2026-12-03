@@ -89,7 +89,7 @@ async def _http_json(url, method: str = "GET", params=None, payload=None, timeou
 
 
 # Номер сборки: по нему из /api/health видно, что на сервисе НЕ старый код.
-API_BUILD = "2026-10-27-task123-road-polish"
+API_BUILD = "2026-10-27-task124-road-access"
 API_BUILD = "2026-10-27-task121-new-stars-prices"
 
 # Момент старта процесса. По нему видно, что сервис только что «проснулся»:
@@ -5029,9 +5029,17 @@ async def mines_cashout(data: MinesCashout):
 #     и игрок вернётся в свой раунд, а не в пустоту;
 #   * один активный раунд на игрока — это уникальный индекс в базе.
 ROAD_TABLE = "road_rounds"
-# Один флаг: пока True — игру видят только админы (карточка «SOON» у остальных).
-# Открыть всем: переменная окружения ROAD_ADMIN_ONLY=0 в Render, без правки кода.
-ROAD_ADMIN_ONLY = _env_flag("ROAD_ADMIN_ONLY", True)
+# Задача 124: игра по умолчанию ТОЛЬКО для админов, и открыть её «случайно»
+# больше нельзя. Раньше это был ROAD_ADMIN_ONLY=0 — и если такая переменная
+# осталась в Render, игра открывалась всем, включая обычных игроков.
+# Теперь наоборот: открыть всем = явно поставить ROAD_OPEN_ALL=1.
+# Старую переменную игнорируем — она больше ничего не включает.
+ROAD_OPEN_ALL = _env_flag("ROAD_OPEN_ALL", False)
+ROAD_ADMIN_ONLY = not ROAD_OPEN_ALL
+if _env_flag("ROAD_ADMIN_ONLY", False):
+    logger.warning("road: ROAD_ADMIN_ONLY устарела и игнорируется — "
+                   "чтобы открыть игру всем, поставьте ROAD_OPEN_ALL=1")
+logger.info("road: игра %s", "открыта всем" if ROAD_OPEN_ALL else "только для админов")
 ROAD_SOON_TEXT = "Игра скоро откроется для всех"
 ROAD_RATE_LIMIT = 0.2           # секунд между действиями одного игрока
 _ROAD_LAST_ACTION = {}
