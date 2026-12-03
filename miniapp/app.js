@@ -8496,12 +8496,14 @@ const road = {
     raf: 0,
     lastTs: 0,
     timers: [],
-    auto: { on: false, steps: 3, rounds: 10, played: 0, running: false },
+    auto: { on: false, steps: 3, rounds: 10, played: 0, done: 0, running: false },
     sound: true,
     audio: null,
     images: {},
     fairPayload: null,
+    loadPromise: null,
     stateLoaded: false,
+    renderedStamp: '',
 };
 
 // ------------------------------------------------------------------ утилиты --
@@ -8579,21 +8581,30 @@ function roadSound(kind) {
 }
 
 // ------------------------------------------------------- вход и выход ------
-async function openRoad() {
+function openRoad() {
+    // Задача 123: экран открывается СРАЗУ, без ожидания /api/road_state.
+    // Раньше вход ждал сеть (на холодном Render — секунды), и игра «не
+    // открывалась». Доступность мы уже знаем из профиля (roadSyncCard), а если
+    // ещё не знаем — откроем и закроем, как только ответит сервер.
     if (gameClosed('road')) return tg.showAlert(closedGameMessage('road'));
-    // Первый вход: состояние спрашиваем ДО открытия экрана. Так не-админ видит
-    // понятное «скоро», а не пустое поле, которое тут же закроется.
-    if (!road.stateLoaded) {
-        try {
-            const data = await apiPost('/api/road_state', {});
-            roadApplyState(data);
-        } catch (e) { /* ниже решим по флагам */ }
-    }
-    if (road.adminOnly && !road.available) {
-        return tg.showAlert('🐶 «Перейди дорогу» скоро откроется для всех. Заглядывай позже!');
+    if (road.stateLoaded && !road.available) {
+        return tg.showAlert(roadSoonText());
     }
     openGame('road');
     roadEnter();
+    if (!road.stateLoaded) {
+        roadLoadState().then(() => {
+            if (!road.available) {
+                roadExit();
+                closeGame();
+                tg.showAlert(roadSoonText());
+            }
+        });
+    }
+}
+
+function roadSoonText() {
+    return '🐶 «Перейди дорогу» скоро откроется для всех. Заглядывай позже!';
 }
 
 function closeRoad() {
@@ -8628,13 +8639,18 @@ function roadEnter() {
 }
 
 // -------------------------------------------------------- конфиг с сервера --
-async function roadLoadState() {
-    try {
-        const data = await apiPost('/api/road_state', {});
-        roadApplyState(data);
-    } catch (e) {
-        roadToast(e && e.message ? e.message : 'Не удалось загрузить игру');
-    }
+function roadLoadState() {
+    // Задача 123: состояние грузим ровно одним запросом, даже если экран
+    // открыли и roadEnter(), и openRoad(). Второй вызов ждёт тот же промис.
+    if (road.loadPromise) return road.loadPromise;
+    road.loadPromise = apiPost('/api/road_state', {})
+        .then(data => { roadApplyState(data); return data; })
+        .catch(e => {
+            roadToast(e && e.message ? e.message : 'Не удалось загрузить игру');
+            return null;
+        })
+        .then(data => { road.loadPromise = null; return data; });
+    return road.loadPromise;
 }
 
 function roadApplyState(data) {
@@ -8687,6 +8703,7 @@ function roadRenderBalance() {
 function roadBuildField() {
     const world = document.getElementById('road-world');
     if (!world || road.mounted) return;
+    road.renderedStamp = '';   // поле собрали заново — полосы пустые
     const traffic = document.getElementById('road-traffic');
     const hero = document.getElementById('road-hero');
     for (let i = 1; i <= road.maxSteps; i += 1) {
@@ -8780,10 +8797,15 @@ function roadMultiplierAt(lane) {
     return Number(value) || 1;
 }
 
-function roadRenderField() {
+function roadRenderField(force) {
     const bet = roadNumber(road.bet) || 0;
     const step = road.round && road.round.status === 'active' ? roadNumber(road.round.step) : 0;
     const dead = road.round && road.round.status === 'lost' ? roadNumber(road.round.step) : 0;
+    // Задача 123: на каждом шаге перерисовываем 20 полос, но если ничего не
+    // изменилось (частые вызовы из resize/камеры) — не трогаем DOM вообще.
+    const stamp = [bet, step, dead, road.difficulty].join('|');
+    if (!force && stamp === road.renderedStamp) return;
+    road.renderedStamp = stamp;
     const lanes = document.querySelectorAll('#road-world .road-lane');
     lanes.forEach(laneEl => {
         const index = roadNumber(laneEl.dataset.lane);
@@ -8835,6 +8857,11 @@ function roadStartTraffic() {
     if (road.raf) cancelAnimationFrame(road.raf);
     road.lastTs = 0;
     const step = ts => {
+        const screen = document.getElementById('screen-road');
+        if (!screen || !screen.classList.contains('active')) {
+            road.raf = 0;
+            return;                        // экран закрыли — цикл не крутим
+        }
         road.raf = requestAnimationFrame(step);
         if (!road.lastTs) road.lastTs = ts;
         const dt = Math.min(64, ts - road.lastTs);
@@ -9103,7 +9130,7 @@ async function roadStep() {
     return ok;
 }
 
-async function roadDoStep(silent) {
+async function roadDoStep(silent, retried) {
     road.busy = true;
     roadUpdateButtons();
     let data;
@@ -9115,6 +9142,17 @@ async function roadDoStep(silent) {
     } catch (e) {
         road.busy = false;
         roadUpdateButtons();
+        if (e && e.status === 429 && !retried) {
+            // Сервер просит не частить: повторяем ОДИН раз сами, игрок не
+            // должен думать, что кнопка «не шагает».
+            await roadSleep(260);
+            return roadDoStep(silent, true);
+        }
+        if (e && e.status === 429) {
+            // Второй 429 подряд — уже честно просим подождать.
+            if (!silent) roadToast('Секунду, сервер не успевает — попробуйте ещё раз');
+            return false;
+        }
         if (!silent) roadToast(e && e.message ? e.message : 'Сеть подвела — попробуйте ещё раз');
         return false;
     }
@@ -9269,27 +9307,50 @@ async function roadRunAuto() {
     if (road.auto.running || road.busy) return;
     road.auto.running = true;
     road.auto.played = 0;
+    road.auto.done = 0;
     roadAutoCaption();
     roadShowAutoPanel();
-    while (road.auto.running && road.auto.played < road.auto.rounds) {
+    let empty = 0;
+    while (road.auto.running && road.auto.done < road.auto.rounds) {
         road.auto.played += 1;
         roadAutoCaption();
-        const started = await roadStartRound(true);
-        if (!started) break;
+        let started = false;
+        try {
+            started = await roadStartRound(true);
+        } catch (e) {
+            started = false;
+        }
+        if (!started) {
+            // Если раунд всё-таки есть (ACTIVE_ROUND) — не сдаёмся, а играем его.
+            if (road.round && road.round.status === 'active') {
+                started = true;
+            } else {
+                empty += 1;
+                if (empty >= 2) break;      // две неудачи подряд = сеть/баланс
+                await roadSleep(500);
+                continue;
+            }
+        }
         let alive = road.round && road.round.status === 'active';
         for (let i = 1; alive && i < road.auto.steps; i += 1) {
             if (!road.auto.running) break;
-            await roadSleep(260);
-            alive = await roadDoStep(true);
+            await roadSleep(300);
+            try {
+                alive = await roadDoStep(true);
+            } catch (e) {
+                alive = false;
+            }
             if (road.round && road.round.status === 'lost') alive = false;
         }
         if (alive && road.round && road.round.status === 'active') {
-            await roadSleep(260);
-            await roadCashout(true);
+            await roadSleep(300);
+            try { await roadCashout(true); } catch (e) { /* покажем тост внутри */ }
         }
+        road.auto.done += 1;
+        roadAutoCaption();
         // Нехватка баланса — единственное, что останавливает авто само.
         if (road.balance < roadReadBet()) break;
-        await roadSleep(1000);
+        await roadSleep(900);
         if (road.round) road.round = null;
         roadHeroReset();
         roadRenderField();
@@ -9299,12 +9360,16 @@ async function roadRunAuto() {
 
 function roadAutoCaption() {
     const el = document.getElementById('road-auto-caption');
-    if (el) el.textContent = `раунд ${Math.min(road.auto.played + (road.auto.running ? 1 : 0), road.auto.rounds)} из ${road.auto.rounds}`;
+    if (!el) return;
+    const done = road.auto.done || 0;
+    const current = Math.min(done + (road.auto.running ? 1 : 0), road.auto.rounds);
+    el.textContent = `раунд ${current} из ${road.auto.rounds}`;
 }
 
 function roadStopAuto() {
     road.auto.running = false;
     road.auto.played = 0;
+    road.auto.done = 0;
     road.auto.on = false;
     roadSetAutoSwitch(false);
     roadSetStartLabel();
@@ -9314,15 +9379,11 @@ function roadStopAuto() {
 
 // ----------------------------------------------------------- модалки -------
 function roadRulesTable(state) {
-    const box = document.getElementById('road-rules-table');
+    // Задача 123: заказчик попросил убрать «лишнюю инфу про шансы» — таблицу
+    // вероятностей и RTP из правил убрали. Остались только лимиты ставки.
+    const box = document.getElementById('road-rules-limits');
     if (!box) return;
-    const clamp = state && state.max_steps ? state.max_steps : road.maxSteps;
-    const rows = road.config.map(cfg => {
-        const first = (cfg.multipliers || []).slice(0, 3).map(m => roadFmtMult(m)).join(' · ');
-        return `<tr><td>${escapeHtml(cfg.title)}</td><td>${first}</td></tr>`;
-    }).join('');
-    box.innerHTML = `<table class="road-table">${rows}</table>
-        <p>Шагов за раунд: до ${clamp}. Ставка: ${formatCoins(road.minBet)}–${formatCoins(road.maxBet)} коинов.</p>`;
+    box.innerHTML = `<p>Ставка: ${formatCoins(road.minBet)}–${formatCoins(road.maxBet)} коинов.</p>`;
 }
 
 function roadOpenRules() {

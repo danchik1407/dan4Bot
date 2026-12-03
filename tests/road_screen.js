@@ -343,8 +343,11 @@ Promise.resolve(sandbox.openRoad()).then(() => {
     })());
 
     console.log('\n— доступ и защита —');
+    const openBlock = (block.match(/function openRoad\(\)[\s\S]*?\n\}/) || [''])[0];
+    check('карточка открывает экран сразу, без ожидания сети',
+        !/async function openRoad/.test(openBlock) && /roadEnter\(\)/.test(openBlock));
     check('скрытая игра не открывается через карточку',
-        /if \(road\.adminOnly && !road\.available\)/.test(block));
+        (openBlock.match(/!road\.available/g) || []).length >= 2);
     check('исход не приходит с клиента: шаг отправляет только id раунда',
         /\/api\/road_step[\s\S]{0,200}round_id/.test(block) && !/safe:\s*true/.test(block));
     check('каждый шаг/вывод имеет id действия (идемпотентность)',

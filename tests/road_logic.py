@@ -32,24 +32,23 @@ def check(name, cond, extra=""):
         print(f"FAIL — {name} {extra}")
 
 
-# Референс заказчика (первые значения каждой сложности).
-REFERENCE = {
-    "easy": [1.00, 1.03, 1.07, 1.11, 1.15],
-    "medium": [1.08, 1.22, 1.38, 1.57, 1.79],
-    "heavy": [1.19, 1.47, 1.84, 2.32, 2.97],
-    "hardcore": [1.45, 2.22, 3.47, 5.56, 9.13],
-}
+# Задача 123: заказчик попросил, чтобы на высоких сложностях «сливалось часто».
+# Множитель первого шага = RTP / p, значит риск и цена шага жёстко связаны.
+FIRST_MULT = {"easy": 1.01, "medium": 1.12, "heavy": 1.33, "hardcore": 1.74}
+# Сколько процентов раундов должны умирать на первом шаге (1 − p).
+FIRST_DEATH = {"easy": 0.05, "medium": 0.15, "heavy": 0.28, "hardcore": 0.45}
 
 print("— таблица множителей —")
-for key, expected in REFERENCE.items():
-    got = road.multiplier_table(key)[:len(expected)]
-    # Допуск: у нас другая формула (RTP/p^n), полного совпадения на глубине не
-    # будет — проверяем, что расхождение не больше 30% и первые два шага точны.
-    close = all(abs(g - e) <= max(0.02, e * 0.3) for g, e in zip(got, expected))
-    check(f"{key}: таблица близка к референсу", close, {"got": got, "want": expected})
-    check(f"{key}: первые два шага как в референсе",
-          abs(got[0] - expected[0]) <= 0.011 and abs(got[1] - expected[1]) <= 0.05,
-          got[:2])
+for key, expected in FIRST_MULT.items():
+    got = road.multiplier_table(key)[0]
+    check(f"{key}: первый шаг {expected}", abs(got - expected) <= 0.02, got)
+    check(f"{key}: риск на шаге {1 - road.survival(key):.0%}",
+          abs((1 - road.survival(key)) - FIRST_DEATH[key]) <= 0.03,
+          1 - road.survival(key))
+
+check("хардкор злее тяжёлой, тяжёлая злее средней, средняя злее лёгкой",
+      road.survival("hardcore") < road.survival("heavy") < road.survival("medium")
+      < road.survival("easy"))
 
 for key in road.DIFFICULTY_IDS:
     table = road.multiplier_table(key)
