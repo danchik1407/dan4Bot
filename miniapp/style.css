@@ -3583,3 +3583,429 @@ html.ny .ny-board-row.top-3 .ny-board-place { color: #ffd75e; }
     color: #ffd75e; font-weight: 800;
 }
 .admin-refs-earned .coin-img { width: 13px; height: 13px; }
+
+/* ============================================================================
+   Задача 122. «Перейди дорогу» (Chicken Road).
+   Тёмно-синее поле, вертикальные полосы, герой на люке, машины едут сверху вниз.
+   Всё анимируется transform'ами (камера, герой, машины) — без перерисовки
+   раскладки, поэтому 60 fps держится и на слабом телефоне.
+   ========================================================================== */
+.road-screen {
+    padding: 0;
+    align-items: stretch;
+    background: #0d1730;
+    overflow: hidden;
+    touch-action: manipulation;
+    overscroll-behavior: none;
+}
+.road-screen.active { display: flex; }
+
+.road-topbar {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: calc(8px + env(safe-area-inset-top)) 14px 8px;
+    background: linear-gradient(180deg, #16224a 0%, #0d1730 100%);
+    z-index: 4;
+}
+.road-back {
+    width: 38px; height: 38px; border-radius: 50%;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: rgba(255, 255, 255, 0.06);
+    color: #dfe6ff; font-size: 17px; line-height: 1; cursor: pointer;
+}
+.road-back:active { transform: scale(0.94); }
+.road-title { font-size: 15px; font-weight: 800; letter-spacing: 0.3px; color: #eaf0ff; }
+.road-title span { color: #7f8ec4; font-weight: 600; font-size: 11px; display: block; letter-spacing: 0.6px; }
+.road-balance {
+    display: flex; align-items: center; gap: 6px;
+    padding: 7px 12px; border-radius: 16px;
+    background: rgba(38, 60, 115, 0.7);
+    border: 1px solid rgba(96, 130, 220, 0.45);
+    font-weight: 800; font-size: 14px; color: #eaf0ff;
+    font-variant-numeric: tabular-nums;
+}
+.road-balance img { width: 16px; height: 16px; }
+
+/* --- поле --- */
+.road-stage {
+    position: relative;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: hidden;
+    background: #141d3a;
+    --lane: 96px;      /* ширину полосы считает JS под ширину экрана */
+    --side: 104px;
+    --car-w: 60px;
+    --hatch-y: 62%;
+}
+.road-world {
+    position: absolute;
+    top: 0; left: 0; bottom: 0;
+    display: flex;
+    align-items: stretch;
+    will-change: transform;
+    transition: transform 0.42s cubic-bezier(0.22, 0.9, 0.24, 1);
+}
+.road-side {
+    position: relative;
+    flex: 0 0 var(--side);
+    background:
+        linear-gradient(180deg, #2b3556 0%, #333f66 100%);
+    border-right: 2px solid rgba(0, 0, 0, 0.35);
+    overflow: hidden;
+}
+/* Плитка тротуара — мелкая сетка, чтобы не рисовать её картинкой. */
+.road-side::before {
+    content: ''; position: absolute; inset: 0;
+    background-image:
+        repeating-linear-gradient(90deg, rgba(0, 0, 0, 0.16) 0 1px, transparent 1px 26px),
+        repeating-linear-gradient(0deg, rgba(0, 0, 0, 0.16) 0 1px, transparent 1px 26px);
+    opacity: 0.55;
+}
+.rd-kiosk { position: absolute; left: 8%; top: 9%; width: 84%; }
+.rd-umbrella {
+    position: relative; margin: 0 auto; width: 96%; height: 34px;
+    background: repeating-linear-gradient(115deg, #e9eef7 0 18px, #cfd8ea 18px 36px);
+    border-radius: 50% 50% 42% 42% / 100% 100% 30% 30%;
+    box-shadow: 0 6px 12px rgba(0, 0, 0, 0.3);
+}
+.rd-umbrella::after {
+    content: ''; position: absolute; left: 50%; top: 70%; width: 3px; height: 46px;
+    background: #9aa6c4; transform: translateX(-50%);
+}
+.rd-booth {
+    position: relative; margin: -34px auto 0; width: 66%; height: 66px;
+    border-radius: 8px; background: linear-gradient(180deg, #f0c88b 0%, #d69a53 100%);
+    border: 3px solid #8d5a25; box-shadow: 0 6px 14px rgba(0, 0, 0, 0.35);
+}
+.rd-booth::before {
+    content: 'AURA'; position: absolute; inset: 6px 6px auto; height: 16px;
+    border-radius: 4px; background: #b3261e; color: #ffe9c9;
+    font-size: 9px; font-weight: 900; letter-spacing: 1px;
+    display: flex; align-items: center; justify-content: center;
+}
+.rd-booth::after {
+    content: ''; position: absolute; left: 12%; right: 12%; bottom: 8px; height: 22px;
+    border-radius: 4px; background: rgba(255, 246, 224, 0.75); border: 2px solid #8d5a25;
+}
+.rd-bush {
+    position: absolute; bottom: 26%; left: 6%; width: 88%; height: 30px;
+    background: radial-gradient(circle at 22% 60%, #2f7a4b 0 34%, transparent 36%),
+                radial-gradient(circle at 52% 55%, #35905a 0 38%, transparent 40%),
+                radial-gradient(circle at 80% 62%, #2b6c44 0 32%, transparent 34%);
+    filter: drop-shadow(0 4px 6px rgba(0, 0, 0, 0.4));
+}
+.rd-sign {
+    position: absolute; bottom: 7%; left: 50%; transform: translateX(-50%);
+    width: 46px; height: 46px; border-radius: 50%;
+    background: #e9eef7; border: 6px solid #d8382f;
+    box-shadow: 0 4px 10px rgba(0, 0, 0, 0.35);
+    display: flex; align-items: center; justify-content: center; overflow: hidden;
+}
+.rd-sign::before {
+    content: ''; width: 26px; height: 16px; border-radius: 8px 8px 5px 5px;
+    background: #2a2f45;
+    box-shadow: -9px 5px 0 -3px #2a2f45, 9px 5px 0 -3px #2a2f45;
+}
+.rd-sign::after {
+    content: ''; position: absolute; left: -6px; top: 50%; width: 58px; height: 5px;
+    background: #d8382f; transform: rotate(-45deg);
+}
+
+.road-lane {
+    position: relative;
+    flex: 0 0 var(--lane);
+    background: linear-gradient(180deg, #1b2547 0%, #1e294e 100%);
+    border-right: 2px dashed rgba(160, 180, 235, 0.22);
+    transition: background 0.3s ease;
+}
+.road-lane:last-child { border-right: none; }
+
+.rd-coin {
+    position: absolute; left: 50%; top: 26%; transform: translate(-50%, -50%);
+    width: 42px; height: 42px; border-radius: 50%;
+    background: radial-gradient(circle at 50% 40%, #2a3768 0%, #172148 78%);
+    border: 2px solid rgba(70, 110, 210, 0.55);
+    display: flex; align-items: center; justify-content: center;
+    transition: box-shadow 0.25s ease, border-color 0.25s ease, transform 0.25s ease;
+}
+.rd-coin img { width: 22px; height: 22px; }
+.rd-sum {
+    position: absolute; left: 50%; top: calc(26% + 26px); transform: translateX(-50%);
+    font-size: 11px; font-weight: 800; color: #98a6d4; white-space: nowrap;
+    transition: color 0.25s ease;
+}
+.rd-hatch {
+    position: absolute; left: 50%; top: var(--hatch-y); transform: translate(-50%, -50%);
+    width: 40px; height: 40px; border-radius: 50%;
+    background: repeating-conic-gradient(#20294d 0 18deg, #18203f 18deg 36deg);
+    border: 2px solid #2b3660;
+    transition: transform 0.25s ease, box-shadow 0.25s ease;
+}
+.rd-mult {
+    position: absolute; left: 50%; top: calc(var(--hatch-y) + 34px); transform: translateX(-50%);
+    padding: 4px 9px; border-radius: 8px;
+    background: rgba(20, 28, 58, 0.9);
+    border: 1px solid rgba(90, 120, 200, 0.28);
+    font-size: 12px; font-weight: 800; color: #9fb0dd; white-space: nowrap;
+    transition: color 0.25s ease, border-color 0.25s ease;
+}
+/* Текущая полоса: монета со свечением, плашка подсвечена. */
+.road-lane.is-current .rd-coin {
+    border-color: #cfe0ff;
+    box-shadow: 0 0 0 3px rgba(180, 205, 255, 0.35), 0 0 18px rgba(140, 175, 255, 0.6);
+}
+.road-lane.is-current .rd-sum { color: #e6eeff; }
+.road-lane.is-current .rd-mult { color: #eaf1ff; border-color: rgba(190, 215, 255, 0.75); }
+/* Пройденная полоса: золотая монета вместо люка, награда приглушена. */
+.road-lane.is-done .rd-hatch {
+    background: radial-gradient(circle at 40% 35%, #ffd766 0%, #f0a419 62%, #c87f0d 100%);
+    border-color: #ffdf8a; box-shadow: 0 0 14px rgba(255, 190, 70, 0.55);
+}
+.road-lane.is-done .rd-mult { color: #ffd98a; border-color: rgba(255, 200, 100, 0.5); }
+.road-lane.is-done .rd-coin { opacity: 0.45; }
+.road-lane.is-dead .rd-mult { opacity: 0.35; }
+.road-lane.is-dead .rd-coin { opacity: 0.35; }
+.road-lane.is-dead .rd-hatch { background: radial-gradient(circle at 50% 50%, #3a2030 0%, #241428 80%); }
+
+/* Барьер над героем и над пройденными люками. */
+.rd-barrier {
+    position: absolute; left: 50%; top: calc(var(--hatch-y) - 30px);
+    transform: translateX(-50%);
+    width: 58%; height: 9px; border-radius: 3px;
+    background: repeating-linear-gradient(115deg, #ffcf2d 0 8px, #23252c 8px 16px);
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
+    opacity: 0; transition: opacity 0.2s ease;
+}
+.road-lane.is-current .rd-barrier,
+.road-lane.is-done .rd-barrier { opacity: 1; }
+
+/* --- герой --- */
+.road-hero {
+    position: absolute; left: 0; top: 0;
+    width: 70px; height: 70px;
+    margin-left: -35px; margin-top: -46px;
+    will-change: transform;
+    z-index: 3;
+    pointer-events: none;
+}
+.road-hero-img {
+    width: 100%; height: 100%; object-fit: contain;
+    display: block;
+    transform-origin: 50% 88%;
+    animation: roadIdle 2.6s ease-in-out infinite;
+    filter: drop-shadow(0 3px 4px rgba(0, 0, 0, 0.45));
+}
+.road-hero-shadow {
+    position: absolute; left: 50%; bottom: 2px; width: 46px; height: 12px;
+    transform: translateX(-50%);
+    background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.55) 0%, transparent 70%);
+    transition: transform 0.2s ease, opacity 0.2s ease;
+}
+@keyframes roadIdle {
+    0%, 100% { transform: translateY(0) scale(1, 1); }
+    50% { transform: translateY(-2px) scale(0.995, 1.01); }
+}
+.road-hero.is-jump .road-hero-img { animation: roadJump 0.42s cubic-bezier(0.3, -0.2, 0.3, 1) 1; }
+@keyframes roadJump {
+    0% { transform: translateY(0) scale(1.08, 0.9); }
+    38% { transform: translateY(-26px) scale(0.92, 1.12); }
+    70% { transform: translateY(-6px) scale(1.06, 0.94); }
+    100% { transform: translateY(0) scale(1, 1); }
+}
+.road-hero.is-win .road-hero-img { animation: roadWin 0.62s ease-out 2; }
+@keyframes roadWin {
+    0% { transform: translateY(0) scale(1, 1); }
+    30% { transform: translateY(-22px) scale(0.94, 1.1) rotate(-4deg); }
+    60% { transform: translateY(0) scale(1.06, 0.94) rotate(3deg); }
+    100% { transform: translateY(0) scale(1, 1); }
+}
+.road-hero.is-hit .road-hero-img { animation: roadHit 0.62s ease-in 1 forwards; }
+@keyframes roadHit {
+    0% { transform: translate(0, 0) rotate(0) scale(1, 1); }
+    35% { transform: translate(14px, -26px) rotate(180deg) scale(0.94, 0.94); }
+    70% { transform: translate(20px, 6px) rotate(320deg) scale(1.1, 0.8); }
+    100% { transform: translate(0, 0) rotate(360deg) scale(1.34, 0.26); }
+}
+.road-hero.is-squashed .road-hero-img { animation: none; transform: scale(1.34, 0.26); filter: brightness(0.62) drop-shadow(0 2px 3px rgba(0, 0, 0, 0.5)); }
+.road-hero.is-squashed .road-hero-shadow { transform: translateX(-50%) scale(1.5, 1); opacity: 0.7; }
+
+/* --- машины --- */
+.road-traffic { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 2; }
+.road-car {
+    position: absolute; top: 0; left: 0;
+    width: var(--car-w);
+    will-change: transform;
+    transform: translate3d(0, -200px, 0);
+}
+.road-car img { width: 100%; height: auto; display: block; }
+.road-car::after {
+    content: ''; position: absolute; left: 12%; right: 12%; bottom: -4px; height: 8px;
+    background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.45) 0%, transparent 70%);
+}
+
+/* --- кнопки поверх поля --- */
+.road-tools {
+    position: absolute; top: 10px; left: 10px; right: 10px;
+    display: flex; align-items: center; gap: 8px; z-index: 5;
+}
+.road-tool {
+    width: 36px; height: 36px; border-radius: 50%;
+    border: 1px solid rgba(150, 175, 235, 0.3);
+    background: rgba(14, 22, 46, 0.72);
+    color: #cfd9f5; font-size: 15px; font-weight: 800; line-height: 1;
+    cursor: pointer; backdrop-filter: blur(4px);
+}
+.road-tool:active { transform: scale(0.92); }
+.road-tools .road-tool:first-child { margin-right: auto; }
+
+/* Бейдж «×3,89 +4 AG» после вывода: всплывает по центру и исчезает. */
+.road-badge {
+    position: absolute; left: 50%; top: 16px; transform: translate(-50%, -14px);
+    padding: 8px 16px; border-radius: 14px;
+    background: linear-gradient(135deg, #3f7bff 0%, #7a4cff 100%);
+    color: #fff; font-weight: 900; font-size: 15px; white-space: nowrap;
+    box-shadow: 0 10px 24px rgba(70, 110, 255, 0.45);
+    opacity: 0; pointer-events: none; z-index: 6;
+    transition: opacity 0.25s ease, transform 0.25s ease;
+}
+.road-badge.show { opacity: 1; transform: translate(-50%, 0); }
+.road-badge.lose {
+    background: linear-gradient(135deg, #4a4f63 0%, #2c3040 100%);
+    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.4);
+}
+
+/* --- нижние панели --- */
+.road-panel {
+    flex: 0 0 auto;
+    padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+    background: linear-gradient(180deg, #131c3a 0%, #0c1428 100%);
+    border-top: 1px solid rgba(90, 120, 200, 0.18);
+    display: flex; flex-direction: column; gap: 8px;
+}
+.road-panel[hidden] { display: none; }
+
+.road-auto-row { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.road-auto-label { font-size: 12px; font-weight: 700; color: #8fa0cf; letter-spacing: 0.4px; }
+.road-switch {
+    width: 42px; height: 24px; border-radius: 12px; border: none; padding: 2px;
+    background: #26314f; cursor: pointer; transition: background 0.2s ease;
+}
+.road-switch::after {
+    content: ''; display: block; width: 20px; height: 20px; border-radius: 50%;
+    background: #8e9cc0; transition: transform 0.2s ease, background 0.2s ease;
+}
+.road-switch.on { background: #3f6bff; }
+.road-switch.on::after { transform: translateX(18px); background: #fff; }
+
+.road-bet-row { display: flex; align-items: center; gap: 6px; }
+.road-bet-field {
+    flex: 1 1 auto; display: flex; align-items: center; gap: 6px;
+    background: #1a2444; border: 1px solid #2c3a63; border-radius: 12px;
+    padding: 9px 10px; min-width: 0;
+}
+.road-bet-field img { width: 16px; height: 16px; }
+.road-bet-input {
+    flex: 1 1 auto; min-width: 0; width: 100%;
+    background: transparent; border: none; outline: none;
+    color: #eaf0ff; font-size: 16px; font-weight: 800;
+    font-variant-numeric: tabular-nums;
+}
+.road-chip {
+    flex: 0 0 auto; padding: 9px 10px; border-radius: 10px;
+    background: #1a2444; border: 1px solid #2c3a63;
+    color: #cfd9f5; font-size: 12px; font-weight: 800; cursor: pointer;
+}
+.road-chip:active { transform: scale(0.95); }
+
+.road-diff { display: flex; gap: 5px; }
+.road-diff button {
+    flex: 1 1 0; padding: 9px 0; border-radius: 10px;
+    background: #1a2444; border: 1px solid #2c3a63;
+    color: #98a6d4; font-size: 11.5px; font-weight: 800; cursor: pointer;
+    transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.road-diff button.active { background: #3550a8; border-color: #5f7dff; color: #fff; }
+
+.road-cta {
+    width: 100%; padding: 15px; border: none; border-radius: 14px;
+    background: linear-gradient(135deg, #4a63ff 0%, #7d4bff 100%);
+    color: #fff; font-size: 16px; font-weight: 900; cursor: pointer;
+    box-shadow: 0 8px 20px rgba(80, 100, 255, 0.35);
+    transition: transform 0.12s ease, opacity 0.15s ease;
+}
+.road-cta:active { transform: scale(0.98); }
+.road-cta:disabled { opacity: 0.45; box-shadow: none; }
+.road-cta.stop { background: linear-gradient(135deg, #ff5b4a 0%, #c02f6d 100%); box-shadow: 0 8px 20px rgba(200, 60, 90, 0.35); }
+
+.road-round-row { display: flex; gap: 8px; }
+.road-round-row .road-cta { flex: 1 1 auto; }
+.road-cta.step { flex: 0 0 34%; background: linear-gradient(135deg, #2b3a70 0%, #1f2a55 100%); box-shadow: none; border: 1px solid #3d5296; }
+
+.road-auto-box { display: flex; flex-direction: column; gap: 6px; padding: 2px 2px 0; }
+.road-slider-row { display: flex; align-items: center; gap: 10px; }
+.road-slider-row label { font-size: 12px; font-weight: 700; color: #8fa0cf; min-width: 44px; }
+.road-slider-row input[type=range] { flex: 1 1 auto; accent-color: #5f7dff; }
+.road-slider-val { font-size: 13px; font-weight: 900; color: #eaf0ff; min-width: 24px; text-align: right; font-variant-numeric: tabular-nums; }
+.road-rounds { display: flex; gap: 5px; align-items: center; }
+.road-rounds span { font-size: 12px; font-weight: 700; color: #8fa0cf; min-width: 48px; }
+.road-rounds button {
+    flex: 1 1 0; padding: 7px 0; border-radius: 9px;
+    background: #1a2444; border: 1px solid #2c3a63; color: #98a6d4;
+    font-size: 12px; font-weight: 800; cursor: pointer;
+}
+.road-rounds button.active { background: #3550a8; border-color: #5f7dff; color: #fff; }
+
+.road-auto-caption { text-align: center; font-size: 11px; font-weight: 700; color: #8fa0cf; }
+
+/* --- модалки игры (правила и честность) --- */
+.road-modal {
+    position: fixed; inset: 0; z-index: 300;
+    background: rgba(4, 8, 20, 0.78);
+    display: none; align-items: center; justify-content: center; padding: 18px;
+}
+.road-modal.active { display: flex; }
+.road-modal-card {
+    width: 100%; max-width: 380px; max-height: 82vh; overflow-y: auto;
+    background: #141d3a; border: 1px solid #2c3a63; border-radius: 18px;
+    padding: 18px 16px; color: #dbe3fb;
+}
+.road-modal-card h3 { font-size: 16px; font-weight: 900; margin-bottom: 10px; color: #fff; }
+.road-modal-card p { font-size: 13px; line-height: 1.5; color: #a9b7dd; margin-bottom: 8px; }
+.road-modal-card code {
+    display: block; font-size: 11px; word-break: break-all;
+    background: #0e1a34; border-radius: 8px; padding: 8px; color: #9fd0ff;
+    margin-bottom: 8px;
+}
+.road-modal-close {
+    width: 100%; margin-top: 8px; padding: 12px; border: none; border-radius: 12px;
+    background: #2b3a70; color: #eaf0ff; font-weight: 800; font-size: 14px; cursor: pointer;
+}
+.road-table { width: 100%; border-collapse: collapse; font-size: 12px; margin-bottom: 8px; }
+.road-table td { padding: 4px 2px; border-bottom: 1px solid rgba(90, 120, 200, 0.16); color: #a9b7dd; }
+.road-table td:last-child { text-align: right; color: #eaf0ff; font-weight: 800; }
+
+/* Карточка игры в списке: у не-админов — размытое превью и «скоро». */
+.game-row-road .game-thumb {
+    background: linear-gradient(180deg, #17203c 0%, #0e1730 100%);
+    display: flex; align-items: center; justify-content: center; overflow: hidden;
+}
+.game-thumb-road { position: relative; width: 100%; height: 100%; }
+.game-thumb-road .t-lane { position: absolute; top: 0; bottom: 0; width: 33%; border-right: 1px dashed rgba(160, 180, 235, 0.3); }
+.game-thumb-road .t-lane:nth-child(1) { left: 0; }
+.game-thumb-road .t-lane:nth-child(2) { left: 33%; }
+.game-thumb-road .t-lane:nth-child(3) { left: 66%; }
+.game-thumb-road .t-hero { position: absolute; left: 44%; bottom: 8%; width: 32%; height: 62%; object-fit: contain; }
+.game-card-soon { filter: blur(3px); opacity: 0.65; }
+.road-soon-badge {
+    position: absolute; right: 8px; top: 50%; transform: translateY(-50%);
+    padding: 3px 8px; border-radius: 8px;
+    background: rgba(10, 16, 34, 0.85); border: 1px solid rgba(140, 170, 240, 0.5);
+    font-size: 10px; font-weight: 900; letter-spacing: 1px; color: #bcd0ff;
+}
+
+/* Карточка игры: бейдж «SOON» поверх строки. */
+.game-row-road { position: relative; }

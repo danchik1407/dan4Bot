@@ -17,6 +17,7 @@ from shop_catalog import SHOP_ITEMS, ShopPurchaseError, is_admin_id, parse_inven
     sold_out_items, STOCK_LIMITS_ENABLED, PASSIVE_INCOME_RATES as PASSIVE_INCOME_RATES_FROM_CATALOG
 import player_stats
 import game_flags
+import road
 from love import (LOVE_ACTION_BONUS, LOVE_ICE_COST, action_progress_text,
                   love_cooldown_seconds,
                   RP_ACTIONS, SOLO_CURRENCY, claim_solo_stage_rewards,
@@ -88,7 +89,7 @@ async def _http_json(url, method: str = "GET", params=None, payload=None, timeou
 
 
 # Номер сборки: по нему из /api/health видно, что на сервисе НЕ старый код.
-# Если после деплоя здесь прежнее значение — Render ещё не перезапустился.
+API_BUILD = "2026-10-27-task122-road-game"
 API_BUILD = "2026-10-27-task121-new-stars-prices"
 
 # Момент старта процесса. По нему видно, что сервис только что «проснулся»:
@@ -4146,6 +4147,31 @@ class MinesOpen(BaseModel): initData: str; cell: int
 class MinesCashout(BaseModel): initData: str
 
 
+# Задача 122: «Перейди дорогу». Клиент присылает ТОЛЬКО действие и id действия
+# (идемпотентность). Ни ставку на шаге, ни множитель, ни исход он не диктует.
+class RoadStart(BaseModel):
+    initData: str
+    amount: int
+    difficulty: str = "easy"
+    client_seed: Optional[str] = None
+    action_id: Optional[str] = None
+
+
+class RoadStep(BaseModel):
+    initData: str
+    round_id: str
+    action_id: Optional[str] = None
+
+
+class RoadCashout(BaseModel):
+    initData: str
+    round_id: str
+    action_id: Optional[str] = None
+
+
+class RoadState(BaseModel): initData: str
+
+
 class OpenChestRequest(BaseModel):
     initData: str
     chest_type: str = "normal"
@@ -4986,6 +5012,385 @@ async def mines_cashout(data: MinesCashout):
     board_note_games(user_id, win_amount, bet=game.get("bet", 0), win=True)
     return {"success": True, "win_amount": win_amount, "new_balance": coins,
             "coef": round(_mines_multiplier(game["mines"], len(game["opened"])), 2)}
+
+
+# ==================== ПЕРЕЙДИ ДОРОГУ (задача 122) ====================
+# Игра в жанре Chicken Road: герой (пёс Редо) шаг за шагом переходит полосы,
+# множитель растёт, «Забрать» доступно в любой момент, а на каждом шаге есть
+# риск, что собьёт машина.
+#
+# Главные правила этой ручки:
+#   * исход каждого шага считает ТОЛЬКО сервер (road.step_roll на сидах),
+#     клиент не присылает ни множитель, ни «безопасно/ДТП», ни баланс;
+#   * деньги двигаются SQL-функциями road_start / road_step / road_cashout
+#     (миграция 20261220000000_road_rounds.sql) — одной транзакцией с
+#     блокировкой строки баланса, поэтому двойного списания не бывает;
+#   * состояние раунда лежит в базе: Render может усыпить сервис между шагами,
+#     и игрок вернётся в свой раунд, а не в пустоту;
+#   * один активный раунд на игрока — это уникальный индекс в базе.
+ROAD_TABLE = "road_rounds"
+# Один флаг: пока True — игру видят только админы (карточка «SOON» у остальных).
+# Открыть всем: переменная окружения ROAD_ADMIN_ONLY=0 в Render, без правки кода.
+ROAD_ADMIN_ONLY = _env_flag("ROAD_ADMIN_ONLY", True)
+ROAD_SOON_TEXT = "Игра скоро откроется для всех"
+ROAD_RATE_LIMIT = 0.2           # секунд между действиями одного игрока
+_ROAD_LAST_ACTION = {}
+
+
+def _road_is_admin(user_id) -> bool:
+    uid = _safe_int(user_id, None)
+    return uid is not None and is_admin_id(uid, ADMIN_IDS)
+
+
+def _road_gate(init_data: str, check_open: bool = True, require_admin: bool = True):
+    """Единый вход в игру: подпись initData, бан, рубильник, «только админам».
+
+    Возвращает (user, user_id, is_admin). Любая причина отказа — понятный 403.
+    """
+    user = verify_telegram_data(init_data)
+    if not user:
+        raise HTTPException(status_code=401, detail="Invalid auth data")
+    user_id = require_play_access(user)
+    check_ban(str(user_id))
+    if check_open:
+        require_game_open("road", user_id)
+    is_admin = _road_is_admin(user_id)
+    if require_admin and ROAD_ADMIN_ONLY and not is_admin:
+        raise HTTPException(status_code=403, detail=ROAD_SOON_TEXT)
+    return user, user_id, is_admin
+
+
+def _road_rate_limit(user_id) -> None:
+    """Не больше одного действия за ROAD_RATE_LIMIT секунд на игрока.
+
+    Защита от «долблю шаг» из консоли: даже с идемпотентностью лишние запросы
+    греют базу. Настоящему игроку 250 мс между шагами не мешают (анимация
+    дольше), поэтому капля задержки незаметна.
+    """
+    uid = str(user_id)
+    now = time.time()
+    last = _ROAD_LAST_ACTION.get(uid, 0.0)
+    if now - last < ROAD_RATE_LIMIT:
+        raise HTTPException(status_code=429, detail="Слишком часто. Секунду")
+    _ROAD_LAST_ACTION[uid] = now
+    if len(_ROAD_LAST_ACTION) > 5000:      # не копим мусор в памяти
+        cutoff = now - 300
+        for key in [k for k, v in _ROAD_LAST_ACTION.items() if v < cutoff]:
+            _ROAD_LAST_ACTION.pop(key, None)
+
+
+def _road_action_id(raw) -> str:
+    """Id действия от клиента. Нужен для идемпотентности: повтор не спишет дважды."""
+    text = str(raw or "").strip()
+    if text and len(text) <= 64 and all(ch.isalnum() or ch in "-_" for ch in text):
+        return text
+    return uuid.uuid4().hex
+
+
+def _road_client_seed(raw) -> str:
+    text = "".join(ch for ch in str(raw or "") if ch.isalnum() or ch in "-_")[:32]
+    return text or road.new_client_seed()
+
+
+def _road_row(round_id, user_id):
+    try:
+        res = (supabase.table(ROAD_TABLE).select("*")
+               .eq("id", str(round_id)).eq("user_id", int(user_id)).limit(1).execute())
+    except Exception as exc:  # noqa: BLE001 — нет миграции: скажем об этом прямо
+        logger.error("road: не удалось прочитать раунд: %s", exc)
+        raise HTTPException(status_code=503, detail=(
+            "Игра ещё не включена на сервере: примените миграцию "
+            "supabase/migrations/20261220000000_road_rounds.sql"))
+    return (res.data or [None])[0]
+
+
+def _road_active(user_id):
+    try:
+        res = (supabase.table(ROAD_TABLE).select("*")
+               .eq("user_id", int(user_id)).eq("status", "active")
+               .limit(1).execute())
+    except Exception:  # noqa: BLE001
+        return None
+    return (res.data or [None])[0]
+
+
+def _road_balance(user_id) -> int:
+    row = _db_user(user_id)
+    return _safe_int((row or {}).get("coins"), 0)
+
+
+def _road_round_payload(row, reveal: bool = False) -> Optional[dict]:
+    """Раунд для клиента. server_seed отдаём только после финала — иначе
+    «честная игра» ничего не стоит."""
+    if not row:
+        return None
+    difficulty = str(row.get("difficulty") or "easy")
+    step = _safe_int(row.get("step"), 0)
+    mult = float(row.get("mult") or 1.0)
+    status = str(row.get("status") or "active")
+    bet = _safe_int(row.get("bet"), 0)
+    payload = {
+        "id": str(row.get("id")),
+        "bet": bet,
+        "difficulty": difficulty,
+        "title": (road.difficulty_or_none(difficulty) or {}).get("title", difficulty),
+        "step": step,
+        "mult": round(mult, 2),
+        "cashout": road.payout(bet, mult) if step > 0 else 0,
+        "status": status,
+        "payout": _safe_int(row.get("payout"), 0),
+        "server_seed_hash": str(row.get("server_seed_hash") or ""),
+        "client_seed": str(row.get("client_seed") or ""),
+        "nonce": _safe_int(row.get("nonce"), 0),
+        "created_at": str(row.get("created_at") or ""),
+        "next_mult": round(road.multiplier(difficulty, step + 1), 2)
+        if step < road.MAX_STEPS else None,
+    }
+    if reveal and status != "active":
+        payload["fair"] = road.verify_payload(
+            row.get("server_seed"), row.get("client_seed"), row.get("nonce"),
+            difficulty, step)
+    return payload
+
+
+def _road_state_payload(user_id, is_admin: bool, round_payload=None) -> dict:
+    rounds = []
+    try:
+        res = (supabase.table(ROAD_TABLE)
+               .select("id, bet, difficulty, step, mult, payout, status, created_at")
+               .eq("user_id", int(user_id)).order("created_at", desc=True)
+               .limit(8).execute())
+        for row in (res.data or []):
+            if str(row.get("status")) == "active":
+                continue
+            rounds.append({
+                "id": str(row.get("id")),
+                "bet": _safe_int(row.get("bet"), 0),
+                "title": (road.difficulty_or_none(row.get("difficulty")) or {}).get(
+                    "title", row.get("difficulty")),
+                "step": _safe_int(row.get("step"), 0),
+                "mult": round(float(row.get("mult") or 1.0), 2),
+                "payout": _safe_int(row.get("payout"), 0),
+                "status": str(row.get("status")),
+            })
+    except Exception:  # noqa: BLE001 — истории нет, игре это не мешает
+        rounds = []
+    return {
+        "ok": True,
+        "is_admin": bool(is_admin),
+        "admin_only": bool(ROAD_ADMIN_ONLY),
+        # Игра открыта этому игроку? Так карточка честно рисует «SOON».
+        "available": bool(is_admin or not ROAD_ADMIN_ONLY),
+        "rtp": road.RTP,
+        "max_steps": road.MAX_STEPS,
+        "min_bet": road.MIN_BET,
+        "max_bet": road.MAX_BET,
+        "max_payout": road.MAX_PAYOUT,
+        "auto_first_step": road.AUTO_FIRST_STEP,
+        "difficulties": road.table_payload(),
+        "balance": _road_balance(user_id),
+        "round": round_payload,
+        "history": rounds,
+    }
+
+
+def _road_apply_step(row, user_id, action_id=None) -> dict:
+    """Один шаг: бросок на сидах, затем запись результата через RPC."""
+    difficulty = str(row.get("difficulty") or "easy")
+    step = _safe_int(row.get("step"), 0) + 1
+    bet = _safe_int(row.get("bet"), 0)
+    if step > road.MAX_STEPS:
+        raise HTTPException(status_code=400,
+                            detail=f"Максимум {road.MAX_STEPS} шагов за раунд")
+    safe = road.step_safe(row.get("server_seed"), row.get("client_seed"),
+                          row.get("nonce"), step, difficulty)
+    new_mult = road.multiplier(difficulty, step) if safe else float(row.get("mult") or 1.0)
+    try:
+        res = supabase.rpc("road_step", {
+            "p_user_id": int(user_id),
+            "p_action_id": _road_action_id(action_id),
+            "p_round_id": str(row.get("id")),
+            "p_died": not safe,
+            "p_mult": new_mult,
+        }).execute()
+    except Exception as exc:  # noqa: BLE001
+        logger.error("road_step: %s", exc)
+        raise HTTPException(status_code=503, detail=(
+            "Не удалось записать шаг: примените миграцию "
+            "supabase/migrations/20261220000000_road_rounds.sql"))
+    data = (res.data or [{}])[0] if res.data else {}
+    if not data.get("ok", True):
+        raise HTTPException(status_code=409, detail="Раунд уже закрыт")
+    fresh = _road_row(row.get("id"), user_id) or row
+    if not safe:
+        stats_note(user_id, lost_games=bet)
+        _ROAD_LAST_ACTION.pop(str(user_id), None)
+    return {
+        "safe": safe,
+        "step": step,
+        "mult": round(float(new_mult), 2),
+        "next_mult": round(road.multiplier(difficulty, step + 1), 2)
+        if step < road.MAX_STEPS else None,
+        "cashout": road.payout(bet, new_mult) if safe else 0,
+        "round": _road_round_payload(fresh, reveal=not safe),
+        "balance": _road_balance(user_id),
+    }
+
+
+@app.post("/api/road_state")
+async def road_state(data: RoadState):
+    """Состояние игры: конфиг, витрина множителей, баланс, активный раунд."""
+    _user, user_id, is_admin = _road_gate(data.initData, check_open=False,
+                                          require_admin=False)
+    active = _road_active(user_id)
+    return _road_state_payload(user_id, is_admin,
+                               _road_round_payload(active) if active else None)
+
+
+@app.post("/api/road_start")
+async def road_start(data: RoadStart):
+    """Старт раунда: списание ставки + (по конфигу) сразу первый шаг."""
+    _user, user_id, is_admin = _road_gate(data.initData)
+    _road_rate_limit(user_id)
+
+    difficulty = str(data.difficulty or "easy").strip().lower()
+    if not road.difficulty_or_none(difficulty):
+        raise HTTPException(status_code=400, detail="Неизвестная сложность")
+    try:
+        amount = int(data.amount)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Некорректная ставка")
+    if amount < road.MIN_BET:
+        raise HTTPException(status_code=400, detail=f"Минимальная ставка {road.MIN_BET}")
+    if amount > road.MAX_BET:
+        raise HTTPException(status_code=400, detail=f"Максимальная ставка {road.MAX_BET}")
+    _enforce_bet_limit(user_id, amount)
+
+    active = _road_active(user_id)
+    if active:
+        # Не начинаем второй раунд: возвращаем текущий, чтобы клиент продолжил.
+        return {"ok": False, "code": "ACTIVE_ROUND",
+                "detail": "У вас есть незаконченный раунд — продолжите или заберите",
+                "round": _road_round_payload(active),
+                "balance": _road_balance(user_id)}
+
+    server_seed = road.new_server_seed()
+    client_seed = _road_client_seed(data.client_seed)
+    nonce = secrets.randbelow(2 ** 31)
+    try:
+        res = supabase.rpc("road_start", {
+            "p_user_id": int(user_id),
+            "p_action_id": _road_action_id(data.action_id),
+            "p_bet": amount,
+            "p_difficulty": difficulty,
+            "p_client_seed": client_seed,
+            "p_server_seed": server_seed,
+            "p_server_seed_hash": road.seed_hash(server_seed),
+            "p_nonce": nonce,
+        }).execute()
+    except Exception as exc:  # noqa: BLE001
+        logger.error("road_start: %s", exc)
+        raise HTTPException(status_code=503, detail=(
+            "Игра ещё не включена на сервере: примените миграцию "
+            "supabase/migrations/20261220000000_road_rounds.sql"))
+    result = (res.data or [{}])[0] if res.data else {}
+    if not result.get("ok"):
+        code = str(result.get("code") or "")
+        if code == "ACTIVE_ROUND":
+            # Не ошибка для игрока: у него уже есть раунд, отдаём его, чтобы
+            # клиент продолжил, а не читал «что-то пошло не так».
+            active_now = _road_active(user_id)
+            return {"ok": False, "code": "ACTIVE_ROUND",
+                    "detail": "У вас есть незаконченный раунд — продолжите или заберите",
+                    "round": _road_round_payload(active_now),
+                    "balance": _road_balance(user_id)}
+        detail = {
+            "NO_MONEY": "Недостаточно коинов",
+            "NO_USER": "Пользователь не найден",
+            "BAD_BET": "Некорректная ставка",
+        }.get(code, "Не удалось начать раунд")
+        raise HTTPException(status_code=400, detail=detail)
+
+    stats_note(user_id, coins_spent=amount, games_played=1)
+    round_row = _road_row(result.get("round_id"), user_id)
+    payload = {
+        "ok": True,
+        "balance": _safe_int(result.get("coins"), _road_balance(user_id)),
+        "round": _road_round_payload(round_row),
+        "first_step": None,
+    }
+    if road.AUTO_FIRST_STEP and round_row:
+        # Первый шаг — часть старта: id действия привязан к стартовому, поэтому
+        # повтор запроса с тем же action_id не сделает «второй первый шаг».
+        payload["first_step"] = _road_apply_step(
+            round_row, user_id,
+            action_id=f"{_road_action_id(data.action_id)}-step1")
+        payload["round"] = payload["first_step"]["round"]
+        payload["balance"] = payload["first_step"]["balance"]
+    return payload
+
+
+@app.post("/api/road_step")
+async def road_step(data: RoadStep):
+    """Следующий шаг. Исход считается здесь, клиент только рисует ответ."""
+    _user, user_id, _is_admin = _road_gate(data.initData)
+    _road_rate_limit(user_id)
+    row = _road_row(data.round_id, user_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Раунд не найден")
+    if str(row.get("status")) != "active":
+        return {"ok": False, "code": "ROUND_CLOSED",
+                "detail": "Раунд уже завершён",
+                "round": _road_round_payload(row, reveal=True),
+                "balance": _road_balance(user_id)}
+    return _road_apply_step(row, user_id, action_id=data.action_id)
+
+
+@app.post("/api/road_cashout")
+async def road_cashout(data: RoadCashout):
+    """Забрать выигрыш. Сумму считает SQL из ставки и множителя раунда."""
+    _user, user_id, _is_admin = _road_gate(data.initData)
+    _road_rate_limit(user_id)
+    row = _road_row(data.round_id, user_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Раунд не найден")
+    bet = _safe_int(row.get("bet"), 0)
+    try:
+        res = supabase.rpc("road_cashout", {
+            "p_user_id": int(user_id),
+            "p_action_id": _road_action_id(data.action_id),
+            "p_round_id": str(row.get("id")),
+            "p_max_payout": road.MAX_PAYOUT,
+        }).execute()
+    except Exception as exc:  # noqa: BLE001
+        logger.error("road_cashout: %s", exc)
+        raise HTTPException(status_code=503, detail=(
+            "Не удалось начислить выигрыш: примените миграцию "
+            "supabase/migrations/20261220000000_road_rounds.sql"))
+    result = (res.data or [{}])[0] if res.data else {}
+    if not result.get("ok"):
+        code = str(result.get("code") or "")
+        detail = {
+            "NOTHING_TO_TAKE": "Сначала сделайте шаг",
+            "ROUND_CLOSED": "Раунд уже завершён",
+            "NO_ROUND": "Раунд не найден",
+            "NO_USER": "Пользователь не найден",
+        }.get(code, "Не удалось забрать выигрыш")
+        raise HTTPException(status_code=400, detail=detail)
+
+    payout = _safe_int(result.get("payout"), 0)
+    fresh = _road_row(row.get("id"), user_id)
+    if payout > 0:
+        stats_note(user_id, coins_earned=payout, games_won=1)
+        board_note_games(user_id, payout, bet=bet, win=True)
+    _ROAD_LAST_ACTION.pop(str(user_id), None)
+    return {
+        "ok": True,
+        "payout": payout,
+        "balance": _safe_int(result.get("coins"), _road_balance(user_id)),
+        "mult": round(float(result.get("mult") or row.get("mult") or 1.0), 2),
+        "round": _road_round_payload(fresh, reveal=True),
+    }
 
 
 # ==================== ЮЗЕР И ЭКОНОМИКА ====================

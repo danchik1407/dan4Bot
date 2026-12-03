@@ -12,7 +12,7 @@
     <meta http-equiv="Pragma" content="no-cache">
     <meta http-equiv="Expires" content="0">
     <title>AURA GAME</title>
-    <link rel="stylesheet" href="style.css?v=aura-121">
+    <link rel="stylesheet" href="style.css?v=aura-122">
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
 </head>
 <body>
@@ -181,6 +181,21 @@
                     </span>
                     <span class="game-text"><span class="game-name">Арена</span><span class="game-desc">Онлайн-рулетка на всех</span></span>
                     <span class="game-chevron">›</span>
+                </div>
+
+                <div class="game-row game-row-road" id="game-card-road" onclick="openRoad()">
+                    <span class="game-thumb game-thumb-road">
+                        <span class="game-thumb-road" aria-hidden="true">
+                            <i class="t-lane"></i><i class="t-lane"></i><i class="t-lane"></i>
+                            <img class="t-hero" src="road/hero.webp" alt="" loading="lazy">
+                        </span>
+                    </span>
+                    <span class="game-text">
+                        <span class="game-name">Перейди дорогу</span>
+                        <span class="game-desc" id="road-card-sub">Дойди и забери куш</span>
+                    </span>
+                    <span class="game-chevron">›</span>
+                    <span class="road-soon-badge" id="road-soon-badge" hidden>SOON</span>
                 </div>
 
                 <div class="game-row game-row-upgrade locked" id="game-card-upgrade" onclick="openUpgrade()">
@@ -915,7 +930,114 @@
 
             <div class="crash-participants" id="crash-participants"></div>
         </section>
+
+        <!-- Задача 122: «Перейди дорогу». Поле = вертикальные полосы, герой идёт
+             по люкам слева направо, машины едут сверху вниз. Всё состояние
+             приходит с сервера (/api/road_state, /api/road_start, /api/road_step,
+             /api/road_cashout) — клиент ничего не решает. -->
+        <section id="screen-road" class="game-screen road-screen">
+            <div class="road-topbar">
+                <button class="road-back" onclick="closeRoad()" aria-label="Назад">←</button>
+                <div class="road-title">Перейди дорогу<span>AURA ROAD</span></div>
+                <div class="road-balance"><img src="coin.png" alt=""><span id="road-balance">…</span></div>
+            </div>
+
+            <div class="road-stage" id="road-stage">
+                <div class="road-world" id="road-world">
+                    <div class="road-side">
+                        <div class="rd-kiosk">
+                            <div class="rd-umbrella"></div>
+                            <div class="rd-booth"></div>
+                        </div>
+                        <div class="rd-bush"></div>
+                        <div class="rd-sign"></div>
+                    </div>
+                    <div class="road-traffic" id="road-traffic"></div>
+                    <div class="road-hero" id="road-hero">
+                        <span class="road-hero-shadow"></span>
+                        <img class="road-hero-img" id="road-hero-img" src="road/hero.webp" alt="Редо" draggable="false">
+                    </div>
+                </div>
+
+                <div class="road-tools">
+                    <button class="road-tool" id="road-sound" onclick="roadToggleSound()" aria-label="Звук">🔊</button>
+                    <button class="road-tool" onclick="roadOpenFair()" aria-label="Честная игра">🛡️</button>
+                    <button class="road-tool" onclick="roadOpenRules()" aria-label="Правила">?</button>
+                </div>
+                <div class="road-badge" id="road-badge"></div>
+            </div>
+
+            <div class="road-panel" id="road-panel-bet">
+                <div class="road-auto-row">
+                    <span class="road-auto-label">АВТО</span>
+                    <button class="road-switch" id="road-auto-switch" onclick="roadToggleAuto()" aria-label="Авто"></button>
+                </div>
+                <div class="road-auto-box" id="road-auto-box" hidden>
+                    <div class="road-slider-row">
+                        <label for="road-auto-steps">Шаги</label>
+                        <input type="range" id="road-auto-steps" min="1" max="10" value="3"
+                               oninput="roadAutoStepsChanged(this.value)">
+                        <span class="road-slider-val" id="road-auto-steps-val">3</span>
+                    </div>
+                    <div class="road-rounds" id="road-auto-rounds">
+                        <span>Раунды</span>
+                        <button data-rounds="5" onclick="roadAutoRounds(5, this)">5</button>
+                        <button data-rounds="10" class="active" onclick="roadAutoRounds(10, this)">10</button>
+                        <button data-rounds="25" onclick="roadAutoRounds(25, this)">25</button>
+                        <button data-rounds="50" onclick="roadAutoRounds(50, this)">50</button>
+                    </div>
+                </div>
+                <div class="road-bet-row">
+                    <div class="road-bet-field">
+                        <img src="coin.png" alt="монета">
+                        <input class="road-bet-input" id="road-bet" type="number" inputmode="numeric"
+                               min="1" step="1" value="10" oninput="roadBetChanged()">
+                    </div>
+                    <button class="road-chip" onclick="roadBetHalf()">½</button>
+                    <button class="road-chip" onclick="roadBetDouble()">2×</button>
+                    <button class="road-chip" onclick="roadBetMax()">МАКС</button>
+                </div>
+                <div class="road-diff" id="road-diff"></div>
+                <button class="road-cta" id="road-start" onclick="roadStartButton()">Начать игру</button>
+            </div>
+
+            <div class="road-panel" id="road-panel-round" hidden>
+                <div class="road-round-row">
+                    <button class="road-cta" id="road-cashout" onclick="roadCashout()">Забрать 0</button>
+                    <button class="road-cta step" id="road-step" onclick="roadStep()">→ Шаг</button>
+                </div>
+            </div>
+
+            <div class="road-panel" id="road-panel-auto" hidden>
+                <button class="road-cta stop" id="road-auto-stop" onclick="roadStopAuto()">Остановить авто</button>
+                <div class="road-auto-caption" id="road-auto-caption">раунд 1 из 10</div>
+            </div>
+        </section>
     </main>
+
+
+    <!-- Задача 122: правила и «честная игра» для «Перейди дорогу». -->
+    <div class="road-modal" id="road-modal-rules" onclick="roadCloseModal(event, 'road-modal-rules')">
+        <div class="road-modal-card" onclick="event.stopPropagation()">
+            <h3>🐶 Как играть</h3>
+            <p>Редо перебегает дорогу по люкам. Каждый шаг — новая полоса, и на каждой есть шанс, что собьёт машина.</p>
+            <p>Множитель растёт с каждым шагом, а «Забрать» доступно в любой момент: забрал — коины твои, даже если следующий шаг был бы смертельным.</p>
+            <p>Сложность меняет риск: «Лёгкая» почти не бьёт, «Хардкор» — почти всегда. Чем выше риск, тем быстрее растёт множитель.</p>
+            <div id="road-rules-table"></div>
+            <p>Максимум шагов за раунд и максимум выплаты ограничены сервером. Возврат в игру — 96% (RTP).</p>
+            <button class="road-modal-close" onclick="roadCloseModal(null, 'road-modal-rules')">Понятно</button>
+        </div>
+    </div>
+
+    <div class="road-modal" id="road-modal-fair" onclick="roadCloseModal(event, 'road-modal-fair')">
+        <div class="road-modal-card" onclick="event.stopPropagation()">
+            <h3>🛡️ Честная игра</h3>
+            <p>Исход шага считает сервер: <code>HMAC_SHA256(server_seed, "client_seed:nonce:шаг")</code> даёт число 0..1, и если оно меньше вероятности выживания — шаг пройден.</p>
+            <p>Перед раундом сервер отдаёт <b>хеш</b> своего сида: подменить его задним числом нельзя. После раунда сид раскрывается — можно пересчитать все шаги и убедиться, что результат честный.</p>
+            <div id="road-fair-body"></div>
+            <button class="road-modal-close" onclick="roadCloseModal(null, 'road-modal-fair')">Понятно</button>
+        </div>
+    </div>
 
     <div id="winner-modal" class="winner-modal">
         <div class="winner-content">
@@ -954,6 +1076,6 @@
          маленькой кнопкой ⚙️ рядом с ником в шапке (см. #admin-gear). -->
     </nav>
 
-    <script src="app.js?v=aura-121" defer></script>
+    <script src="app.js?v=aura-122" defer></script>
 </body>
 </html>
