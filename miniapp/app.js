@@ -8487,6 +8487,8 @@ const road = {
     balance: 0,
     round: null,           // активный раунд с сервера
     busy: false,
+    busyAt: 0,             // когда выставили busy (страховка от «залипания»)
+    stageTapBound: false,  // тап по дороге = шаг
     heroLane: 0,           // 0 = тротуар, 1..N = полоса
     heroX: 0,
     heroY: 0,
@@ -8504,9 +8506,47 @@ const road = {
     loadPromise: null,
     stateLoaded: false,
     renderedStamp: '',
+    entered: false,        // поле готово к игре (доступ подтверждён сервером)
 };
 
 // ------------------------------------------------------------------ утилиты --
+// Задача 124: busy — единственная причина, по которой кнопки «не нажимаются».
+// Если запрос/анимация упали между busy=true и busy=false (WebAudio, исключение
+// в анимации), игра запиралась навсегда: кнопка disabled, тапы игнорируются.
+// Поэтому busy теперь с отметкой времени и сам «отпускает» через 8 секунд.
+function roadSetBusy(value) {
+    road.busy = Boolean(value);
+    road.busyAt = road.busy ? Date.now() : 0;
+}
+
+function roadIsBusy() {
+    if (road.busy && road.busyAt && Date.now() - road.busyAt > 8000) {
+        road.busy = false;
+        road.busyAt = 0;
+    }
+    return road.busy;
+}
+
+function roadScreenActive() {
+    const screen = document.getElementById('screen-road');
+    return Boolean(screen && screen.classList.contains('active'));
+}
+
+// Заставка «проверяем доступ»: экран открыт, но играбельного поля не видно,
+// пока сервер не подтвердил, что игра этому игроку доступна.
+function roadShowGate(text) {
+    const gate = document.getElementById('road-gate');
+    const note = document.getElementById('road-gate-text');
+    if (note) note.textContent = text;
+    if (gate) gate.hidden = false;
+    road.entered = false;
+}
+
+function roadHideGate() {
+    const gate = document.getElementById('road-gate');
+    if (gate) gate.hidden = true;
+}
+
 function roadSleep(ms) {
     return new Promise(resolve => {
         const id = setTimeout(resolve, ms);
@@ -8556,6 +8596,14 @@ function roadAudioCtx() {
 
 function roadSound(kind) {
     if (!road.sound) return;
+    // WebView может не дать WebAudio (например, до первого касания). Раньше
+    // исключение отсюда рвало анимацию шага и кнопки оставались выключенными.
+    try {
+        roadPlaySound(kind);
+    } catch (e) { /* без звука, но игра работает */ }
+}
+
+function roadPlaySound(kind) {
     const ctx = roadAudioCtx();
     if (!ctx) return;
     if (ctx.state === 'suspended') ctx.resume().catch(() => {});
@@ -8582,25 +8630,16 @@ function roadSound(kind) {
 
 // ------------------------------------------------------- вход и выход ------
 function openRoad() {
-    // Задача 123: экран открывается СРАЗУ, без ожидания /api/road_state.
-    // Раньше вход ждал сеть (на холодном Render — секунды), и игра «не
-    // открывалась». Доступность мы уже знаем из профиля (roadSyncCard), а если
-    // ещё не знаем — откроем и закроем, как только ответит сервер.
+    // Задача 123: экран открывается сразу, без ожидания /api/road_state.
+    // Задача 124: но «сразу» — это заставка, а не играбельное поле. Пока сервер
+    // не подтвердил доступ (available === true), поле не строится, кнопки
+    // выключены, и не-админ физически не может «зайти поиграть».
     if (gameClosed('road')) return tg.showAlert(closedGameMessage('road'));
     if (road.stateLoaded && !road.available) {
         return tg.showAlert(roadSoonText());
     }
     openGame('road');
     roadEnter();
-    if (!road.stateLoaded) {
-        roadLoadState().then(() => {
-            if (!road.available) {
-                roadExit();
-                closeGame();
-                tg.showAlert(roadSoonText());
-            }
-        });
-    }
 }
 
 function roadSoonText() {
@@ -8622,20 +8661,81 @@ function roadExit() {
     road.lastTs = 0;
     roadClearTimers();
     roadClearTraffic();
-    road.busy = false;
+    roadSetBusy(false);
+    road.entered = false;
     road.closeModals();
 }
 
 function roadEnter() {
+    roadBindStageTap();
+    if (road.stateLoaded && road.available) {
+        roadEnterReady();
+        // Доступ мог отозвать админ (или включили рубильник): каждый вход
+        // перепроверяем на сервере и тихо уходим, если игра закрыта.
+        roadLoadState().then(() => {
+            if (roadScreenActive() && !road.available) roadDenyAccess();
+        });
+        return;
+    }
+    roadShowGate(road.stateLoaded ? roadSoonText() : 'Проверяем доступ…');
+    roadLoadState().then(data => {
+        if (!roadScreenActive()) return;
+        if (road.available) {
+            roadEnterReady();
+        } else {
+            roadDenyAccess();
+        }
+    });
+}
+
+// Доступ подтверждён: строим поле, грузим машинки, включаем панели.
+function roadEnterReady() {
+    roadHideGate();
+    const first = !road.entered;
+    road.entered = true;
     roadBuildField();
+    if (first) {
+        // Активный раунд (игрок вернулся в игру) показываем сразу, иначе —
+        // панель ставки. Без этого после заставки висела не та панель.
+        if (road.round && road.round.status === 'active') {
+            roadResumeRound();
+        } else {
+            roadShowBetPanel();
+            roadRenderField();
+        }
+    }
     roadPreload().then(() => {
         // Игрок мог выйти, пока грузились картинки, — тогда поле не трогаем.
-        const screen = document.getElementById('screen-road');
-        if (!screen || !screen.classList.contains('active')) return;
+        if (!roadScreenActive()) return;
         roadLayout();
         roadStartTraffic();
     });
-    roadLoadState();
+}
+
+// Сервер сказал, что игра этому игроку закрыта: уводим его из экрана целиком.
+function roadDenyAccess() {
+    roadExit();
+    closeGame();
+    tg.showAlert(roadSoonText());
+}
+
+// Тап по дороге = шаг. Игрок целится в люк, а не ищет мелкую кнопку внизу.
+function roadBindStageTap() {
+    const stage = document.getElementById('road-stage');
+    if (!stage || road.stageTapBound || !stage.addEventListener) return;
+    road.stageTapBound = true;
+    stage.addEventListener('click', roadStageTap);
+}
+
+function roadStageTap(event) {
+    if (roadIsBusy() || road.auto.running) return;
+    if (!road.round || road.round.status !== 'active') return;
+    const target = event && event.target;
+    if (target && target.closest && target.closest('button, .road-tools, .road-badge, .road-modal')) {
+        return;   // свои кнопки не перехватываем
+    }
+    if (event && event.cancelable) event.preventDefault();
+    roadStep();
 }
 
 // -------------------------------------------------------- конфиг с сервера --
@@ -8674,6 +8774,7 @@ function roadApplyState(data) {
     roadBuildDifficulty();
     roadRenderBalance();
     roadRulesTable(data);
+    if (!road.entered || !roadScreenActive()) return;   // экран закрыт/за заставкой
     if (road.round && road.round.status === 'active') {
         roadResumeRound();
     } else {
@@ -8841,7 +8942,7 @@ function roadBuildDifficulty() {
 }
 
 function roadPickDifficulty(id) {
-    if (road.busy || (road.round && road.round.status === 'active')) return;
+    if (roadIsBusy() || (road.round && road.round.status === 'active')) return;
     road.difficulty = id;
     document.querySelectorAll('#road-diff button').forEach(btn => {
         btn.classList.toggle('active', btn.dataset.diff === id);
@@ -8973,16 +9074,21 @@ function roadSetStartLabel() {
 function roadUpdateButtons() {
     const stepBtn = document.getElementById('road-step');
     const cashBtn = document.getElementById('road-cashout');
+    const busy = roadIsBusy();
     const active = road.round && road.round.status === 'active';
     const step = active ? roadNumber(road.round.step) : 0;
-    if (stepBtn) stepBtn.disabled = !active || road.busy || step >= road.maxSteps;
+    if (stepBtn) {
+        stepBtn.disabled = !road.available || !active || busy || step >= road.maxSteps;
+        // Видимый отклик: пока летит запрос, кнопка честно говорит «жду».
+        stepBtn.textContent = busy && active ? '…' : '→ Шаг';
+    }
     if (cashBtn) {
-        cashBtn.disabled = !active || road.busy || step <= 0;
+        cashBtn.disabled = !road.available || !active || busy || step <= 0;
         const amount = active && step > 0 ? roadNumber(road.round.cashout) : 0;
         cashBtn.textContent = 'Забрать ' + formatCoins(amount);
     }
     const startBtn = document.getElementById('road-start');
-    if (startBtn) startBtn.disabled = road.busy;
+    if (startBtn) startBtn.disabled = busy || !road.available;
 }
 
 function roadBadge(text, lose) {
@@ -8993,6 +9099,31 @@ function roadBadge(text, lose) {
     el.classList.add('show');
     const id = setTimeout(() => el.classList.remove('show'), 2000);
     road.timers.push(id);
+}
+
+// Ошибку игрок должен увидеть: короткий тост в 2 секунды он пропускает и
+// думает, что «кнопка не работает». Для отказов — отдельное сообщение на 4 с.
+function roadAlert(text) {
+    const el = document.getElementById('road-badge');
+    if (!el) {
+        if (tg && tg.showAlert) tg.showAlert(text);
+        return;
+    }
+    el.classList.remove('show');
+    el.classList.add('lose');
+    el.textContent = text;
+    el.classList.add('show');
+    const id = setTimeout(() => el.classList.remove('show'), 4000);
+    road.timers.push(id);
+}
+
+function roadBlockedByAccess(e) {
+    // 403 = игра закрыта этому игроку (гейт ROAD_ADMIN_ONLY / рубильник).
+    if (e && e.status === 403) {
+        roadAlert(e && e.message ? e.message : roadSoonText());
+        return true;
+    }
+    return false;
 }
 
 function roadToast(text) {
@@ -9041,9 +9172,18 @@ function roadReadBet() {
 
 // ------------------------------------------------------------- старт -------
 async function roadStartButton() {
-    if (road.busy) return;
-    if (road.auto.on) return roadRunAuto();
-    return roadStartRound(false);
+    if (roadIsBusy()) return;
+    if (!road.available) { roadAlert(roadSoonText()); return; }
+    try {
+        if (road.auto.on) return await roadRunAuto();
+        return await roadStartRound(false);
+    } catch (e) {
+        // Любая неожиданная ошибка не должна оставлять кнопки выключенными.
+        roadSetBusy(false);
+        roadUpdateButtons();
+        roadAlert(e && e.message ? e.message : 'Не получилось начать раунд');
+        return false;
+    }
 }
 
 async function roadStartRound(silent) {
@@ -9060,7 +9200,7 @@ async function roadStartRound(silent) {
         if (!silent) tg.showAlert('Недостаточно коинов');
         return false;
     }
-    road.busy = true;
+    roadSetBusy(true);
     roadUpdateButtons();
     let data;
     try {
@@ -9070,37 +9210,48 @@ async function roadStartRound(silent) {
             action_id: roadActionId(),
         });
     } catch (e) {
-        road.busy = false;
+        roadSetBusy(false);
         roadUpdateButtons();
-        if (!silent) roadToast(e && e.message ? e.message : 'Не удалось начать раунд');
+        if (roadBlockedByAccess(e)) {
+            roadExit();
+            closeGame();
+            return false;
+        }
+        if (!silent) roadAlert(e && e.message ? e.message : 'Не удалось начать раунд');
         return false;
     }
-    road.busy = false;
     if (data && data.code === 'ACTIVE_ROUND') {
         // Незаконченный раунд: не начинаем новый, а продолжаем старый.
         road.round = data.round;
         road.balance = roadNumber(data.balance);
         roadRenderBalance();
+        roadSetBusy(false);
         roadResumeRound();
         return false;
     }
     road.balance = roadNumber(data.balance);
     road.round = data.round || null;
     roadRenderBalance();
-    roadHeroReset();
-    roadShowActivePanel();
-    roadRenderField();
-    roadCamera(0, false);
-    roadPlaceHero(0, false);
-
-    const first = data.first_step;
-    if (first) {
-        await roadAnimateStep(first, 0, true);
-    } else {
-        roadPlaceHero(0, false);
+    try {
+        roadHeroReset();
+        roadShowActivePanel();
         roadRenderField();
+        roadCamera(0, false);
+        roadPlaceHero(0, false);
+        const first = data.first_step;
+        if (first) {
+            await roadAnimateStep(first, 0, true);
+        } else {
+            roadPlaceHero(0, false);
+            roadRenderField();
+        }
+    } catch (e) {
+        // Визуал упал — раунд всё равно уже начат на сервере, не теряем его.
+        if (!silent) roadAlert('Шаг не отрисовался — нажмите «Шаг» ещё раз');
+    } finally {
+        roadSetBusy(false);
+        roadUpdateButtons();
     }
-    roadUpdateButtons();
     return true;
 }
 
@@ -9124,14 +9275,22 @@ function roadResumeRound() {
 
 // -------------------------------------------------------------- шаг --------
 async function roadStep() {
-    if (road.busy || !road.round || road.round.status !== 'active') return;
-    if (roadNumber(road.round.step) >= road.maxSteps) return;
-    const ok = await roadDoStep(false);
-    return ok;
+    if (roadIsBusy()) return false;
+    if (!road.available) { roadAlert(roadSoonText()); return false; }
+    if (!road.round || road.round.status !== 'active') return false;
+    if (roadNumber(road.round.step) >= road.maxSteps) return false;
+    try {
+        return await roadDoStep(false);
+    } catch (e) {
+        roadSetBusy(false);
+        roadUpdateButtons();
+        roadAlert(e && e.message ? e.message : 'Шаг не прошёл — попробуйте ещё раз');
+        return false;
+    }
 }
 
 async function roadDoStep(silent, retried) {
-    road.busy = true;
+    roadSetBusy(true);
     roadUpdateButtons();
     let data;
     try {
@@ -9140,7 +9299,7 @@ async function roadDoStep(silent, retried) {
             action_id: roadActionId(),
         });
     } catch (e) {
-        road.busy = false;
+        roadSetBusy(false);
         roadUpdateButtons();
         if (e && e.status === 429 && !retried) {
             // Сервер просит не частить: повторяем ОДИН раз сами, игрок не
@@ -9148,30 +9307,43 @@ async function roadDoStep(silent, retried) {
             await roadSleep(260);
             return roadDoStep(silent, true);
         }
-        if (e && e.status === 429) {
-            // Второй 429 подряд — уже честно просим подождать.
-            if (!silent) roadToast('Секунду, сервер не успевает — попробуйте ещё раз');
+        if (roadBlockedByAccess(e)) {
+            roadExit();
+            closeGame();
             return false;
         }
-        if (!silent) roadToast(e && e.message ? e.message : 'Сеть подвела — попробуйте ещё раз');
+        if (e && e.status === 429) {
+            if (!silent) roadAlert('Секунду, сервер не успевает — нажмите ещё раз');
+            return false;
+        }
+        if (!silent) roadAlert(e && e.message ? e.message : 'Сеть подвела — попробуйте ещё раз');
         return false;
     }
-    road.busy = false;
     if (data && data.code === 'ROUND_CLOSED') {
         road.round = data.round;
         road.balance = roadNumber(data.balance);
         roadRenderBalance();
         roadShowBetPanel();
         roadRenderField();
+        roadSetBusy(false);
+        roadUpdateButtons();
         return false;
     }
     const from = roadNumber(road.round.step);
     road.round = data.round || road.round;
     road.balance = roadNumber(data.balance);
     roadRenderBalance();
-    await roadAnimateStep(data, from, false);
-    roadUpdateButtons();
-    return Boolean(data.safe);
+    try {
+        await roadAnimateStep(data, from, false);
+    } catch (e) {
+        // Анимация не должна «съедать» шаг: раунд на сервере уже сдвинут.
+        roadRenderField();
+        if (!silent) roadAlert('Шаг прошёл, но анимация сбилась');
+    } finally {
+        roadSetBusy(false);
+        roadUpdateButtons();
+    }
+    return Boolean(data && data.safe);
 }
 
 async function roadAnimateStep(data, fromLane, isFirst) {
@@ -9236,9 +9408,9 @@ function roadShowDeadState() {
 
 // ----------------------------------------------------------- вывод ---------
 async function roadCashout(silent) {
-    if (road.busy || !road.round || road.round.status !== 'active') return false;
+    if (roadIsBusy() || !road.round || road.round.status !== 'active') return false;
     if (roadNumber(road.round.step) <= 0) return false;
-    road.busy = true;
+    roadSetBusy(true);
     roadUpdateButtons();
     let data;
     try {
@@ -9247,28 +9419,36 @@ async function roadCashout(silent) {
             action_id: roadActionId(),
         });
     } catch (e) {
-        road.busy = false;
+        roadSetBusy(false);
         roadUpdateButtons();
-        if (!silent) roadToast(e && e.message ? e.message : 'Сеть подвела — попробуйте ещё раз');
+        if (roadBlockedByAccess(e)) {
+            roadExit();
+            closeGame();
+            return false;
+        }
+        if (!silent) roadAlert(e && e.message ? e.message : 'Сеть подвела — попробуйте ещё раз');
         return false;
     }
-    road.busy = false;
     road.balance = roadNumber(data.balance);
     roadRenderBalance();
     const payout = roadNumber(data.payout);
     const hero = document.getElementById('road-hero');
-    if (hero) {
-        hero.classList.add('is-win');
-        const id = setTimeout(() => hero.classList.remove('is-win'), 1300);
-        road.timers.push(id);
-    }
-    roadSound('cashout');
-    roadHaptic('medium');
-    roadBadge(`${roadFmtMult(data.mult)}  +${formatCoins(payout)}`);
+    try {
+        if (hero) {
+            hero.classList.add('is-win');
+            const id = setTimeout(() => hero.classList.remove('is-win'), 1300);
+            road.timers.push(id);
+        }
+        roadSound('cashout');
+        roadHaptic('medium');
+        roadBadge(`${roadFmtMult(data.mult)}  +${formatCoins(payout)}`);
+    } catch (e) { /* без эффектов, но деньги уже начислены */ }
     road.fairPayload = data.round && data.round.fair ? data.round.fair : null;
     road.round = null;
     roadRenderField();
     if (road.auto.running) roadShowAutoPanel(); else roadShowBetPanel();
+    roadSetBusy(false);
+    roadUpdateButtons();
     await roadSleep(2000);
     roadHeroReset();
     roadRenderField();
@@ -9304,7 +9484,8 @@ function roadAutoRounds(count, el) {
 }
 
 async function roadRunAuto() {
-    if (road.auto.running || road.busy) return;
+    if (road.auto.running || roadIsBusy()) return;
+    if (!road.available) { roadAlert(roadSoonText()); return; }
     road.auto.running = true;
     road.auto.played = 0;
     road.auto.done = 0;

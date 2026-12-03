@@ -49,6 +49,7 @@ function makeEl(id, tag) {
             }
         },
         get innerHTML() { return this._html; },
+        closest() { return null; },
         appendChild(c) { c.parentNode = this; this.children.push(c); return c; },
         insertBefore(c, ref) {
             c.parentNode = this;
@@ -61,7 +62,14 @@ function makeEl(id, tag) {
             if (at >= 0) this.children.splice(at, 1);
             c.parentNode = null; return c;
         },
-        addEventListener() {}, removeEventListener() {},
+        _handlers: {},
+        addEventListener(type, fn) { (this._handlers[type] = this._handlers[type] || []).push(fn); },
+        removeEventListener(type, fn) {
+            const list = this._handlers[type] || [];
+            const at = list.indexOf(fn);
+            if (at >= 0) list.splice(at, 1);
+        },
+        fire(type, event) { (this._handlers[type] || []).forEach(fn => fn(event || {})); },
         setAttribute(k, v) { this.attrs[k] = v; }, getAttribute(k) { return this.attrs[k]; },
         querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
         querySelectorAll(sel) {
@@ -92,6 +100,7 @@ function el(id, tag) {
  'road-auto-box', 'road-auto-steps', 'road-auto-steps-val', 'road-auto-caption',
  'road-auto-stop', 'road-soon-badge', 'road-card-sub', 'road-sound',
  'road-modal-rules', 'road-modal-fair', 'road-fair-body', 'road-rules-table',
+ 'road-gate', 'road-gate-text',
  'screen-road', 'game-card-road'].forEach(id => el(id));
 el('road-world').appendChild(el('road-traffic'));
 el('road-stage').clientWidth = 384;
@@ -164,6 +173,8 @@ const server = {
     // какие шаги «смертельные»: тест сам решает, где герой погибает
     diesAt: null,
     seedHash: 'a'.repeat(64),
+    available: true,      // доступна ли игра этому игроку
+    adminOnly: true,
 };
 
 function roundPayload() {
@@ -184,7 +195,8 @@ async function apiPost(url, payload) {
     await Promise.resolve();
     if (url === '/api/road_state') {
         return {
-            ok: true, is_admin: true, admin_only: true, available: true,
+            ok: true, is_admin: server.available, admin_only: server.adminOnly,
+            available: server.available,
             max_steps: 20, min_bet: 1, max_bet: 10000, balance: server.balance,
             difficulties: Object.keys(DIFF).map(id => ({
                 id, title: DIFF[id].title, steps: 20, multipliers: multipliers(id),
@@ -255,8 +267,8 @@ const sandbox = {
     formatCoins: v => String(Math.round(Number(v) || 0)),
     escapeHtml: v => String(v == null ? '' : v),
     apiPost,
-    openGame: () => {},
-    closeGame: () => {},
+    openGame: () => { sandbox.opened = true; },
+    closeGame: () => { sandbox.closed = true; },
     gameClosed: () => false,
     closedGameMessage: () => 'закрыто',
     Math, JSON, Number, parseInt, String, Object, Array, Promise, Boolean, Date,
@@ -360,6 +372,66 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
         road.round && road.round.status);
     check('панель ставки на месте после авто', el('road-panel-bet').hidden === false);
     check('кнопка «Начать игру» снова доступна', el('road-start').disabled === false);
+
+    console.log('\n— жалоба «нажимаю на кружок — не шагает» —');
+    server.diesAt = null;
+    server.round = null;
+    await sandbox.roadStartRound(false);
+    await tick();
+    const stepBefore = road.round && road.round.step;
+    el('road-stage').fire('click', { target: null, cancelable: false });
+    await tick();
+    check('тап по дороге делает шаг', road.round && road.round.step === stepBefore + 1,
+        { before: stepBefore, after: road.round && road.round.step });
+    check('кнопка «Шаг» после тапа снова активна', el('road-step').disabled === false);
+    check('тап не оставил кнопку в «…»', el('road-step').textContent === '→ Шаг', el('road-step').textContent);
+
+    console.log('\n— жалоба «кнопка шаг залипает» —');
+    sandbox.window.AudioContext = function () { throw new Error('нет WebAudio'); };
+    road.sound = true;
+    const beforeThrow = road.round && road.round.step;
+    await sandbox.roadStep();
+    await tick();
+    check('шаг проходит, даже если звук падает',
+        road.round && road.round.step === beforeThrow + 1, road.round && road.round.step);
+    check('после сбоя звука кнопка не осталась выключенной', el('road-step').disabled === false);
+    sandbox.window.AudioContext = null;
+
+    road.busy = true;
+    road.busyAt = Date.now() - 9000;
+    check('зависший busy сам отпускает через 8 секунд', sandbox.roadIsBusy() === false);
+    check('после сброса busy кнопка снова доступна', (() => {
+        sandbox.roadUpdateButtons();
+        return el('road-step').disabled === false;
+    })());
+    await sandbox.roadCashout(false);
+    await tick();
+
+    console.log('\n— доступ только админам (жалоба «могу зайти поиграть») —');
+    server.round = null;
+    server.available = false;
+    // холодный вход в приложение: состояние ещё не загружено
+    road.stateLoaded = false;
+    road.available = false;
+    road.entered = false;
+    el('road-panel-bet').hidden = true;
+    sandbox.closed = false;
+    sandbox.openRoad();
+    check('экран показывает заставку, а не поле', el('road-gate').hidden === false);
+    check('поле не построено до подтверждения доступа', road.entered === false);
+    check('кнопка «Начать игру» выключена', (() => {
+        sandbox.roadUpdateButtons();
+        return el('road-start').disabled === true;
+    })());
+    const callsBefore = server.calls.length;
+    sandbox.roadStartButton();
+    await tick();
+    check('не-админ не может отправить старт раунда',
+        server.calls.slice(callsBefore).indexOf('/api/road_start') < 0,
+        server.calls.slice(callsBefore));
+    check('экран закрывается, когда сервер отказал', sandbox.closed === true);
+    check('после отказа поле не осталось «в игре»', road.entered === false);
+    server.available = true;
 
     console.log(`\nИТОГО: ${ok} ok, ${fail} fail`);
     process.exit(fail ? 1 : 0);

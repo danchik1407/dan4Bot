@@ -12,7 +12,7 @@
     <meta http-equiv="Pragma" content="no-cache">
     <meta http-equiv="Expires" content="0">
     <title>AURA GAME</title>
-    <link rel="stylesheet" href="style.css?v=aura-123">
+    <link rel="stylesheet" href="style.css?v=aura-124">
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
 </head>
 <body>
@@ -943,6 +943,15 @@
                 <div class="road-garland" aria-hidden="true"></div>
             </div>
 
+            <!-- Задача 124: пока сервер не подтвердил доступ, вместо поля — эта
+                 заставка. Не-админ не может «зайти поиграть» даже на секунду. -->
+            <div class="road-gate" id="road-gate" hidden>
+                <div class="road-gate-card">
+                    <div class="road-gate-spinner" aria-hidden="true"></div>
+                    <p id="road-gate-text">Проверяем доступ…</p>
+                </div>
+            </div>
+
             <div class="road-stage" id="road-stage">
                 <div class="road-world" id="road-world">
                     <div class="road-side">
@@ -1015,6 +1024,7 @@
                     <button class="road-cta" id="road-cashout" onclick="roadCashout()">Забрать 0</button>
                     <button class="road-cta step" id="road-step" onclick="roadStep()">→ Шаг</button>
                 </div>
+                <div class="road-tap-hint">Тапни по дороге — это тоже шаг</div>
             </div>
 
             <div class="road-panel" id="road-panel-auto" hidden>
@@ -1084,6 +1094,6 @@
          маленькой кнопкой ⚙️ рядом с ником в шапке (см. #admin-gear). -->
     </nav>
 
-    <script src="app.js?v=aura-123" defer></script>
+    <script src="app.js?v=aura-124" defer></script>
 </body>
 </html>
