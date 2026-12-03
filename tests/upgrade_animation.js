@@ -307,7 +307,7 @@ check('запрос на сервер стартует до ожидания п�
     [startFn.indexOf('const requestPromise'), startFn.indexOf('await Promise.race')]);
 check('профиль не задерживает результат дольше 600 мс', /setTimeout\(\(\) => resolve\(null\), 600\)/.test(startFn));
 check('время ответа пишется в консоль (диагностика)', /Апгрейд: ответ сервера за/.test(src));
-check('ассеты обновлены до aura-121', /app\.js\?v=aura-121/.test(html),
+check('ассеты обновлены до aura-122', /app\.js\?v=aura-122/.test(html),
     (html.match(/app\.js\?v=[\w-]+/) || [])[0]);
 
 console.log('\nИТОГО: ' + ok + ' ok, ' + fail + ' fail');

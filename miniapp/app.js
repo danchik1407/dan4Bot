@@ -747,6 +747,8 @@ function setSyncBanner(message) {
 }
 
 function applyProfile(data) {
+    // Задача 122: заодно уточняем доступность новой игры (карточка «SOON»).
+    setTimeout(() => { if (typeof roadSyncCard === 'function') roadSyncCard(); }, 300);
     balance = Number(data.coins) || 0;
     // Задача 54: ставка уже ушла на сервер, но профиль мог прийти с балансом «до
     // списания»: показываем не больше, чем баланс до ставки минус сама ставка.
@@ -1682,7 +1684,7 @@ function switchTab(tabId, element) {
 const GAME_MODE_TITLES = {
     mines: 'Мины', crash: 'Ракета', arena_normal: 'Арена',
     arena_team: 'Арена', upgrade: 'Апгрейд', chests: 'Сундуки',
-    shop: 'Магазин', love: 'Love',
+    shop: 'Магазин', love: 'Love', road: 'Перейди дорогу',
 };
 
 function gameModesFor(game) {
@@ -8451,3 +8453,966 @@ if (document.readyState === 'loading') {
 } else {
     initUiPolish();
 }
+
+/* ============================================================================
+   Задача 122. «Перейди дорогу» (Chicken Road).
+   ----------------------------------------------------------------------------
+   Правила игры целиком на сервере: клиент присылает только «старт / шаг /
+   забрать» и рисует ответ. Множитель, исход и баланс приходят с сервера, так
+   что подкрутить их из консоли нельзя.
+
+   Что здесь живёт:
+     * поле (полосы, люки, монеты, множители) и камера;
+     * фоновый трафик на requestAnimationFrame;
+     * анимации героя (прыжок, удар, «лужица», победный подскок);
+     * авто-режим (шаги + раунды), звук и вибро;
+     * аккуратная уборка: при выходе останавливаются rAF, таймеры и авто.
+   ========================================================================== */
+const ROAD_IMG = {
+    hero: 'road/hero.webp',
+    cars: ['road/gray.webp', 'road/black.webp', 'road/blue.webp', 'road/red.webp'],
+};
+
+const road = {
+    mounted: false,        // поле построено
+    available: false,      // игра открыта этому игроку
+    adminOnly: true,
+    isAdmin: false,
+    config: [],            // [{id, title, steps, multipliers}]
+    maxSteps: 20,
+    minBet: 1,
+    maxBet: 10000,
+    bet: 10,
+    difficulty: 'easy',
+    balance: 0,
+    round: null,           // активный раунд с сервера
+    busy: false,
+    heroLane: 0,           // 0 = тротуар, 1..N = полоса
+    heroX: 0,
+    heroY: 0,
+    laneW: 96,
+    sideW: 104,
+    traffic: [],
+    raf: 0,
+    lastTs: 0,
+    timers: [],
+    auto: { on: false, steps: 3, rounds: 10, played: 0, running: false },
+    sound: true,
+    audio: null,
+    images: {},
+    fairPayload: null,
+    stateLoaded: false,
+};
+
+// ------------------------------------------------------------------ утилиты --
+function roadSleep(ms) {
+    return new Promise(resolve => {
+        const id = setTimeout(resolve, ms);
+        road.timers.push(id);
+    });
+}
+
+function roadClearTimers() {
+    (road.timers || []).forEach(id => clearTimeout(id));
+    road.timers = [];
+}
+
+function roadNumber(value) {
+    const n = parseInt(value, 10);
+    return Number.isFinite(n) ? n : 0;
+}
+
+function roadActionId() {
+    // Идемпотентность: повтор одного и того же действия не спишет деньги дважды.
+    const rnd = Math.random().toString(36).slice(2, 10);
+    return 'rd' + Date.now().toString(36) + rnd;
+}
+
+function roadFmtMult(mult) {
+    const value = Number(mult) || 1;
+    return '×' + value.toFixed(2).replace('.', ',');
+}
+
+function roadHaptic(style) {
+    try {
+        if (tg && tg.HapticFeedback) tg.HapticFeedback.impactOccurred(style || 'light');
+    } catch (e) { /* нет HapticFeedback — не беда */ }
+}
+
+// ---------------------------------------------------------------- звуки ----
+function roadAudioCtx() {
+    if (road.audio) return road.audio;
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    try {
+        road.audio = new AC();
+    } catch (e) {
+        road.audio = null;
+    }
+    return road.audio;
+}
+
+function roadSound(kind) {
+    if (!road.sound) return;
+    const ctx = roadAudioCtx();
+    if (!ctx) return;
+    if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+    const now = ctx.currentTime;
+    const play = (freq, dur, type, gain, slideTo) => {
+        const osc = ctx.createOscillator();
+        const vol = ctx.createGain();
+        osc.type = type || 'sine';
+        osc.frequency.setValueAtTime(freq, now);
+        if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, now + dur);
+        vol.gain.setValueAtTime(gain || 0.05, now);
+        vol.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+        osc.connect(vol).connect(ctx.destination);
+        osc.start(now);
+        osc.stop(now + dur + 0.02);
+    };
+    if (kind === 'step') play(520, 0.12, 'triangle', 0.05, 760);
+    else if (kind === 'crash') play(170, 0.34, 'sawtooth', 0.09, 42);
+    else if (kind === 'cashout') {
+        play(700, 0.1, 'sine', 0.06, 940);
+        setTimeout(() => play(1050, 0.16, 'sine', 0.06, 1320), 90);
+    }
+}
+
+// ------------------------------------------------------- вход и выход ------
+async function openRoad() {
+    if (gameClosed('road')) return tg.showAlert(closedGameMessage('road'));
+    // Первый вход: состояние спрашиваем ДО открытия экрана. Так не-админ видит
+    // понятное «скоро», а не пустое поле, которое тут же закроется.
+    if (!road.stateLoaded) {
+        try {
+            const data = await apiPost('/api/road_state', {});
+            roadApplyState(data);
+        } catch (e) { /* ниже решим по флагам */ }
+    }
+    if (road.adminOnly && !road.available) {
+        return tg.showAlert('🐶 «Перейди дорогу» скоро откроется для всех. Заглядывай позже!');
+    }
+    openGame('road');
+    roadEnter();
+}
+
+function closeRoad() {
+    roadExit();
+    closeGame();
+}
+
+function roadExit() {
+    // Всё, что может жить после выхода, останавливаем явно: rAF, таймеры, авто.
+    road.auto.running = false;
+    road.auto.on = false;
+    roadSetAutoSwitch(false);
+    if (road.raf) cancelAnimationFrame(road.raf);
+    road.raf = 0;
+    road.lastTs = 0;
+    roadClearTimers();
+    roadClearTraffic();
+    road.busy = false;
+    road.closeModals();
+}
+
+function roadEnter() {
+    roadBuildField();
+    roadPreload().then(() => {
+        // Игрок мог выйти, пока грузились картинки, — тогда поле не трогаем.
+        const screen = document.getElementById('screen-road');
+        if (!screen || !screen.classList.contains('active')) return;
+        roadLayout();
+        roadStartTraffic();
+    });
+    roadLoadState();
+}
+
+// -------------------------------------------------------- конфиг с сервера --
+async function roadLoadState() {
+    try {
+        const data = await apiPost('/api/road_state', {});
+        roadApplyState(data);
+    } catch (e) {
+        roadToast(e && e.message ? e.message : 'Не удалось загрузить игру');
+    }
+}
+
+function roadApplyState(data) {
+    if (!data || data.ok === false) return;
+    road.stateLoaded = true;
+    road.available = data.available !== false;
+    road.adminOnly = data.admin_only !== false;
+    road.isAdmin = Boolean(data.is_admin);
+    roadApplyCardState();
+    road.maxSteps = roadNumber(data.max_steps) || 20;
+    road.minBet = roadNumber(data.min_bet) || 1;
+    road.maxBet = roadNumber(data.max_bet) || 10000;
+    if (Array.isArray(data.difficulties) && data.difficulties.length) {
+        road.config = data.difficulties;
+        if (!road.config.some(item => item.id === road.difficulty)) {
+            road.difficulty = road.config[0].id;
+        }
+    }
+    road.balance = roadNumber(data.balance);
+    road.round = data.round || null;
+    roadBuildDifficulty();
+    roadRenderBalance();
+    roadRulesTable(data);
+    if (road.round && road.round.status === 'active') {
+        roadResumeRound();
+    } else {
+        roadShowBetPanel();
+        roadRenderField();
+    }
+}
+
+function roadApplyCardState() {
+    const badge = document.getElementById('road-soon-badge');
+    const thumb = document.querySelector('#game-card-road .game-thumb');
+    const sub = document.getElementById('road-card-sub');
+    const soon = road.adminOnly && !road.available;
+    if (badge) badge.hidden = !soon;
+    if (thumb) thumb.classList.toggle('game-card-soon', soon);
+    if (sub) sub.textContent = soon ? 'Скоро откроем' : 'Дойди и забери куш';
+}
+
+function roadRenderBalance() {
+    const el = document.getElementById('road-balance');
+    if (el) el.textContent = formatCoins(road.balance);
+    const header = document.querySelector('.game-balance-val');
+    if (header) header.textContent = formatCoins(road.balance);
+}
+
+// ------------------------------------------------------------- поле --------
+function roadBuildField() {
+    const world = document.getElementById('road-world');
+    if (!world || road.mounted) return;
+    const traffic = document.getElementById('road-traffic');
+    const hero = document.getElementById('road-hero');
+    for (let i = 1; i <= road.maxSteps; i += 1) {
+        const lane = document.createElement('div');
+        lane.className = 'road-lane';
+        lane.dataset.lane = String(i);
+        lane.innerHTML = `
+            <div class="rd-coin"><img src="coin.png" alt=""></div>
+            <div class="rd-sum">0</div>
+            <div class="rd-hatch"></div>
+            <div class="rd-mult">×1,00</div>
+            <div class="rd-barrier"></div>`;
+        world.insertBefore(lane, traffic);
+    }
+    if (hero && traffic) world.appendChild(hero);   // герой поверх трафика
+    road.mounted = true;
+}
+
+function roadPreload() {
+    const urls = [ROAD_IMG.hero].concat(ROAD_IMG.cars);
+    const jobs = urls.map(url => new Promise(resolve => {
+        if (road.images[url]) return resolve();
+        const img = new Image();
+        img.onload = () => { road.images[url] = img; resolve(); };
+        img.onerror = () => resolve();
+        img.src = url;
+    }));
+    return Promise.all(jobs);
+}
+
+function roadLayout() {
+    const stage = document.getElementById('road-stage');
+    const world = document.getElementById('road-world');
+    if (!stage || !world) return;
+    const W = stage.clientWidth || 380;
+    const H = stage.clientHeight || 420;
+    // 26% ширины экрана на полосу + тротуар около 28% — как на референсе
+    // заказчика: видно три полосы целиком и край четвёртой.
+    road.laneW = Math.max(72, Math.round(W * 0.26));
+    road.sideW = Math.max(76, Math.round(W * 0.28));
+    const heroSize = Math.max(54, Math.min(88, Math.round(W * 0.18)));
+    stage.style.setProperty('--lane', road.laneW + 'px');
+    stage.style.setProperty('--side', road.sideW + 'px');
+    stage.style.setProperty('--car-w', Math.round(road.laneW * 0.66) + 'px');
+    const hero = document.getElementById('road-hero');
+    if (hero) {
+        hero.style.width = heroSize + 'px';
+        hero.style.height = heroSize + 'px';
+        hero.style.marginLeft = (-heroSize / 2) + 'px';
+        hero.style.marginTop = (-heroSize * 0.66) + 'px';
+    }
+    road.heroY = Math.round(H * 0.62);
+    roadPlaceHero(road.heroLane, false);
+    roadCamera(road.heroLane, false);
+    roadRenderField();
+}
+
+function roadLaneX(lane) {
+    // Центр полосы в координатах мира. lane 0 — тротуар.
+    if (lane <= 0) return road.sideW / 2;
+    return road.sideW + (lane - 0.5) * road.laneW;
+}
+
+function roadPlaceHero(lane, animate) {
+    const hero = document.getElementById('road-hero');
+    if (!hero) return;
+    road.heroLane = Math.max(0, lane);
+    const x = roadLaneX(road.heroLane);
+    road.heroX = x;
+    hero.style.transition = animate ? 'transform 0.36s cubic-bezier(0.25, 0.9, 0.3, 1)' : 'none';
+    hero.style.transform = `translate3d(${x}px, ${road.heroY}px, 0)`;
+}
+
+function roadCamera(lane, animate) {
+    const world = document.getElementById('road-world');
+    if (!world) return;
+    // Герой всегда в первой видимой колонке: сдвигаем мир на пройденные полосы.
+    const shift = lane <= 0 ? 0 : road.sideW + (lane - 1) * road.laneW;
+    world.style.transition = animate ? 'transform 0.42s cubic-bezier(0.22, 0.9, 0.24, 1)' : 'none';
+    world.style.transform = `translate3d(${-shift}px, 0, 0)`;
+}
+
+function roadDifficultyConfig(id) {
+    return road.config.find(item => item.id === id) || road.config[0] || null;
+}
+
+function roadMultiplierAt(lane) {
+    const cfg = roadDifficultyConfig(road.difficulty);
+    if (!cfg || !Array.isArray(cfg.multipliers)) return 1;
+    const value = cfg.multipliers[Math.max(0, Math.min(lane - 1, cfg.multipliers.length - 1))];
+    return Number(value) || 1;
+}
+
+function roadRenderField() {
+    const bet = roadNumber(road.bet) || 0;
+    const step = road.round && road.round.status === 'active' ? roadNumber(road.round.step) : 0;
+    const dead = road.round && road.round.status === 'lost' ? roadNumber(road.round.step) : 0;
+    const lanes = document.querySelectorAll('#road-world .road-lane');
+    lanes.forEach(laneEl => {
+        const index = roadNumber(laneEl.dataset.lane);
+        const multEl = laneEl.querySelector('.rd-mult');
+        const sumEl = laneEl.querySelector('.rd-sum');
+        const mult = roadMultiplierAt(index);
+        if (multEl) multEl.textContent = roadFmtMult(mult);
+        if (sumEl) sumEl.textContent = formatCoins(Math.floor(bet * mult));
+        laneEl.classList.toggle('is-done', index <= step);
+        laneEl.classList.toggle('is-current', index === step && !dead);
+        laneEl.classList.toggle('is-dead', index === dead && dead > 0);
+    });
+}
+
+function roadBuildDifficulty() {
+    const box = document.getElementById('road-diff');
+    if (!box) return;
+    box.innerHTML = '';
+    (road.config || []).forEach(cfg => {
+        const btn = document.createElement('button');
+        btn.textContent = cfg.title;
+        btn.dataset.diff = cfg.id;
+        btn.classList.toggle('active', cfg.id === road.difficulty);
+        btn.addEventListener('click', () => roadPickDifficulty(cfg.id));
+        box.appendChild(btn);
+    });
+    const slider = document.getElementById('road-auto-steps');
+    if (slider) {
+        slider.max = String(Math.min(road.maxSteps, 20));
+        if (roadNumber(slider.value) > roadNumber(slider.max)) slider.value = slider.max;
+        road.auto.steps = Math.min(road.auto.steps, roadNumber(slider.value));
+    }
+}
+
+function roadPickDifficulty(id) {
+    if (road.busy || (road.round && road.round.status === 'active')) return;
+    road.difficulty = id;
+    document.querySelectorAll('#road-diff button').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.diff === id);
+    });
+    // Таблица приходит с сервера: просто перерисовываем суммы и множители.
+    const cfg = roadDifficultyConfig(id);
+    if (cfg && Array.isArray(cfg.multipliers)) roadRenderField();
+    try { localStorage.setItem('road_difficulty', id); } catch (e) {}
+}
+
+// --------------------------------------------------------- трафик ----------
+function roadStartTraffic() {
+    if (road.raf) cancelAnimationFrame(road.raf);
+    road.lastTs = 0;
+    const step = ts => {
+        road.raf = requestAnimationFrame(step);
+        if (!road.lastTs) road.lastTs = ts;
+        const dt = Math.min(64, ts - road.lastTs);
+        road.lastTs = ts;
+        roadTrafficTick(dt);
+    };
+    road.raf = requestAnimationFrame(step);
+}
+
+function roadClearTraffic() {
+    road.traffic.forEach(car => { if (car.el && car.el.parentNode) car.el.parentNode.removeChild(car.el); });
+    road.traffic = [];
+}
+
+function roadSpawnCar(lane) {
+    const box = document.getElementById('road-traffic');
+    const stage = document.getElementById('road-stage');
+    if (!box || !stage) return;
+    const el = document.createElement('div');
+    el.className = 'road-car';
+    const img = document.createElement('img');
+    img.src = ROAD_IMG.cars[Math.floor(Math.random() * ROAD_IMG.cars.length)];
+    img.alt = '';
+    img.draggable = false;
+    el.appendChild(img);
+    box.appendChild(el);
+    const carW = road.laneW * 0.66;
+    const x = roadLaneX(lane) - carW / 2;
+    const speed = 150 + Math.random() * 210;   // px/сек, снизу вниз
+    const car = { el, lane, x, y: -160 - Math.random() * 80, speed };
+    el.style.transform = `translate3d(${x}px, ${car.y}px, 0)`;
+    road.traffic.push(car);
+    return car;
+}
+
+function roadTrafficTick(dt) {
+    const stage = document.getElementById('road-stage');
+    if (!stage) return;
+    const H = stage.clientHeight + 40;
+    road.traffic = road.traffic.filter(car => {
+        car.y += car.speed * dt / 1000;
+        car.el.style.transform = `translate3d(${car.x}px, ${car.y}px, 0)`;
+        if (car.y > H) {
+            if (car.el.parentNode) car.el.parentNode.removeChild(car.el);
+            return false;
+        }
+        return true;
+    });
+    // Поле «живое» всегда: 1–3 машины в случайных полосах, даже до старта.
+    if (road.traffic.length < 3 && Math.random() < 0.02) {
+        const lane = 1 + Math.floor(Math.random() * Math.max(1, road.maxSteps));
+        roadSpawnCar(lane);
+    }
+}
+
+function roadPassLane(lane) {
+    // Безопасный шаг: по целевой полосе проезжает машина — и только потом герой
+    // прыгает. Это визуальный эффект, исход уже решён сервером.
+    const car = roadSpawnCar(lane);
+    if (car) {
+        car.speed = 420;
+        car.y = -170;
+    }
+    return roadSleep(320);
+}
+
+// ------------------------------------------------------------ панели -------
+function roadShowBetPanel() {
+    const bet = document.getElementById('road-panel-bet');
+    const roundPanel = document.getElementById('road-panel-round');
+    const autoPanel = document.getElementById('road-panel-auto');
+    if (bet) bet.hidden = false;
+    if (roundPanel) roundPanel.hidden = true;
+    if (autoPanel) autoPanel.hidden = true;
+    roadSetStartLabel();
+    roadUpdateButtons();
+}
+
+function roadShowRoundPanel() {
+    const bet = document.getElementById('road-panel-bet');
+    const roundPanel = document.getElementById('road-panel-round');
+    if (bet) bet.hidden = true;
+    if (roundPanel) roundPanel.hidden = false;
+    roadUpdateButtons();
+}
+
+function roadShowActivePanel() {
+    // В авто-режиме нижняя панель — это «Остановить авто» и «раунд N из M»,
+    // поэтому кнопки «Забрать/Шаг» ей не подменяют.
+    if (road.auto.running) roadShowAutoPanel();
+    else roadShowRoundPanel();
+}
+
+function roadShowAutoPanel() {
+    const bet = document.getElementById('road-panel-bet');
+    const roundPanel = document.getElementById('road-panel-round');
+    const autoPanel = document.getElementById('road-panel-auto');
+    if (bet) bet.hidden = true;
+    if (roundPanel) roundPanel.hidden = true;
+    if (autoPanel) autoPanel.hidden = false;
+}
+
+function roadSetStartLabel() {
+    const btn = document.getElementById('road-start');
+    if (!btn) return;
+    btn.textContent = road.auto.on ? 'Начать авто' : 'Начать игру';
+}
+
+function roadUpdateButtons() {
+    const stepBtn = document.getElementById('road-step');
+    const cashBtn = document.getElementById('road-cashout');
+    const active = road.round && road.round.status === 'active';
+    const step = active ? roadNumber(road.round.step) : 0;
+    if (stepBtn) stepBtn.disabled = !active || road.busy || step >= road.maxSteps;
+    if (cashBtn) {
+        cashBtn.disabled = !active || road.busy || step <= 0;
+        const amount = active && step > 0 ? roadNumber(road.round.cashout) : 0;
+        cashBtn.textContent = 'Забрать ' + formatCoins(amount);
+    }
+    const startBtn = document.getElementById('road-start');
+    if (startBtn) startBtn.disabled = road.busy;
+}
+
+function roadBadge(text, lose) {
+    const el = document.getElementById('road-badge');
+    if (!el) return;
+    el.textContent = text;
+    el.classList.toggle('lose', Boolean(lose));
+    el.classList.add('show');
+    const id = setTimeout(() => el.classList.remove('show'), 2000);
+    road.timers.push(id);
+}
+
+function roadToast(text) {
+    const el = document.getElementById('road-badge');
+    if (el) {
+        el.classList.remove('lose');
+        el.textContent = text;
+        el.classList.add('show');
+        const id = setTimeout(() => el.classList.remove('show'), 2200);
+        road.timers.push(id);
+    } else if (tg && tg.showAlert) {
+        tg.showAlert(text);
+    }
+}
+
+// ------------------------------------------------------------ ставка -------
+function roadBetChanged() {
+    const input = document.getElementById('road-bet');
+    if (!input) return;
+    road.bet = Math.max(0, roadNumber(input.value));
+    try { localStorage.setItem('road_bet', String(road.bet)); } catch (e) {}
+    roadRenderField();
+}
+
+function roadSetBet(value) {
+    const input = document.getElementById('road-bet');
+    const clamped = Math.max(0, Math.min(road.maxBet, Math.round(value)));
+    road.bet = clamped;
+    if (input) input.value = String(clamped);
+    try { localStorage.setItem('road_bet', String(clamped)); } catch (e) {}
+    roadRenderField();
+}
+
+function roadBetHalf() { roadSetBet(Math.floor(road.bet / 2)); }
+function roadBetDouble() { roadSetBet(road.bet * 2); }
+function roadBetMax() {
+    const limit = Math.min(road.maxBet, road.balance || 0);
+    roadSetBet(limit);
+}
+
+function roadReadBet() {
+    const input = document.getElementById('road-bet');
+    const value = Math.round(roadNumber(input ? input.value : road.bet));
+    return value;
+}
+
+// ------------------------------------------------------------- старт -------
+async function roadStartButton() {
+    if (road.busy) return;
+    if (road.auto.on) return roadRunAuto();
+    return roadStartRound(false);
+}
+
+async function roadStartRound(silent) {
+    const bet = roadReadBet();
+    if (bet < road.minBet) {
+        if (!silent) tg.showAlert(`Минимальная ставка ${road.minBet}`);
+        return false;
+    }
+    if (bet > road.maxBet) {
+        if (!silent) tg.showAlert(`Максимальная ставка ${formatCoins(road.maxBet)}`);
+        return false;
+    }
+    if (bet > road.balance) {
+        if (!silent) tg.showAlert('Недостаточно коинов');
+        return false;
+    }
+    road.busy = true;
+    roadUpdateButtons();
+    let data;
+    try {
+        data = await apiPost('/api/road_start', {
+            amount: bet,
+            difficulty: road.difficulty,
+            action_id: roadActionId(),
+        });
+    } catch (e) {
+        road.busy = false;
+        roadUpdateButtons();
+        if (!silent) roadToast(e && e.message ? e.message : 'Не удалось начать раунд');
+        return false;
+    }
+    road.busy = false;
+    if (data && data.code === 'ACTIVE_ROUND') {
+        // Незаконченный раунд: не начинаем новый, а продолжаем старый.
+        road.round = data.round;
+        road.balance = roadNumber(data.balance);
+        roadRenderBalance();
+        roadResumeRound();
+        return false;
+    }
+    road.balance = roadNumber(data.balance);
+    road.round = data.round || null;
+    roadRenderBalance();
+    roadHeroReset();
+    roadShowActivePanel();
+    roadRenderField();
+    roadCamera(0, false);
+    roadPlaceHero(0, false);
+
+    const first = data.first_step;
+    if (first) {
+        await roadAnimateStep(first, 0, true);
+    } else {
+        roadPlaceHero(0, false);
+        roadRenderField();
+    }
+    roadUpdateButtons();
+    return true;
+}
+
+function roadHeroReset() {
+    const hero = document.getElementById('road-hero');
+    if (hero) hero.classList.remove('is-hit', 'is-squashed', 'is-win', 'is-jump');
+    road.heroLane = 0;
+    roadPlaceHero(0, false);
+    roadCamera(0, false);
+}
+
+function roadResumeRound() {
+    // Игрок вернулся посреди раунда: показываем ровно то, что в базе.
+    const step = roadNumber(road.round && road.round.step);
+    roadShowRoundPanel();
+    roadPlaceHero(step, false);
+    roadCamera(step, false);
+    roadRenderField();
+    roadUpdateButtons();
+}
+
+// -------------------------------------------------------------- шаг --------
+async function roadStep() {
+    if (road.busy || !road.round || road.round.status !== 'active') return;
+    if (roadNumber(road.round.step) >= road.maxSteps) return;
+    const ok = await roadDoStep(false);
+    return ok;
+}
+
+async function roadDoStep(silent) {
+    road.busy = true;
+    roadUpdateButtons();
+    let data;
+    try {
+        data = await apiPost('/api/road_step', {
+            round_id: road.round.id,
+            action_id: roadActionId(),
+        });
+    } catch (e) {
+        road.busy = false;
+        roadUpdateButtons();
+        if (!silent) roadToast(e && e.message ? e.message : 'Сеть подвела — попробуйте ещё раз');
+        return false;
+    }
+    road.busy = false;
+    if (data && data.code === 'ROUND_CLOSED') {
+        road.round = data.round;
+        road.balance = roadNumber(data.balance);
+        roadRenderBalance();
+        roadShowBetPanel();
+        roadRenderField();
+        return false;
+    }
+    const from = roadNumber(road.round.step);
+    road.round = data.round || road.round;
+    road.balance = roadNumber(data.balance);
+    roadRenderBalance();
+    await roadAnimateStep(data, from, false);
+    roadUpdateButtons();
+    return Boolean(data.safe);
+}
+
+async function roadAnimateStep(data, fromLane, isFirst) {
+    const safe = Boolean(data.safe);
+    const lane = roadNumber(data.step);
+    await roadPassLane(lane);
+    // Прыжок героя на полосу — уже по ответу сервера.
+    roadPlaceHero(lane, true);
+    const hero = document.getElementById('road-hero');
+    if (hero) {
+        hero.classList.add('is-jump');
+        const id = setTimeout(() => hero.classList.remove('is-jump'), 460);
+        road.timers.push(id);
+    }
+    roadSound('step');
+    roadHaptic('light');
+    await roadSleep(360);
+    if (safe) {
+        roadCamera(lane, true);
+        roadRenderField();
+    } else {
+        // ДТП: машина врезается, герой отлетает и остаётся «лужицей».
+        const car = roadSpawnCar(lane);
+        if (car) { car.speed = 900; car.y = road.heroY - 210; }
+        if (hero) hero.classList.add('is-hit');
+        roadHaptic('heavy');
+        roadSound('crash');
+        const stage = document.getElementById('road-stage');
+        if (stage) {
+            stage.style.animation = 'none';
+        }
+        await roadSleep(620);
+        if (hero) {
+            hero.classList.remove('is-hit');
+            hero.classList.add('is-squashed');
+        }
+        road.round = data.round || road.round;
+        road.fairPayload = road.round && road.round.fair ? road.round.fair : null;
+        roadRenderField();
+        roadShowDeadState();
+        await roadSleep(1050);
+        roadShowBetPanel();
+        roadRenderField();
+        roadHeroReset();
+        road.round = null;
+        if (road.auto.running) return false;
+    }
+    return safe;
+}
+
+function roadShowDeadState() {
+    // Панель ставки возвращается сама: игрок не должен искать кнопку.
+    // В авто её не показываем — там своя панель с остановкой.
+    if (road.auto.running) { roadShowAutoPanel(); return; }
+    const bet = document.getElementById('road-panel-bet');
+    const roundPanel = document.getElementById('road-panel-round');
+    if (bet) bet.hidden = false;
+    if (roundPanel) roundPanel.hidden = true;
+    const startBtn = document.getElementById('road-start');
+    if (startBtn) startBtn.disabled = false;
+}
+
+// ----------------------------------------------------------- вывод ---------
+async function roadCashout(silent) {
+    if (road.busy || !road.round || road.round.status !== 'active') return false;
+    if (roadNumber(road.round.step) <= 0) return false;
+    road.busy = true;
+    roadUpdateButtons();
+    let data;
+    try {
+        data = await apiPost('/api/road_cashout', {
+            round_id: road.round.id,
+            action_id: roadActionId(),
+        });
+    } catch (e) {
+        road.busy = false;
+        roadUpdateButtons();
+        if (!silent) roadToast(e && e.message ? e.message : 'Сеть подвела — попробуйте ещё раз');
+        return false;
+    }
+    road.busy = false;
+    road.balance = roadNumber(data.balance);
+    roadRenderBalance();
+    const payout = roadNumber(data.payout);
+    const hero = document.getElementById('road-hero');
+    if (hero) {
+        hero.classList.add('is-win');
+        const id = setTimeout(() => hero.classList.remove('is-win'), 1300);
+        road.timers.push(id);
+    }
+    roadSound('cashout');
+    roadHaptic('medium');
+    roadBadge(`${roadFmtMult(data.mult)}  +${formatCoins(payout)}`);
+    road.fairPayload = data.round && data.round.fair ? data.round.fair : null;
+    road.round = null;
+    roadRenderField();
+    if (road.auto.running) roadShowAutoPanel(); else roadShowBetPanel();
+    await roadSleep(2000);
+    roadHeroReset();
+    roadRenderField();
+    return true;
+}
+
+// ------------------------------------------------------------ авто --------
+function roadSetAutoSwitch(on) {
+    const btn = document.getElementById('road-auto-switch');
+    if (btn) btn.classList.toggle('on', Boolean(on));
+    const box = document.getElementById('road-auto-box');
+    if (box) box.hidden = !on;
+}
+
+function roadToggleAuto() {
+    if (road.auto.running) return roadStopAuto();
+    road.auto.on = !road.auto.on;
+    roadSetAutoSwitch(road.auto.on);
+    roadSetStartLabel();
+}
+
+function roadAutoStepsChanged(value) {
+    road.auto.steps = Math.max(1, roadNumber(value));
+    const label = document.getElementById('road-auto-steps-val');
+    if (label) label.textContent = String(road.auto.steps);
+}
+
+function roadAutoRounds(count, el) {
+    road.auto.rounds = roadNumber(count) || 10;
+    document.querySelectorAll('#road-auto-rounds button').forEach(btn => {
+        btn.classList.toggle('active', btn === el);
+    });
+}
+
+async function roadRunAuto() {
+    if (road.auto.running || road.busy) return;
+    road.auto.running = true;
+    road.auto.played = 0;
+    roadAutoCaption();
+    roadShowAutoPanel();
+    while (road.auto.running && road.auto.played < road.auto.rounds) {
+        road.auto.played += 1;
+        roadAutoCaption();
+        const started = await roadStartRound(true);
+        if (!started) break;
+        let alive = road.round && road.round.status === 'active';
+        for (let i = 1; alive && i < road.auto.steps; i += 1) {
+            if (!road.auto.running) break;
+            await roadSleep(260);
+            alive = await roadDoStep(true);
+            if (road.round && road.round.status === 'lost') alive = false;
+        }
+        if (alive && road.round && road.round.status === 'active') {
+            await roadSleep(260);
+            await roadCashout(true);
+        }
+        // Нехватка баланса — единственное, что останавливает авто само.
+        if (road.balance < roadReadBet()) break;
+        await roadSleep(1000);
+        if (road.round) road.round = null;
+        roadHeroReset();
+        roadRenderField();
+    }
+    roadStopAuto();
+}
+
+function roadAutoCaption() {
+    const el = document.getElementById('road-auto-caption');
+    if (el) el.textContent = `раунд ${Math.min(road.auto.played + (road.auto.running ? 1 : 0), road.auto.rounds)} из ${road.auto.rounds}`;
+}
+
+function roadStopAuto() {
+    road.auto.running = false;
+    road.auto.played = 0;
+    road.auto.on = false;
+    roadSetAutoSwitch(false);
+    roadSetStartLabel();
+    roadShowBetPanel();
+    roadRenderField();
+}
+
+// ----------------------------------------------------------- модалки -------
+function roadRulesTable(state) {
+    const box = document.getElementById('road-rules-table');
+    if (!box) return;
+    const clamp = state && state.max_steps ? state.max_steps : road.maxSteps;
+    const rows = road.config.map(cfg => {
+        const first = (cfg.multipliers || []).slice(0, 3).map(m => roadFmtMult(m)).join(' · ');
+        return `<tr><td>${escapeHtml(cfg.title)}</td><td>${first}</td></tr>`;
+    }).join('');
+    box.innerHTML = `<table class="road-table">${rows}</table>
+        <p>Шагов за раунд: до ${clamp}. Ставка: ${formatCoins(road.minBet)}–${formatCoins(road.maxBet)} коинов.</p>`;
+}
+
+function roadOpenRules() {
+    const modal = document.getElementById('road-modal-rules');
+    if (modal) modal.classList.add('active');
+}
+
+function roadOpenFair() {
+    const modal = document.getElementById('road-modal-fair');
+    const body = document.getElementById('road-fair-body');
+    const round = road.round;
+    if (body) {
+        const fair = road.fairPayload || (round && round.fair) || null;
+        if (fair && fair.server_seed) {
+            const rows = (fair.rolls || []).slice(0, 8).map(item =>
+                `<tr><td>шаг ${item.step}</td><td>${item.roll} ${item.safe ? '✅' : '💥'}</td></tr>`).join('');
+            body.innerHTML = `
+                <p>Сид раскрыт — раунд закончен. Можно проверить:</p>
+                <code>server_seed: ${escapeHtml(fair.server_seed)}</code>
+                <code>hash: ${escapeHtml(fair.server_seed_hash || '')}</code>
+                <code>client_seed: ${escapeHtml(String(fair.client_seed || ''))} · nonce: ${fair.nonce}</code>
+                <table class="road-table">${rows}</table>`;
+        } else if (round && round.server_seed_hash) {
+            body.innerHTML = `
+                <p>Раунд идёт — сид ещё закрыт, виден только его хеш:</p>
+                <code>hash: ${escapeHtml(round.server_seed_hash)}</code>
+                <code>client_seed: ${escapeHtml(String(round.client_seed || ''))} · nonce: ${round.nonce}</code>
+                <p>После «Забрать» или ДТП тут появится сам сид и все броски раунда.</p>`;
+        } else {
+            body.innerHTML = '<p>Сделайте раунд — здесь появятся сид, хеш и все броски для проверки.</p>';
+        }
+    }
+    if (modal) modal.classList.add('active');
+}
+
+function roadCloseModal(event, id) {
+    if (event && event.target && event.target.id !== id) return;
+    const modal = document.getElementById(id);
+    if (modal) modal.classList.remove('active');
+}
+
+road.closeModals = function () {
+    document.querySelectorAll('.road-modal').forEach(modal => modal.classList.remove('active'));
+};
+
+function roadToggleSound() {
+    road.sound = !road.sound;
+    try { localStorage.setItem('road_sound', road.sound ? '1' : '0'); } catch (e) {}
+    const btn = document.getElementById('road-sound');
+    if (btn) btn.textContent = road.sound ? '🔊' : '🔇';
+    if (road.sound) roadSound('step');
+}
+
+// Карточку в списке игр раскрашиваем сразу после профиля: игрок должен видеть
+// «SOON» ещё до того, как нажмёт, а не после.
+let roadCardSynced = false;
+async function roadSyncCard() {
+    if (roadCardSynced) return;
+    roadCardSynced = true;
+    try {
+        const data = await apiPost('/api/road_state', {});
+        roadApplyState(data);
+    } catch (e) {
+        roadCardSynced = false;   // попробуем при следующем профиле
+    }
+}
+
+// --------------------------------------------------------- инициализация ---
+(function initRoadPrefs() {
+    try {
+        if (localStorage.getItem('road_sound') === '0') road.sound = false;
+        const savedBet = roadNumber(localStorage.getItem('road_bet'));
+        if (savedBet > 0) road.bet = savedBet;
+        const savedDiff = localStorage.getItem('road_difficulty');
+        if (savedDiff) road.difficulty = savedDiff;
+    } catch (e) { /* приватный режим — играем с умолчаниями */ }
+    const btn = document.getElementById('road-sound');
+    if (btn) btn.textContent = road.sound ? '🔊' : '🔇';
+    const input = document.getElementById('road-bet');
+    if (input) input.value = String(road.bet);
+})();
+
+// Ориентация/размер экрана изменились — пересчитываем поле, не теряя раунд.
+window.addEventListener('resize', () => {
+    const screen = document.getElementById('screen-road');
+    if (!screen || !screen.classList.contains('active')) return;
+    roadLayout();
+});
+
+// Ушли из приложения (свернули Telegram) — авто продолжать нельзя.
+document.addEventListener('visibilitychange', () => {
+    if (document.hidden && road.auto.running) roadStopAuto();
+});
