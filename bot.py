@@ -77,6 +77,9 @@ import game_flags
 from db_schema import audit as db_schema_audit, format_report as db_schema_report
 from shop_catalog import (
     PASSIVE_INCOME_RATES as PASSIVE_INCOME_RATES_SHARED,
+    ADMIN_CAPSULE_MAX,
+    capsule_names_hint,
+    resolve_capsule_id,
     DAILY_LIMITS_ENABLED,
     ShopPurchaseError,
     available_shop_items,
@@ -217,7 +220,12 @@ COIN_DROP_MAX = 5
 DROP_IMAGE = "drop.jpg"
 MIN_BET = 10
 MAX_BET = 10000
-DAILY_TRANSFER_LIMIT = 5000
+# Задача 126: заказчик поднял дневной лимит переводов с 5 000 до 10 000 коинов.
+# Значение можно переопределить переменной окружения, не трогая код.
+try:
+    DAILY_TRANSFER_LIMIT = int(os.getenv("DAILY_TRANSFER_LIMIT") or 10000)
+except ValueError:
+    DAILY_TRANSFER_LIMIT = 10000
 
 
 # Задача 80: история ставок и пополнений удалена полностью (заказчик: «убери
@@ -777,6 +785,7 @@ async def cmd_admin_help(message: Message):
         "• <code>!апбан @user Причина</code> — забанить (обнуляет баланс и капсулы)\n"
         "• <code>разбан @user</code> — разбанить\n"
         "• <code>список банов</code> — список всех забаненных\n"
+        "• <code>выдать капсулу @user рубиновая 3</code> — выдать капсулы\n"
         "• <code>забрать капсулы @user</code> — удалить все капсулы\n"
         "• <code>забрать всё @user</code> — полностью очистить инвентарь и баланс\n\n"
         "💰 <b>Экономика:</b>\n"
@@ -1683,6 +1692,71 @@ async def cmd_admin_take_caps(message: Message):
     await update_user(target.id, inventory="[]")
     await message.answer(f"✅ У пользователя <b>@{safe_text(target.username)}</b> забраны все капсулы.",
                          parse_mode="HTML")
+
+
+# Задача 126: «выдать капсулу @user рубиновая 3» (или ответом на сообщение).
+# Кладём прямо в инвентарь игрока: тираж магазина (capsule_stock) не трогаем —
+# подарок админа не должен съедать общий сток.
+@dp.message(F.text.func(lambda t: strip_prefix(t).lower().startswith("выдать капсул")))
+async def cmd_admin_give_capsule(message: Message):
+    try:
+        await message.delete()
+    except:
+        pass
+    if not is_admin(message.from_user.id):
+        return await message.answer("❌ Только для админов бота.")
+    parts = strip_prefix(message_text(message)).split()
+    if message.reply_to_message and message.reply_to_message.from_user:
+        target = message.reply_to_message.from_user
+        rest = parts[2:]
+    else:
+        if len(parts) < 4:
+            return await message.answer(
+                "❌ Формат: <code>выдать капсулу @user рубиновая 3</code> "
+                "(или ответом на сообщение игрока)\n"
+                f"Капсулы: {capsule_names_hint()}", parse_mode="HTML")
+        target = await get_user_global(parts[2])
+        if not target:
+            return await message.answer("❌ Пользователь не найден в базе.")
+        rest = parts[3:]
+
+    if not rest:
+        return await message.answer(
+            "❌ Какую капсулу выдать?\n"
+            f"Капсулы: {capsule_names_hint()}\n"
+            "Пример: <code>выдать капсулу @user рубиновая 3</code>", parse_mode="HTML")
+
+    item_id = resolve_capsule_id(rest[0])
+    if not item_id:
+        return await message.answer(
+            f"❌ Не знаю капсулу «{safe_text(rest[0])}».\n"
+            f"Доступные: {capsule_names_hint()}", parse_mode="HTML")
+
+    amount = 1
+    if len(rest) >= 2:
+        try:
+            amount = int(rest[1])
+        except (TypeError, ValueError):
+            return await message.answer("❌ Количество должно быть числом.")
+    if amount <= 0:
+        return await message.answer("❌ Количество должно быть больше 0.")
+    if amount > ADMIN_CAPSULE_MAX:
+        return await message.answer(
+            f"❌ За одну команду можно выдать не больше {ADMIN_CAPSULE_MAX} капсул.")
+
+    user = await get_user(target.id, target.username)
+    inventory = parse_inventory(user.get("inventory"))
+    inventory.extend([item_id] * amount)
+    await update_user(target.id, inventory=json.dumps(inventory, ensure_ascii=False))
+
+    item = inventory_item(item_id) or {"emoji": "💊", "name": item_id}
+    total = inventory.count(item_id)
+    await message.answer(
+        f"{item['emoji']} <b>Капсулы выданы!</b>\n\n"
+        f"👤 Кому: {_player_mention(target.id, getattr(target, 'username', None))}\n"
+        f"➕ Выдано: <b>{amount}</b> шт. «{safe_text(item['name'])}»\n"
+        f"📦 Теперь у игрока: <b>{total}</b> шт. этой капсулы",
+        parse_mode="HTML")
 
 
 @dp.message(F.text.func(lambda t: strip_prefix(t).lower().startswith("забрать всё")))
@@ -5052,7 +5126,8 @@ async def cb_admin_panel(callback: CallbackQuery):
             "💰 <b>Выдать коины</b>\n\n"
             "Команда: <code>+пополнить карман @username 500</code>\n"
             "Списать: <code>забрать @username 100</code>\n"
-            "Ключи: <code>выдать ключ @username 5</code>", parse_mode="HTML")
+            "Ключи: <code>выдать ключ @username 5</code>\n"
+            "Капсулы: <code>выдать капсулу @username рубиновая 3</code>", parse_mode="HTML")
         return await callback.answer()
 
     if action == "ban":
