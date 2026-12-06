@@ -112,6 +112,89 @@ SHOP_ITEMS = {
 # доход и место в игре у этих капсул отсутствуют.
 LEGACY_ITEMS = {}
 
+# ==================== АДМИНСКАЯ ВЫДАЧА КАПСУЛ (задача 126) ====================
+# Заказчик: «добавь команду для админов, чтобы могли выдавать людям капсулы».
+# Админ пишет капсулу так, как её называет игрок («рубиновая», «рубин»), а не
+# внутренним id из базы — поэтому здесь один словарь алиасов на все сервисы.
+# Порядок важен только для подсказки в ответе: он повторяет витрину магазина.
+CAPSULE_ALIASES = {
+    "capsule": (
+        "капсула", "капсулу", "обычная", "обычную", "обычная капсула",
+        "обычную капсулу", "простая", "простую", "capsule", "normal", "common",
+    ),
+    "uniq_capsule": (
+        "уникальная", "уникальную", "уникальная капсула", "уникальную капсулу",
+        "уник", "уникал", "uniq", "unique", "uniq_capsule",
+    ),
+    "ruby": (
+        "рубиновая", "рубиновую", "рубиновая капсула", "рубиновую капсулу",
+        "рубин", "рубиновая к", "ruby",
+    ),
+    "diamond": (
+        "алмазная", "алмазную", "алмазная капсула", "алмазную капсулу",
+        "алмаз", "diamond",
+    ),
+    "galactic": (
+        "галактическая", "галактическую", "галактическая капсула",
+        "галактическую капсулу", "галактик", "галактика", "галактику",
+        "галактики", "galactic",
+    ),
+}
+
+# Сколько капсул можно выдать одной командой: защита от опечатки вроде «100000».
+ADMIN_CAPSULE_MAX = 1000
+
+
+def normalize_item_name(raw: Any) -> str:
+    """«Рубиновую» → «рубиновую»: регистр, лишние пробелы и ё/е не важны."""
+    text = str(raw or "").strip().lower().replace("ё", "е")
+    return " ".join(text.split())
+
+
+def _same_name(a: str, b: str, width: int = 5) -> bool:
+    """Одно ли это слово в разных падежах («рубиновую» / «рубиновой»).
+
+    Сравниваем первые пять букв: русские окончания их не меняют. Так админу не
+    нужно подбирать форму — «галактикой», «галактику» и «галактическая» равны.
+    """
+    if not a or not b:
+        return False
+    if len(a) < width or len(b) < width:
+        return a == b
+    return a[:width] == b[:width]
+
+
+def resolve_capsule_id(raw: Any) -> str | None:
+    """Название капсулы от админа → id из SHOP_ITEMS. Неизвестное → None.
+
+    Понимает id («ruby»), русские названия из алиасов и их падежи
+    («рубиновую», «галактикой») — сравниваем основы слов.
+    """
+    text = normalize_item_name(raw)
+    if not text:
+        return None
+    for item_id, aliases in CAPSULE_ALIASES.items():
+        if item_id not in SHOP_ITEMS:
+            continue
+        if text == item_id or text in aliases:
+            return item_id
+        for alias in aliases:
+            if _same_name(text, alias):
+                return item_id
+    return None
+
+
+def capsule_names_hint() -> str:
+    """Строка для подсказки: «💊 обычная · ⚱️ уникальная · ♦️ рубиновая …»."""
+    parts = []
+    for item_id in CAPSULE_ALIASES:
+        item = SHOP_ITEMS.get(item_id)
+        if not item:
+            continue
+        parts.append(f"{item['emoji']} {CAPSULE_ALIASES[item_id][0]}")
+    return " · ".join(parts)
+
+
 DAILY_LIMIT_ERROR = "Вы исчерпали дневной лимит на этот предмет"
 SOLD_OUT_ERROR = "Товар распродан"
 UNKNOWN_ITEM_ERROR = "Неизвестный предмет магазина"
