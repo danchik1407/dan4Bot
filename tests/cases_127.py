@@ -56,44 +56,59 @@ check(got == WANTED, "все 9 призов и шансы совпадают с 
 
 total = sum(roll["chance"] for roll in cases.CASE_ROLLS)
 check(abs(total - 395.5) < 1e-9,
-      "сумма шансов 395.5% — значит это независимые броски, а не один выбор")
+      "сумма шансов 395.5% — задача 130 ужимает их пропорционально (один приз)")
 
 table = cases.table_payload()
 check(table["price"] == cases.CASE_PRICE, "витрина отдаёт цену")
-check(table.get("independent") is True, "витрина говорит: каждый приз разыгрывается отдельно")
+check(table.get("single") is True, "витрина говорит: один приз за открытие")
 check(len(table["rewards"]) == 9, "в витрине все 9 призов")
 check(all("title" in item and "emoji" in item for item in table["rewards"]),
       "у каждого приза есть название и эмодзи")
-check(table["rewards"][0]["chance"] == 0.5 and table["rewards"][5]["chance"] == 15,
-      "шансы в витрине не нормализованы — как дал заказчик")
+# Задача 130: проценты — внутренняя информация, клиенту их не отдаём.
+check(all("chance" not in item for item in table["rewards"]),
+      "шансы НЕ уходят на клиент (задача 130)")
+check("chance" not in json.dumps(table), "в ответе витрины нет ни одного процента")
+check("independent" not in table, "витрина больше не обещает независимые призы")
 
-# ------------------------------------------------------------ независимость --
-# rng, который «попадает» во всё: выпадают и капсула, и коины — значит броски
-# действительно отдельные (при одном взвешенном выборе так быть не может).
+# --------------------------------------------------- один приз за открытие ----
+# Заказчик: «выпадает только один предмет, а не 10, 50 и 80».
 always = cases.roll_bundle(lambda n: 0)
-kinds = {roll["kind"] for roll in always}
-check(kinds == {"capsule", "coins"}, "за одно открытие выпадают и капсула, и коины", kinds)
-check(len(always) == len(cases.CASE_ROLLS), "при rng=0 выпадают все призы")
+check(len(always) == 1, "за открытие ровно ОДИН приз", len(always))
+check(always[0]["kind"] == "capsule" and always[0]["item_id"] == "galactic",
+      "первый по таблице приз — галактическая капсула", always)
 
-never = cases.roll_bundle(lambda n: n - 1)
-check(never == [], "при rng=max не выпадает ничего (шанс 100% нет ни у кого)")
+last = cases.roll_bundle(lambda n: n - 1)
+check(len(last) == 1 and last[0]["kind"] == "coins" and last[0]["amount"] == 0,
+      "последний жребий — «0 коинов» (пустота), а не пустой список", last)
 
-# 0 коинов — отдельный «пустой» приз коинов, его тоже надо учитывать
-zero_coin = [roll for roll in cases.CASE_ROLLS if roll["kind"] == "coins" and roll["amount"] == 0]
-check(len(zero_coin) == 1, "приз «0 коинов» описан явно")
+# Вероятности: веса = проценты заказчика, нормированные на 395.5.
+probs = cases.probabilities()
+check(abs(sum(share for _, share in probs) - 1.0) < 1e-9,
+      "сумма вероятностей = 1 (один приз всегда выпадает)")
+check(abs(probs[0][0]["chance"] - 0.5) < 1e-9 and probs[0][1] * 100 < 0.2,
+      "галактическая капсула — самая редкая (<0.2%)", probs[0][1] * 100)
+common = [p for p in probs if p[0].get("item_id") == "capsule"][0]
+check(common[1] * 100 > 20, "обычная капсула — самая частая из капсул", common[1] * 100)
+coins_100 = [p for p in probs if p[0]["kind"] == "coins" and p[0]["amount"] == 100][0]
+check(coins_100[1] * 100 > 15, "100 коинов выпадают часто (>15%)", coins_100[1] * 100)
+empty = probs[-1]
+check(empty[0]["kind"] == "coins" and empty[0]["amount"] == 0 and empty[1] > 0.05,
+      "пустота — реальный исход (>5%)", empty[1])
 
 pay = cases.payout([{"kind": "coins", "amount": 800}, {"kind": "capsule", "item_id": "ruby"},
                     {"kind": "coins", "amount": 50}])
 check(pay == {"coins": 850, "items": ["ruby"]}, "выплата складывает коины и собирает капсулы", pay)
 check(cases.payout([]) == {"coins": 0, "items": []}, "пустое открытие не падает")
+check(cases.payout([{"kind": "coins", "amount": 0}]) == {"coins": 0, "items": []},
+      "приз «0 коинов» ничего не начисляет")
 
 # --------------------------------------------------------------- экономика --
 ev = cases.expected_value()
 rtp = cases.rtp()
-check(800 < ev < 1400, f"средняя выплата в разумных пределах ({ev})")
-check(55 < rtp < 85, f"возврат кейса 55-85% ({rtp}%)")
+check(200 < ev < 400, f"средняя выплата за один приз ({ev})")
+check(10 < rtp < 30, f"возврат кейса при одном призе ({rtp}%)")
 
-# распределение: 200k открытий, проверяем частоты капсул/коинов
+# распределение: 200k открытий, проверяем, что частоты совпадают с теорией
 import random  # noqa: E402
 rng = random.randrange
 n = 200000
@@ -101,16 +116,19 @@ hits = {str(i): 0 for i in range(len(cases.CASE_ROLLS))}
 coins_sum = 0
 for _ in range(n):
     bundle = cases.roll_bundle(lambda m: rng(m))
+    assert len(bundle) == 1
     for roll in bundle:
         hits[str(cases.CASE_ROLLS.index(roll))] += 1
     coins_sum += cases.payout(bundle)["coins"]
 worst = 0.0
-for i, roll in enumerate(cases.CASE_ROLLS):
+for (prize, share), i in zip(probs, range(len(cases.CASE_ROLLS))):
     fact = hits[str(i)] * 100 / n
-    worst = max(worst, abs(fact - roll["chance"]))
-check(worst < 1.0, f"фактические частоты совпадают с заявленными (макс. отклонение {worst:.2f} п.п.)")
+    worst = max(worst, abs(fact - share * 100))
+check(worst < 1.0, f"фактические частоты совпадают с теорией (макс. отклонение {worst:.2f} п.п.)")
 avg_coins = coins_sum / n
-check(abs(avg_coins - 242.5) < 12, f"средние коины за открытие ≈ 242 ({avg_coins:.1f})")
+theory_coins = sum(share * (p.get("amount") or 0) for p, share in probs)
+check(abs(avg_coins - theory_coins) < 12,
+      f"средние коины за открытие ≈ {theory_coins:.0f} ({avg_coins:.1f})")
 
 # ------------------------------------------------------------------- сервер --
 api = read("api.py")
@@ -146,9 +164,14 @@ check("case-entry-price" in index and 'src="coin.png"' in index,
       "на входе цена 1500 с нашей монетой")
 check("🪙" not in index.split('id="case-view"')[1].split('</section>')[0],
       "в витрине кейса нет эмодзи-монеты — только coin.png")
-check('id="case-modal"' in index and 'id="case-shards"' in index, "есть окно анимации открытия")
-check("каждый приз разыгрывается отдельно" in index.lower(),
-      "игроку написано, что призы независимы")
+check('id="case-modal"' in index, "есть окно результата открытия")
+check("case-shards" not in index and "case-rays" not in index,
+      "анимации открытия (осколки, лучи) больше нет — задача 130")
+check("Открыть ещё" not in index and "case-again-btn" not in index,
+      "внутри окна нет второй кнопки «Открыть ещё»")
+check("Один приз за открытие" in index, "игроку написано: один приз за открытие")
+check("AG CASE" not in index.split('id="case-view"')[1].split("</section>")[0],
+      "внутри экрана кейса нет дубля заголовка «AG CASE»")
 
 case_img = ROOT / "miniapp" / "case_ag.webp"
 check(case_img.exists() and case_img.stat().st_size > 20000, "картинка кейса лежит в miniapp/")
@@ -156,9 +179,10 @@ check(case_img.exists() and case_img.stat().st_size > 20000, "картинка �
 css = read("miniapp/style.css")
 check(".chest-container { display: grid; grid-template-columns: 1fr 1fr;" in css,
       "сундуки стоят в ряд (grid 1fr 1fr)")
-check("@keyframes caseShake" in css and "@keyframes caseFall" in css,
-      "анимация открытия: тряска + разлёт призов")
-check(".case-prize-chance" in css, "шансы призов показаны в витрине")
+check("caseShake" not in css and "caseFall" not in css and "caseShards" not in css,
+      "CSS анимации открытия удалён")
+check(".case-prize-chance" not in css, "в витрине нет блока с процентами")
+check(".case-win--single" in css, "результат — одна крупная карточка приза")
 
 js = read("miniapp/app.js")
 check("function openAgCase" in js and "/api/open_case" in js, "клиент открывает кейс через сервер")
@@ -168,10 +192,12 @@ check("function caseCoinImg" in js and "COIN_IMG_SRC" in js,
       "монета в кейсе — своя картинка (coin.png), а не эмодзи")
 check("🪙" not in js.split("function caseCoinImg")[1].split("async function loadCaseInfo")[0],
       "в витрине и результате кейса нет эмодзи-монеты")
-check('caseShards' not in js or "case-shard-coin" in js,
-      "осколки-монеты тоже рисуются картинкой")
-check("caseChanceText" in js and "renderCasePrizes" in js, "витрина призов рисуется из ответа сервера")
-check("caseOpening" in js, "кнопка не открывает два кейса одним тапом")
+check("caseSpawnShards" not in js, "разлёта осколков в коде больше нет")
+check("caseChanceText" not in js and "renderCasePrizes" in js,
+      "витрина призов рисуется из ответа сервера и без процентов")
+check("caseOnePrizeHtml" in js, "клиент показывает ровно один приз")
+check("caseOpening" in js and "caseSetOpenBusy" in js,
+      "кнопка не открывает два кейса одним тапом")
 
 # ------------------------------------------------------------------ магазин --
 check(shop_catalog.SHOP_ITEMS["capsule"]["total_limit"] == 3000,

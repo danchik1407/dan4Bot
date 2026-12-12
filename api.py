@@ -91,7 +91,7 @@ async def _http_json(url, method: str = "GET", params=None, payload=None, timeou
 
 # Номер сборки: по нему из /api/health видно, что на сервисе НЕ старый код.
 API_BUILD = "2026-10-27-task127-cases-shop-rp-road"
-API_BUILD = "2026-10-27-task129-road-fix"
+API_BUILD = "2026-10-27-task130-case-one-prize"
 
 # Момент старта процесса. По нему видно, что сервис только что «проснулся»:
 # Render на бесплатном тарифе усыпляет Web Service через 15 минут без входящих
@@ -6484,11 +6484,12 @@ async def chest_pending_claim(data: UserAuth):
             "detail": ("Награда за сундук зачислена" if claimed else "Награду забрать не удалось")}
 
 
-# ==================== КЕЙС AG (задача 127) ====================
-# Платный кейс за 1500 коинов. Каждый приз разыгрывается ОТДЕЛЬНЫМ броском
-# (см. cases.py), поэтому за одно открытие может выпасть и капсула, и коины.
-# Начисляем сразу: анимация на клиенте — только украшение, ждать её не нужно,
-# поэтому «Открыть ещё» работает без пауз.
+# ==================== КЕЙС AG (задача 127, переделан в 130) ====================
+# Платный кейс за 1500 коинов. За открытие выпадает РОВНО ОДИН приз (задача
+# 130: «выпадает только один предмет, а не 10, 50 и 80»), исход считает
+# cases.roll_prize. Начисляем сразу: игроку не нужно ничего «забирать», приз
+# приходит на баланс в момент открытия.
+# Проценты игроку не показываем (задача 130): /api/case_info их не отдаёт.
 CASE_RATE_LIMIT = 0.25              # секунд между открытиями одного игрока
 _CASE_LAST_OPEN: dict[str, float] = {}
 
@@ -6513,7 +6514,11 @@ async def case_info(initData: str = ""):
 
 @app.post("/api/open_case")
 async def open_case(auth: OpenCaseRequest):
-    """Открыть кейс AG за 1500 коинов: списываем цену и сразу начисляем призы."""
+    """Открыть кейс AG за 1500 коинов: списываем цену и сразу начисляем ОДИН приз.
+
+    Задача 130: приз один, начисление мгновенное — «Забрать» в окне ничего не
+    начисляет, оно просто закрывает окно.
+    """
     user = verify_telegram_data(auth.initData)
     if not user: raise HTTPException(status_code=401, detail="Invalid auth data")
     require_play_access(user)          # техработы: во время них играют только админы
@@ -6553,6 +6558,7 @@ async def open_case(auth: OpenCaseRequest):
             f"Кейс стоит {cases.CASE_PRICE} коинов, у вас {coins}. "
             f"Не хватает {cases.CASE_PRICE - coins} 🪙"))
 
+    # Задача 130: ОДИН приз за открытие (было несколько независимых бросков).
     bundle = cases.roll_bundle()
     pay = cases.payout(bundle)
     new_coins = coins - cases.CASE_PRICE + int(pay["coins"])
@@ -6573,7 +6579,9 @@ async def open_case(auth: OpenCaseRequest):
         "rewards": [cases.reward_payload(item) for item in bundle],
         "coins": int(pay["coins"]),
         "items": pay["items"],
-        "empty": not bundle,
+        # «Пусто» теперь не пустой список, а приз «0 коинов»: клиент покажет
+        # монету с нулём (заказчик: «пустота — это 0, покажи 0»).
+        "empty": not pay["coins"] and not pay["items"],
         "new_balance": new_coins,
         "inventory": inventory,
     }
