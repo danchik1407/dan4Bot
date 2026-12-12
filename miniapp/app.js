@@ -8761,7 +8761,9 @@ const road = {
     raf: 0,
     lastTs: 0,
     timers: [],
-    auto: { on: false, steps: 3, rounds: 10, played: 0, done: 0, running: false },
+    // runId — номер запуска авто. «Остановить авто» его увеличивает, и старый
+    // цикл после этого не имеет права трогать состояние (задача 131).
+    auto: { on: false, steps: 3, rounds: 10, played: 0, done: 0, running: false, runId: 0 },
     sound: true,
     audio: null,
     images: {},
@@ -10084,13 +10086,18 @@ function roadAutoRounds(count, el) {
 async function roadRunAuto() {
     if (road.auto.running || roadIsBusy()) return;
     if (!road.available) { roadAlert(roadSoonText()); return; }
+    // Задача 131: у каждого запуска свой номер. Раньше после «Остановить авто»
+    // уже начатый цикл доживал до конца и через полторы секунды обнулял
+    // road.round — то есть закрывал раунд, который игрок только что начал
+    // вручную. Теперь старый цикл выходит, ничего не трогая.
+    const myRun = ++road.auto.runId;
     road.auto.running = true;
     road.auto.played = 0;
     road.auto.done = 0;
     roadAutoCaption();
     roadShowAutoPanel();
     let empty = 0;
-    while (road.auto.running && road.auto.done < road.auto.rounds) {
+    while (road.auto.running && road.auto.runId === myRun && road.auto.done < road.auto.rounds) {
         road.auto.played += 1;
         roadAutoCaption();
         let started = false;
@@ -10099,6 +10106,7 @@ async function roadRunAuto() {
         } catch (e) {
             started = false;
         }
+        if (road.auto.runId !== myRun) break;   // авто остановили во время запроса
         if (!started) {
             // Если раунд всё-таки есть (ACTIVE_ROUND) — не сдаёмся, а играем его.
             if (road.round && road.round.status === 'active') {
@@ -10123,8 +10131,10 @@ async function roadRunAuto() {
         }
         if (alive && road.round && road.round.status === 'active') {
             await roadSleep(300);
+            if (road.auto.runId !== myRun) break;
             try { await roadCashout(true); } catch (e) { /* покажем тост внутри */ }
         }
+        if (road.auto.runId !== myRun) break;
         road.auto.done += 1;
         roadAutoCaption();
         // Нехватка баланса — единственное, что останавливает авто само.
@@ -10134,7 +10144,9 @@ async function roadRunAuto() {
         roadHeroReset();
         roadRenderField();
     }
-    roadStopAuto();
+    // Останавливаем панель только если это всё ещё наш запуск: иначе новый
+    // авто уже стартовал, и сбрасывать его нельзя.
+    if (road.auto.runId === myRun) roadStopAuto();
 }
 
 function roadAutoCaption() {
@@ -10146,6 +10158,8 @@ function roadAutoCaption() {
 }
 
 function roadStopAuto() {
+    // Новый номер запуска: все «хвосты» прежнего цикла после этого молчат.
+    road.auto.runId += 1;
     road.auto.running = false;
     road.auto.played = 0;
     road.auto.done = 0;

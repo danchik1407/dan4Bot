@@ -126,6 +126,8 @@ const db = {
     // прочитался (RLS / service key / миграция) — /api/road_start отдаёт
     // round: null. Именно на этом клиент раньше запирал кнопки.
     startNoRound: false,
+    loseOnStep: 0,        // на этом шаге машина сбивает героя (0 = не сбивает)
+    stepCalls: 0,         // сколько раз клиент дёрнул /api/road_step
 };
 
 function roundPayload() {
@@ -180,8 +182,15 @@ function apiAnswer(route, body) {
         if (r.step >= stepsOf(r.difficulty)) {
             return { ok: false, code: 'MAX_STEPS', step: r.step, round: roundPayload(), balance: db.balance };
         }
+        db.stepCalls += 1;
         r.step += 1;
         const mult = multOf(r.difficulty, r.step);
+        if (db.loseOnStep && r.step >= db.loseOnStep) {
+            r.status = 'lost';
+            const lost = roundPayload();
+            db.round = r;
+            return { safe: false, step: r.step, mult: 0, cashout: 0, round: lost, balance: db.balance };
+        }
         return { safe: true, step: r.step, mult, cashout: Math.floor(r.bet * mult), round: roundPayload(), balance: db.balance };
     }
     if (p === '/api/road_cashout') {
@@ -389,9 +398,13 @@ async function buttons(page) {
         .map(c => c.getBoundingClientRect().y).join(','));
     ok('машины едут по полю', Boolean(cars1) && cars1 !== cars2 && cars1 !== '', { cars1, cars2 });
 
-    // шаг кнопкой
+    // шаг кнопкой (и проверяем, что это РОВНО один запрос к серверу)
     const stepBefore = await page.evaluate(() => (road.round || {}).step);
+    const callsBefore = db.stepCalls;
     await page.locator('#road-step').click();
+    await page.waitForTimeout(800);
+    ok('«Шаг» = один запрос к серверу', db.stepCalls === callsBefore + 1,
+        { было: callsBefore, стало: db.stepCalls });
     await page.waitForTimeout(1200);
     await shot(page, '04-step');
     const stepAfter = await page.evaluate(() => (road.round || {}).step);
@@ -443,6 +456,46 @@ async function buttons(page) {
         report.push({ name: 'таблица ' + d, pass: Array.isArray(shown), extra: shown });
     }
 
+    // --- сценарий 5: проигрыш (машина сбивает) -------------------------------
+    db.loseOnStep = 0;
+    await page.evaluate(() => { road.difficulty = 'easy'; roadBuildField(); });
+    await page.locator('#road-start').click();
+    await page.waitForTimeout(900);
+    db.loseOnStep = 2;
+    await page.locator('#road-step').click();
+    await page.waitForTimeout(2600);
+    await shot(page, '12-lose');
+    const afterLose = await buttons(page);
+    ok('проигрыш возвращает панель ставки', afterLose.bet && afterLose.bet.hidden === false, afterLose.bet);
+    ok('после проигрыша герой снова на тротуаре',
+        await page.evaluate(() => !road.round && road.heroLane === 0),
+        await page.evaluate(() => ({ round: road.round, lane: road.heroLane })));
+    db.loseOnStep = 0;
+
+    // --- сценарий 6: АВТО (включено) ------------------------------------------
+    await page.locator('#road-auto-switch').click();
+    await page.waitForTimeout(300);
+    await page.evaluate(() => {
+        const btn = document.querySelector('#road-auto-rounds button[data-rounds="5"]');
+        if (btn) btn.click();
+    });
+    const stepCallsBeforeAuto = db.stepCalls;
+    await page.locator('#road-start').click();
+    await page.waitForTimeout(2000);
+    const autoRunning = await page.evaluate(() => ({
+        running: road.auto.running, played: road.auto.played, on: road.auto.on,
+        panel: !document.getElementById('road-panel-auto').hidden,
+    }));
+    await shot(page, '13-auto');
+    ok('АВТО запускает раунды и показывает свою панель',
+        autoRunning.running && autoRunning.on && autoRunning.panel, autoRunning);
+    ok('АВТО реально шагает', db.stepCalls > stepCallsBeforeAuto,
+        { было: stepCallsBeforeAuto, стало: db.stepCalls });
+    await page.evaluate(() => roadStopAuto());
+    await page.waitForTimeout(600);
+    await page.locator('#road-auto-switch').click();   // выключаем АВТО обратно
+    await page.waitForTimeout(300);
+
     // --- сценарий 2: сервер не отдал раунд (round: null) ---------------------
     db.startNoRound = true;
     await page.locator('#road-start').click();
@@ -482,12 +535,26 @@ async function buttons(page) {
     }));
 
     // --- сценарий 4: множители на плашках (Хардкор) --------------------------
+    // Сложность нельзя сменить в активном раунде — это правило игры. Закрываем
+    // «висящий» раунд от прошлого сценария и перечитываем состояние, как это
+    // сделал бы игрок кнопкой «Забрать».
+    db.round = null;
+    await page.evaluate(() => roadLoadState(true));
+    await page.waitForTimeout(300);
+    console.log('   перед выбором Хардкора: ' + JSON.stringify(await page.evaluate(() => ({
+        difficulty: road.difficulty, busy: road.busy, round: road.round && road.round.status,
+        buttons: Array.from(document.querySelectorAll('#road-diff button')).map(b => b.dataset.diff),
+        available: road.available,
+    }))));
     await page.evaluate(() => {
         document.querySelectorAll('#road-diff button').forEach(b => {
             if (b.dataset.diff === 'hardcore') b.click();
         });
     });
     await page.waitForTimeout(400);
+    console.log('   после выбора Хардкора: ' + JSON.stringify(await page.evaluate(() => ({
+        difficulty: road.difficulty, lanes: document.querySelectorAll('#road-world .road-lane').length,
+    }))));
     const shown = await page.evaluate(() => Array.from(
         document.querySelectorAll('#road-world .road-lane .rd-mult')).slice(0, 4)
         .map(el => (el.textContent || '').trim()));
@@ -497,6 +564,71 @@ async function buttons(page) {
     const wanted = ['×1,45', '×2,22', '×3,47', '×5,56'];
     ok('Хардкор показывает ×1,45 / ×2,22 / ×3,47 / ×5,56',
         JSON.stringify(shown) === JSON.stringify(wanted), { shown, wanted });
+
+    // --- сценарий 7: все 4 сложности, АВТО выкл. и вкл. ----------------------
+    for (const d of ['easy', 'medium', 'heavy', 'hardcore']) {
+        // Приводим экран в исходное состояние: раунд закрыт, авто выключено.
+        await page.evaluate(async dd => {
+            road.auto.running = false;
+            road.auto.on = false;
+            roadSetAutoSwitch(false);
+            if (road.round && road.round.status === 'active') await roadCashout(true);
+            road.difficulty = dd;
+            roadBuildField();
+            roadRenderField(true);
+        }, d);
+        await page.waitForTimeout(400);
+
+        // 1) АВТО выключено: старт → шаг → забрать
+        console.log('   перед старт-кликом ' + d + ': ' + JSON.stringify(await page.evaluate(() => ({
+            busy: road.busy, autoOn: road.auto.on, autoRun: road.auto.running,
+            disabled: document.getElementById('road-start').disabled,
+            round: road.round && road.round.status, balance: road.balance, bet: road.bet,
+        }))));
+        await page.locator('#road-start').click();
+        await page.waitForTimeout(1000);
+        const started = await page.evaluate(() => ({
+            active: Boolean(road.round && road.round.status === 'active'),
+            step: road.round && road.round.step,
+            limit: roadStepsFor(road.difficulty),
+            lanes: document.querySelectorAll('#road-world .road-lane').length,
+        }));
+        ok(`${d}: авто выкл — раунд стартовал (шаг 1 из ${started.limit})`,
+            started.active && Number(started.step) === 1, started);
+        await page.locator('#road-step').click();
+        await page.waitForTimeout(900);
+        const stepped = await page.evaluate(() => (road.round || {}).step);
+        ok(`${d}: авто выкл — «Шаг» работает`, Number(stepped) === 2, stepped);
+        await page.locator('#road-cashout').click();
+        await page.waitForTimeout(1000);
+        ok(`${d}: авто выкл — «Забрать» закрыл раунд`,
+            await page.evaluate(() => !road.round), await page.evaluate(() => road.round));
+
+        // 2) АВТО включено: ставим 2 раунда по 2 шага и жмём старт
+        await page.evaluate(() => {
+            road.auto.on = true;
+            roadSetAutoSwitch(true);
+            road.auto.steps = 2;
+            road.auto.rounds = 2;
+            road.auto.played = 0;
+        });
+        await page.locator('#road-start').click();
+        await page.waitForTimeout(3000);
+        const autoRes = await page.evaluate(() => ({
+            running: road.auto.running, played: road.auto.played,
+            panel: !document.getElementById('road-panel-auto').hidden,
+        }));
+        ok(`${d}: авто вкл — раунды идут`, autoRes.played >= 1 && autoRes.panel, autoRes);
+        await page.evaluate(() => roadStopAuto());
+        await page.waitForTimeout(600);
+        await page.evaluate(async () => {
+            road.auto.on = false;
+            roadSetAutoSwitch(false);
+            if (road.round && road.round.status === 'active') await roadCashout(true);
+        });
+        await page.waitForTimeout(400);
+    }
+    await shot(page, '14-fourth-difficulty');
 
     // итоговые логи
     // 404 на картинку героя в сценарии 3 — ожидаемые: их и проверяем.
