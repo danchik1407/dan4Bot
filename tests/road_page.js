@@ -195,7 +195,9 @@ function buildScenario(available, opts) {
 
         check('в правилах видна версия клиента', (() => {
             dom.window.roadOpenRules();
-            return /сборка 12\d/.test(doc.getElementById('road-build').textContent);
+            // Задача 131: сборка теперь двузначная-трёхзначная — проверяем формат,
+            // а не конкретное число (иначе каждый релиз ломает стенд).
+            return /сборка \d{3}/.test(doc.getElementById('road-build').textContent);
         })(), doc.getElementById('road-build').textContent);
         dom.window.close();
     }

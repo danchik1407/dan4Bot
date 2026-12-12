@@ -8711,16 +8711,25 @@ if (document.readyState === 'loading') {
    ========================================================================== */
 // Версия клиента игры. Показывается в правилах: по скриншоту сразу видно,
 // какая сборка запущена (WebView любит держать старый app.js в кэше).
-const ROAD_BUILD = '129';
+const ROAD_BUILD = '131';
+
+// Задача 131: версия ассетов игры. Telegram WebView держит картинки в кэше
+// неделями, поэтому путь у них тоже с версией — поменяли спрайт, подняли
+// число, и старый файл не «прилипает».
+const ROAD_ASSET_V = '131';
 
 // Задача 129: доля высоты поля, на которой стоит линия люков. Одна константа
 // для CSS (--hatch-y) и для JS (машины/эффекты), чтобы они не разъезжались.
 const ROAD_HATCH_FRACTION = 0.62;
 
-const ROAD_IMG = {
-    hero: 'road/hero.webp',
-    cars: ['road/gray.webp', 'road/black.webp', 'road/blue.webp', 'road/red.webp'],
-};
+const ROAD_IMG = (() => {
+    const v = '?v=' + ROAD_ASSET_V;
+    return {
+        hero: 'road/hero.webp' + v,
+        cars: ['road/gray.webp', 'road/black.webp', 'road/blue.webp', 'road/red.webp']
+            .map(file => file + v),
+    };
+})();
 
 const road = {
     mounted: false,        // поле построено
