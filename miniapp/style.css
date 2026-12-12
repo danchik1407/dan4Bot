@@ -199,20 +199,20 @@ main { padding: 0 16px; }
 .case-card { margin-top: 14px; border-radius: 20px; overflow: hidden;
     border: 1px solid rgba(74, 160, 255, 0.38);
     background: radial-gradient(120% 90% at 50% 0%, rgba(46, 128, 255, 0.22), rgba(10, 16, 30, 0) 62%), var(--card); }
-/* Кейс снят с белого фона: чтобы мягкая тень картинки не читалась «белым
-   пятном», под ним светлая «витрина» (как товарное фото). */
+/* Задача 130: картинка кейса — вырезка на прозрачном фоне, поэтому светлая
+   «витрина» под ней больше не нужна (именно она читалась белым пятном).
+   Остаётся мягкое голубое свечение в цвет кейса. */
 .case-spot { display: flex; align-items: center; justify-content: center; padding: 10px 12px 0;
-    background: radial-gradient(circle at 50% 52%, #f4f9ff 0%, #c9dcf5 34%, rgba(24, 44, 78, 0) 72%); }
+    background: radial-gradient(circle at 50% 56%, rgba(74, 160, 255, 0.22) 0%,
+                rgba(74, 160, 255, 0.06) 42%, rgba(24, 44, 78, 0) 72%); }
 .case-art { display: block; width: 100%; max-width: 320px; height: auto; filter: drop-shadow(0 12px 22px rgba(0, 0, 0, 0.45)); }
 .case-body { padding: 8px 14px 16px; text-align: center; }
-.case-title { font-size: 20px; font-weight: 900; letter-spacing: 1.5px; }
 .case-sub { font-size: 11px; color: var(--text-muted); margin: 4px 0 10px; line-height: 1.35; }
 .case-prizes-empty { font-size: 12px; color: var(--text-muted); padding: 6px 0; }
 .case-prize { padding: 9px 4px 7px; border-radius: 12px; text-align: center;
     background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(120, 170, 255, 0.18); }
 .case-prize .case-prize-img { width: 30px; height: 30px; object-fit: contain; display: block; margin: 0 auto 4px; }
 .case-prize .case-prize-name { display: block; font-size: 9px; color: var(--text-muted); line-height: 1.2; }
-.case-prize .case-prize-chance { display: block; font-size: 9px; font-weight: 800; color: #7fe3ff; margin-top: 2px; }
 .case-open-btn { width: 100%; }
 
 /* ---------- Вход в кейс AG (задача 128) ----------
@@ -226,7 +226,8 @@ main { padding: 0 16px; }
 .case-entry:active { transform: scale(0.985); }
 .case-entry-art { flex: 0 0 64px; height: 64px; display: flex; align-items: center; justify-content: center;
     border-radius: 14px; overflow: hidden;
-    background: radial-gradient(circle at 50% 55%, #f4f9ff 0%, #cfdff5 45%, rgba(24, 44, 78, 0) 78%); }
+    background: radial-gradient(circle at 50% 58%, rgba(74, 160, 255, 0.28) 0%,
+                rgba(74, 160, 255, 0.08) 48%, rgba(24, 44, 78, 0) 80%); }
 .case-entry-art img { width: 76px; height: auto; display: block; }
 .case-entry-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .case-entry-title { font-size: 14px; font-weight: 900; letter-spacing: 1.2px; }
@@ -262,53 +263,12 @@ main { padding: 0 16px; }
 .case-glow { position: absolute; inset: 8% 10%; border-radius: 50%; opacity: 0.55;
     background: radial-gradient(circle, rgba(86, 176, 255, 0.75), rgba(86, 176, 255, 0) 68%); }
 .case-stage-art { position: relative; width: 74%; max-width: 250px; filter: drop-shadow(0 14px 26px rgba(0, 0, 0, 0.55)); }
-.case-flash { position: absolute; inset: 0; background: #fff; opacity: 0; pointer-events: none; }
-/* Задача 128: вместо простой вспышки — лучи из кейса и ударная волна. */
-.case-rays { position: absolute; inset: -30%; border-radius: 50%; opacity: 0; pointer-events: none;
-    background: repeating-conic-gradient(from 0deg,
-        rgba(140, 205, 255, 0.55) 0deg 4deg, rgba(140, 205, 255, 0) 4deg 30deg);
-    -webkit-mask-image: radial-gradient(circle, #000 20%, transparent 72%);
-    mask-image: radial-gradient(circle, #000 20%, transparent 72%); }
-.case-wave { position: absolute; left: 50%; top: 50%; width: 64px; height: 64px; margin: -32px 0 0 -32px;
-    border-radius: 50%; border: 2px solid rgba(160, 215, 255, 0.9); opacity: 0; pointer-events: none; }
-.case-shards { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
-.case-shards span { position: absolute; left: 50%; top: 42%; font-size: 18px; opacity: 0;
-    animation: caseFall 1.15s ease-out forwards; animation-delay: var(--d, 0s); }
-
-@keyframes caseShake {
-    0%, 100% { transform: rotate(0) scale(1); }
-    12% { transform: rotate(-3.5deg) scale(1.03); }
-    26% { transform: rotate(3.5deg) scale(1.04); }
-    40% { transform: rotate(-4.5deg) scale(1.06); }
-    55% { transform: rotate(4.5deg) scale(1.08); }
-    70% { transform: rotate(-3deg) scale(1.11); }
-    85% { transform: rotate(3deg) scale(1.14); }
-}
-@keyframes caseBurst { 0% { opacity: 0; } 25% { opacity: 0.95; } 100% { opacity: 0; } }
-@keyframes caseOpenOut { from { transform: scale(1.14); opacity: 1; } to { transform: scale(0.55); opacity: 0; } }
-@keyframes caseFall {
-    0% { transform: translate(0, 0) scale(0.5); opacity: 0; }
-    20% { opacity: 1; }
-    100% { transform: translate(var(--x, 0px), 130px) rotate(var(--r, 140deg)) scale(1.05); opacity: 0; }
-}
-@keyframes caseResultIn { from { opacity: 0; transform: translateY(14px) scale(0.92); } to { opacity: 1; transform: none; } }
-@keyframes caseRaysIn {
-    0% { opacity: 0; transform: scale(0.55) rotate(0deg); }
-    25% { opacity: 0.9; }
-    100% { opacity: 0; transform: scale(1.3) rotate(75deg); }
-}
-@keyframes caseWaveOut {
-    0% { opacity: 0.95; transform: scale(0.3); }
-    100% { opacity: 0; transform: scale(3.6); }
-}
-
-.case-stage.is-shaking .case-stage-art { animation: caseShake 0.8s ease-in-out; }
-.case-stage.is-burst .case-stage-art { animation: caseOpenOut 0.45s ease-in forwards; }
-.case-stage.is-burst .case-flash { animation: caseBurst 0.4s ease-out; }
-.case-stage.is-burst .case-rays { animation: caseRaysIn 0.8s ease-out; }
-.case-stage.is-burst .case-wave { animation: caseWaveOut 0.7s ease-out; }
+/* Задача 130: анимация открытия (тряска, вспышка, лучи, осколки) удалена —
+   заказчик: «анимация не нужна, я так и не понял, что выпало». Результат
+   показывается сразу. */
 .case-result { min-height: 62px; }
-.case-result.show { animation: caseResultIn 0.4s ease-out; }
+/* Результат появляется сразу, без анимации: заказчик просил убрать «спецэффекты». */
+.case-result.show { display: block; }
 .case-result-title { font-size: 11px; letter-spacing: 1.4px; text-transform: uppercase; color: var(--text-muted); margin-bottom: 8px; }
 .case-result-items { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
 .case-win { min-width: 84px; padding: 8px 10px; border-radius: 14px; background: rgba(255, 255, 255, 0.06);
@@ -317,13 +277,16 @@ main { padding: 0 16px; }
 .case-win .case-win-emoji { font-size: 26px; line-height: 34px; display: block; margin-bottom: 4px; }
 .case-win b { display: block; font-size: 11px; }
 .case-win.is-empty { border-style: dashed; opacity: 0.75; }
+/* Задача 130: один приз — крупная карточка по центру. */
+.case-win--single { min-width: 168px; padding: 14px 18px; }
+.case-win--single img { width: 64px; height: 64px; margin-bottom: 8px; }
+.case-win--single .case-win-coin { width: 64px; height: 64px; }
+.case-win--single b { font-size: 20px; font-weight: 900; }
+.case-win--single .case-win-sub { display: block; margin-top: 3px; font-size: 10px;
+    letter-spacing: 0.6px; text-transform: uppercase; color: var(--text-muted); }
 .case-modal-actions { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
 .case-modal-actions .ghost-btn { background: rgba(255, 255, 255, 0.08); color: var(--text); border: 1px solid rgba(120, 170, 255, 0.28);
     border-radius: 12px; padding: 11px; font-weight: 700; font-size: 13px; }
-@media (prefers-reduced-motion: reduce) {
-    .case-stage.is-shaking .case-stage-art, .case-stage.is-burst .case-stage-art,
-    .case-stage.is-burst .case-flash, .case-shards span { animation-duration: 0.01s !important; }
-}
 
 /* Белая вспышка на 1 секунду перед рулеткой. */
 .chest-flash { position: fixed; inset: 0; background: #ffffff; opacity: 0; pointer-events: none; z-index: 9999; transition: opacity 0.25s ease; }
