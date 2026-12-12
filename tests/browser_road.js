@@ -128,6 +128,7 @@ const db = {
     startNoRound: false,
     loseOnStep: 0,        // на этом шаге машина сбивает героя (0 = не сбивает)
     stepCalls: 0,         // сколько раз клиент дёрнул /api/road_step
+    stateFail: false,     // /api/road_state отвечает 503 (сервер лежит)
 };
 
 function roundPayload() {
@@ -318,9 +319,14 @@ async function buttons(page) {
     await page.route('**/api/**', async route => {
         let body = null;
         try { body = route.request().postDataJSON(); } catch (e) { body = null; }
-        const answer = apiAnswer(route, body);
         const p = route.request().url().replace(/^https?:\/\/[^/]+/, '').split('?')[0];
         db.requests.push({ path: p, body });
+        if (db.stateFail && p === '/api/road_state') {
+            await route.fulfill({ status: 503, contentType: 'application/json',
+                body: JSON.stringify({ detail: 'Сервер просыпается' }) });
+            return;
+        }
+        const answer = apiAnswer(route, body);
         await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(answer) });
     });
 
@@ -458,7 +464,14 @@ async function buttons(page) {
 
     // --- сценарий 5: проигрыш (машина сбивает) -------------------------------
     db.loseOnStep = 0;
-    await page.evaluate(() => { road.difficulty = 'easy'; roadBuildField(); });
+    // Сложность переключаем КНОПКОЙ, как игрок: тогда и подписи на плашках,
+    // и подсветка кнопки совпадают с тем, что на сервере.
+    await page.evaluate(() => {
+        const btn = Array.from(document.querySelectorAll('#road-diff button'))
+            .find(b => b.dataset.diff === 'easy');
+        if (btn) btn.click();
+    });
+    await page.waitForTimeout(300);
     await page.locator('#road-start').click();
     await page.waitForTimeout(900);
     db.loseOnStep = 2;
@@ -630,10 +643,43 @@ async function buttons(page) {
     }
     await shot(page, '14-fourth-difficulty');
 
+    // --- сценарий 8: /api/road_state упал, «Повторить» возвращает в игру ------
+    db.round = null;
+    db.stateFail = true;
+    await page.reload({ waitUntil: 'load' });
+    await page.waitForTimeout(2200);
+    await page.route('**/road/hero.webp*', route => route.fulfill({ status: 404, body: 'nope' }));
+    await page.locator('#game-card-road').scrollIntoViewIfNeeded();
+    await page.locator('#game-card-road').click();
+    await page.waitForTimeout(2500);
+    await shot(page, '15-state-503');
+    const gateInfo = await page.evaluate(() => {
+        const gate = document.getElementById('road-gate');
+        const retry = document.getElementById('road-gate-retry');
+        return {
+            gateVisible: gate && !gate.hidden,
+            text: (document.getElementById('road-gate-text') || {}).textContent,
+            retryVisible: retry && !retry.hidden,
+        };
+    });
+    ok('упавший /api/road_state: на экране причина и кнопка повтора',
+        gateInfo.gateVisible && gateInfo.retryVisible
+        && /Не удалось загрузить|сервер/i.test(gateInfo.text || ''), gateInfo);
+    db.stateFail = false;
+    await page.locator('#road-gate-retry').click();
+    await page.waitForTimeout(2200);
+    const afterRetry = await buttons(page);
+    await shot(page, '16-after-retry');
+    ok('«Попробовать снова» входит в игру', afterRetry.gate && afterRetry.gate.hidden === true
+        && afterRetry.start && afterRetry.start.disabled === false, afterRetry.start);
+
     // итоговые логи
-    // 404 на картинку героя в сценарии 3 — ожидаемые: их и проверяем.
+    // 404 (нет картинки героя) и 503 (сервер не отдал состояние) стенд создаёт
+    // САМ — в сценариях 3 и 8 именно эти ответы и проверяются. Всё остальное
+    // в консоли считается ошибкой страницы.
+    const expected = /status of (404|503)/;
     const errors = consoleLog.filter(l => (/^pageerror:/.test(l) || (/^error:/.test(l) && l.indexOf('[road]') === -1))
-        && !(db.fatal && l.indexOf('404') !== -1));
+        && !expected.test(l));
     const badNet = staticLog.filter(l => l.indexOf('404') === 0);
     console.log('\n--- 404 статики: ' + JSON.stringify(badNet) + ' ---');
     console.log('--- сеть: ' + JSON.stringify(netLog, null, 0) + ' ---');
