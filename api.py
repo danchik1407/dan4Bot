@@ -91,7 +91,7 @@ async def _http_json(url, method: str = "GET", params=None, payload=None, timeou
 
 # Номер сборки: по нему из /api/health видно, что на сервисе НЕ старый код.
 API_BUILD = "2026-10-27-task127-cases-shop-rp-road"
-API_BUILD = "2026-10-27-task121-new-stars-prices"
+API_BUILD = "2026-10-27-task129-road-fix"
 
 # Момент старта процесса. По нему видно, что сервис только что «проснулся»:
 # Render на бесплатном тарифе усыпляет Web Service через 15 минут без входящих
@@ -5133,6 +5133,40 @@ def _road_row(round_id, user_id):
     return (res.data or [None])[0]
 
 
+def _road_row_retry(round_id, user_id, tries: int = 3):
+    """Прочитать раунд с короткими повторами.
+
+    Задача 129: после road_start/road_step строка уже записана, но PostgREST
+    может отдать пустой ответ на первый же SELECT (кэш схемы, реплика). Раньше
+    это превращало ответ в `round: null`, клиент рисовал панель раунда без
+    раунда — «Шаг» и «Забрать 0» становились мёртвыми, а герой стоял на
+    тротуаре. Именно так выглядел баг заказчика.
+    """
+    for attempt in range(max(1, tries)):
+        row = _road_row(round_id, user_id)
+        if row:
+            return row
+        if attempt + 1 < tries:
+            time.sleep(0.06)
+    return None
+
+
+def _road_payload_from_rpc(row, data) -> dict:
+    """Раунд из ответа SQL, если перечитать строку не удалось.
+
+    Значения шага/статуса/множителя приходят прямо из road_step/road_cashout —
+    этого достаточно, чтобы UI не «замерзал» на старом шаге.
+    """
+    merged = dict(row or {})
+    if data.get("step") is not None:
+        merged["step"] = data.get("step")
+    if data.get("status"):
+        merged["status"] = data.get("status")
+    if data.get("mult") is not None:
+        merged["mult"] = data.get("mult")
+    return _road_round_payload(merged, reveal=str(merged.get("status")) != "active")
+
+
 def _road_active(user_id):
     try:
         res = (supabase.table(ROAD_TABLE).select("*")
@@ -5250,7 +5284,15 @@ def _road_apply_step(row, user_id, action_id=None) -> dict:
     data = (res.data or [{}])[0] if res.data else {}
     if not data.get("ok", True):
         raise HTTPException(status_code=409, detail="Раунд уже закрыт")
-    fresh = _road_row(row.get("id"), user_id) or row
+    fresh = _road_row_retry(row.get("id"), user_id, tries=2)
+    if fresh:
+        round_payload = _road_round_payload(fresh, reveal=not safe)
+    else:
+        # Строка не читается, но шаг УЖЕ записан SQL-функцией. Отдаём клиенту
+        # правду из ответа RPC, иначе игрок видит «шаг не работает» и жмёт снова.
+        logger.warning("road_step: раунд %s записан, но не читается — отдаю из RPC",
+                       row.get("id"))
+        round_payload = _road_payload_from_rpc(row, data)
     if not safe:
         stats_note(user_id, lost_games=bet)
         _ROAD_LAST_ACTION.pop(str(user_id), None)
@@ -5261,7 +5303,7 @@ def _road_apply_step(row, user_id, action_id=None) -> dict:
         "next_mult": round(road.multiplier(difficulty, step + 1), 2)
         if step < road.MAX_STEPS else None,
         "cashout": road.payout(bet, new_mult) if safe else 0,
-        "round": _road_round_payload(fresh, reveal=not safe),
+        "round": round_payload,
         "balance": _road_balance(user_id),
     }
 
@@ -5274,6 +5316,55 @@ async def road_state(data: RoadState):
     active = _road_active(user_id)
     return _road_state_payload(user_id, is_admin,
                                _road_round_payload(active) if active else None)
+
+
+@app.post("/api/road_ready")
+async def road_ready(data: RoadState):
+    """Диагностика игры для админа: читается ли таблица и чем именно.
+
+    Задача 129: когда «Шаг» не работает, виновата не кнопка, а база —
+    нет миграции, RLS без политики для service_role или ключ без service role.
+    Эта ручка отвечает одной строкой, что именно не так (как /api/chest_ready).
+    """
+    _user, user_id, is_admin = _road_gate(data.initData, check_open=False,
+                                          require_admin=False)
+    if not is_admin:
+        raise HTTPException(status_code=403, detail=ROAD_SOON_TEXT)
+
+    def _probe():
+        res = supabase.table(ROAD_TABLE).select("*").limit(1).execute()
+        return res.data or []
+
+    try:
+        rows = await asyncio.to_thread(_probe)
+    except Exception as exc:  # noqa: BLE001 — покажем причину, а не 500
+        logger.error("road_ready: таблица %s недоступна: %s", ROAD_TABLE, exc)
+        return JSONResponse(status_code=200, content={
+            "ok": False,
+            "table": ROAD_TABLE,
+            "error": f"{type(exc).__name__}: {exc}"[:400],
+            "migration": "supabase/migrations/20261220000000_road_rounds.sql",
+            "hint": "Примените миграцию и выполните NOTIFY pgrst, 'reload schema'",
+        })
+    service_key = bool(os.getenv("SUPABASE_SERVICE_KEY")
+                       or os.getenv("SUPABASE_SERVICE_ROLE_KEY"))
+    return {
+        "ok": True,
+        "table": ROAD_TABLE,
+        "rows_preview": len(rows),
+        "service_key": service_key,
+        # Без service-ключа RLS не пускает SELECT в road_rounds: старт «работает»
+        # (SECURITY DEFINER), а чтение — нет. Ровно это ломало игру.
+        "hint": None if service_key else
+                "нет SUPABASE_SERVICE_KEY: SELECT в road_rounds закроет RLS",
+        "admin_only": bool(ROAD_ADMIN_ONLY),
+        "open_all": bool(ROAD_OPEN_ALL),
+        "max_steps": road.MAX_STEPS,
+        "min_bet": road.MIN_BET,
+        "max_bet": road.MAX_BET,
+        "first_step_on_start": bool(road.AUTO_FIRST_STEP),
+        "build": API_BUILD,
+    }
 
 
 @app.post("/api/road_start")
@@ -5341,7 +5432,17 @@ async def road_start(data: RoadStart):
         raise HTTPException(status_code=400, detail=detail)
 
     stats_note(user_id, coins_spent=amount, games_played=1)
-    round_row = _road_row(result.get("round_id"), user_id)
+    round_row = _road_row_retry(result.get("round_id"), user_id)
+    if not round_row:
+        # Раунд создан, деньги списаны, а строка не читается: так бывает при
+        # RLS без политики для service_role или без SUPABASE_SERVICE_KEY.
+        # Молчать нельзя — иначе игрок видит панель с «Забрать 0» и мёртвый
+        # «Шаг» (баг 129), а деньги уже ушли со счёта.
+        logger.error("road_start: раунд %s создан, но не читается (RLS/service key?)",
+                     result.get("round_id"))
+        raise HTTPException(status_code=503, detail=(
+            "Раунд создан, но база его не отдаёт — напишите админу "
+            "(проверьте SUPABASE_SERVICE_KEY и миграцию road_rounds)"))
     payload = {
         "ok": True,
         "balance": _safe_int(result.get("coins"), _road_balance(user_id)),
@@ -5408,7 +5509,7 @@ async def road_cashout(data: RoadCashout):
         raise HTTPException(status_code=400, detail=detail)
 
     payout = _safe_int(result.get("payout"), 0)
-    fresh = _road_row(row.get("id"), user_id)
+    fresh = _road_row_retry(row.get("id"), user_id, tries=2)
     if payout > 0:
         stats_note(user_id, coins_earned=payout, games_won=1)
         board_note_games(user_id, payout, bet=bet, win=True)
@@ -5418,7 +5519,8 @@ async def road_cashout(data: RoadCashout):
         "payout": payout,
         "balance": _safe_int(result.get("coins"), _road_balance(user_id)),
         "mult": round(float(result.get("mult") or row.get("mult") or 1.0), 2),
-        "round": _road_round_payload(fresh, reveal=True),
+        "round": _road_round_payload(fresh, reveal=True) if fresh else
+        _road_payload_from_rpc(dict(row, payout=payout), {"status": "won"}),
     }
 
 
