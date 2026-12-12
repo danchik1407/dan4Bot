@@ -133,8 +133,19 @@ check("> Сундуки<" not in index and "📦 Сундуки" not in index, "
 check('data-tab="chests"' in index and "Кейсы</div>" in index, "в нижнем меню тоже «Кейсы»")
 check('id="chest-buttons"' in index and "chest-card--compact" in index,
       "два прежних кейса стоят компактными карточками")
-check("case-card" in index and 'src="case_ag.webp' in index, "под ними большой кейс AG")
-check('id="case-prizes"' in index, "внизу кейса витрина призов")
+check("case-card" in index and 'src="case_ag.webp' in index, "внутри вкладки большой кейс AG")
+check('id="case-prizes"' in index, "под кейсом витрина призов")
+# Задача 128: сам кейс живёт во внутренней вкладке, в списке — только вход.
+check('id="case-entry"' in index and "openCaseView()" in index,
+      "в списке кейсов — плитка-вход во внутреннюю вкладку")
+check('id="case-view" hidden' in index, "внутренняя вкладка кейса спрятана по умолчанию")
+check('id="chests-main"' in index, "список кейсов и экран кейса переключаются")
+check("Открыть за 1 500 🪙" not in index and "Открыть за 1500 <img" in index,
+      "кнопка внутри — «Открыть за 1500» со своей монетой")
+check("case-entry-price" in index and 'src="coin.png"' in index,
+      "на входе цена 1500 с нашей монетой")
+check("🪙" not in index.split('id="case-view"')[1].split('</section>')[0],
+      "в витрине кейса нет эмодзи-монеты — только coin.png")
 check('id="case-modal"' in index and 'id="case-shards"' in index, "есть окно анимации открытия")
 check("каждый приз разыгрывается отдельно" in index.lower(),
       "игроку написано, что призы независимы")
@@ -151,6 +162,14 @@ check(".case-prize-chance" in css, "шансы призов показаны в 
 
 js = read("miniapp/app.js")
 check("function openAgCase" in js and "/api/open_case" in js, "клиент открывает кейс через сервер")
+check("function openCaseView" in js and "function closeCaseView" in js,
+      "внутренняя вкладка открывается и закрывается")
+check("function caseCoinImg" in js and "COIN_IMG_SRC" in js,
+      "монета в кейсе — своя картинка (coin.png), а не эмодзи")
+check("🪙" not in js.split("function caseCoinImg")[1].split("async function loadCaseInfo")[0],
+      "в витрине и результате кейса нет эмодзи-монеты")
+check('caseShards' not in js or "case-shard-coin" in js,
+      "осколки-монеты тоже рисуются картинкой")
 check("caseChanceText" in js and "renderCasePrizes" in js, "витрина призов рисуется из ответа сервера")
 check("caseOpening" in js, "кнопка не открывает два кейса одним тапом")
 
@@ -189,6 +208,15 @@ check('id="road-auto-box">' in index and "hidden" not in index.split('id="road-a
       "панель «Шаги/Раунды» видна всегда, а не только при включённом АВТО")
 check("road-auto-hint" in index and "road-auto-hint" in js, "у панели есть подпись состояния")
 check(".road-auto-box.is-off" in css, "выключенная панель приглушена")
+
+# ------------------------------------------------- дорога: видна админам ----
+check("function roadIsAdminKnown" in js and "showForAdmin" in js,
+      "админ видит карточку дороги, даже если состояние не загрузилось")
+check("roadRetryGate" in js and 'id="road-gate-retry"' in index,
+      "на заставке есть «Попробовать снова» вместо вечной загрузки")
+check("Не удалось загрузить игру: сервер не ответил" in js,
+      "ошибка загрузки игры объяснена игроку")
+check("function roadLoadState(force)" in js, "состояние можно перечитать принудительно")
 
 print()
 print(f"ИТОГО: {OK} ok, {FAIL} fail")

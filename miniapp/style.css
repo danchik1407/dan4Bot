@@ -207,15 +207,49 @@ main { padding: 0 16px; }
 .case-body { padding: 8px 14px 16px; text-align: center; }
 .case-title { font-size: 20px; font-weight: 900; letter-spacing: 1.5px; }
 .case-sub { font-size: 11px; color: var(--text-muted); margin: 4px 0 10px; line-height: 1.35; }
-.case-prizes { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; margin-bottom: 12px; }
 .case-prizes-empty { font-size: 12px; color: var(--text-muted); padding: 6px 0; }
-.case-prize { width: 62px; padding: 7px 4px 6px; border-radius: 12px; text-align: center;
+.case-prize { padding: 9px 4px 7px; border-radius: 12px; text-align: center;
     background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(120, 170, 255, 0.18); }
-.case-prize img { width: 26px; height: 26px; object-fit: contain; display: block; margin: 0 auto 3px; }
-.case-prize .case-prize-emoji { font-size: 20px; line-height: 26px; display: block; margin-bottom: 3px; }
+.case-prize .case-prize-img { width: 30px; height: 30px; object-fit: contain; display: block; margin: 0 auto 4px; }
 .case-prize .case-prize-name { display: block; font-size: 9px; color: var(--text-muted); line-height: 1.2; }
 .case-prize .case-prize-chance { display: block; font-size: 9px; font-weight: 800; color: #7fe3ff; margin-top: 2px; }
 .case-open-btn { width: 100%; }
+
+/* ---------- Вход в кейс AG (задача 128) ----------
+   В списке кейсов — только плитка-вход «AG CASE · 1500»: без кнопки «Открыть»
+   и без списка призов. Сам кейс и призы живут на внутреннем экране. */
+.case-entry { display: flex; align-items: center; gap: 12px; width: 100%; margin-top: 14px;
+    font-family: inherit; font-size: inherit; -webkit-appearance: none; appearance: none;
+    padding: 10px 14px 10px 10px; border-radius: 18px; text-align: left; cursor: pointer;
+    border: 1px solid rgba(74, 160, 255, 0.38); color: var(--text);
+    background: radial-gradient(120% 140% at 0% 0%, rgba(46, 128, 255, 0.28), rgba(10, 16, 30, 0) 70%), var(--card); }
+.case-entry:active { transform: scale(0.985); }
+.case-entry-art { flex: 0 0 64px; height: 64px; display: flex; align-items: center; justify-content: center;
+    border-radius: 14px; overflow: hidden;
+    background: radial-gradient(circle at 50% 55%, #f4f9ff 0%, #cfdff5 45%, rgba(24, 44, 78, 0) 78%); }
+.case-entry-art img { width: 76px; height: auto; display: block; }
+.case-entry-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.case-entry-title { font-size: 14px; font-weight: 900; letter-spacing: 1.2px; }
+.case-entry-price { display: inline-flex; align-items: center; gap: 6px;
+    font-size: 15px; font-weight: 900; color: #ffd76a; font-variant-numeric: tabular-nums; }
+.case-entry-price .coin-img { width: 18px; height: 18px; }
+.case-entry-chevron { flex: 0 0 auto; font-size: 22px; font-weight: 800; color: #7f97c9; }
+
+/* ---------- Внутренний экран кейса ---------- */
+/* display:block перебил бы атрибут hidden — поэтому явное правило. */
+.case-view:not([hidden]) { display: block; }
+.case-view[hidden] { display: none !important; }
+.case-back { display: inline-flex; align-items: center; gap: 6px; font-family: inherit; margin: 0 0 10px 0; padding: 7px 14px;
+    border-radius: 999px; border: 1px solid rgba(120, 170, 255, 0.3); background: rgba(20, 34, 60, 0.75);
+    color: #b8ccf5; font-size: 12px; font-weight: 800; cursor: pointer; }
+.case-prizes-title { margin: 16px 0 8px; font-size: 13px; font-weight: 800; letter-spacing: 0.4px; color: #cfdcf7; }
+.case-prizes { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.case-prize-img { width: 30px; height: 30px; object-fit: contain; display: block; margin: 0 auto 4px; }
+.case-prize--coin .case-prize-name { color: #ffd76a; font-weight: 800; }
+.case-win-coin { width: 34px; height: 34px; object-fit: contain; display: block; margin: 0 auto 4px; }
+.case .coin-img, .case-coin { object-fit: contain; }
+.case-shard-coin { width: 18px; height: 18px; display: block; }
+.case-open-btn .coin-img { width: 16px; height: 16px; vertical-align: -3px; }
 
 /* ---------- Оверлей открытия кейса ---------- */
 .case-modal { position: fixed; inset: 0; z-index: 1200; display: none; align-items: center; justify-content: center;
@@ -229,6 +263,14 @@ main { padding: 0 16px; }
     background: radial-gradient(circle, rgba(86, 176, 255, 0.75), rgba(86, 176, 255, 0) 68%); }
 .case-stage-art { position: relative; width: 74%; max-width: 250px; filter: drop-shadow(0 14px 26px rgba(0, 0, 0, 0.55)); }
 .case-flash { position: absolute; inset: 0; background: #fff; opacity: 0; pointer-events: none; }
+/* Задача 128: вместо простой вспышки — лучи из кейса и ударная волна. */
+.case-rays { position: absolute; inset: -30%; border-radius: 50%; opacity: 0; pointer-events: none;
+    background: repeating-conic-gradient(from 0deg,
+        rgba(140, 205, 255, 0.55) 0deg 4deg, rgba(140, 205, 255, 0) 4deg 30deg);
+    -webkit-mask-image: radial-gradient(circle, #000 20%, transparent 72%);
+    mask-image: radial-gradient(circle, #000 20%, transparent 72%); }
+.case-wave { position: absolute; left: 50%; top: 50%; width: 64px; height: 64px; margin: -32px 0 0 -32px;
+    border-radius: 50%; border: 2px solid rgba(160, 215, 255, 0.9); opacity: 0; pointer-events: none; }
 .case-shards { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
 .case-shards span { position: absolute; left: 50%; top: 42%; font-size: 18px; opacity: 0;
     animation: caseFall 1.15s ease-out forwards; animation-delay: var(--d, 0s); }
@@ -250,10 +292,21 @@ main { padding: 0 16px; }
     100% { transform: translate(var(--x, 0px), 130px) rotate(var(--r, 140deg)) scale(1.05); opacity: 0; }
 }
 @keyframes caseResultIn { from { opacity: 0; transform: translateY(14px) scale(0.92); } to { opacity: 1; transform: none; } }
+@keyframes caseRaysIn {
+    0% { opacity: 0; transform: scale(0.55) rotate(0deg); }
+    25% { opacity: 0.9; }
+    100% { opacity: 0; transform: scale(1.3) rotate(75deg); }
+}
+@keyframes caseWaveOut {
+    0% { opacity: 0.95; transform: scale(0.3); }
+    100% { opacity: 0; transform: scale(3.6); }
+}
 
 .case-stage.is-shaking .case-stage-art { animation: caseShake 0.8s ease-in-out; }
 .case-stage.is-burst .case-stage-art { animation: caseOpenOut 0.45s ease-in forwards; }
 .case-stage.is-burst .case-flash { animation: caseBurst 0.4s ease-out; }
+.case-stage.is-burst .case-rays { animation: caseRaysIn 0.8s ease-out; }
+.case-stage.is-burst .case-wave { animation: caseWaveOut 0.7s ease-out; }
 .case-result { min-height: 62px; }
 .case-result.show { animation: caseResultIn 0.4s ease-out; }
 .case-result-title { font-size: 11px; letter-spacing: 1.4px; text-transform: uppercase; color: var(--text-muted); margin-bottom: 8px; }
@@ -4354,3 +4407,8 @@ html.ny .ny-board-row.top-3 .ny-board-place { color: #ffd75e; }
     100% { transform: scale(1); box-shadow: none; }
 }
 .case-error { font-size: 13px; color: #ff9a9a; line-height: 1.4; }
+
+/* Задача 128: на совсем узких экранах призы кейса — по три в ряд. */
+@media (max-width: 340px) {
+    .case-prizes { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
