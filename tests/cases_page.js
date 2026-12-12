@@ -25,18 +25,20 @@ function check(name, cond, extra) {
 }
 const wait = ms => new Promise(r => setTimeout(r, ms));
 
+// Задача 130: сервер больше НЕ присылает проценты (это внутренняя информация),
+// и за открытие выпадает ровно один приз.
 const CASE_TABLE = {
-    id: 'ag_case', title: 'Кейс AG', subtitle: 'AG CASE', price: 1500, independent: true,
+    id: 'ag_case', title: 'Кейс AG', subtitle: 'AG CASE', price: 1500, single: true,
     rewards: [
-        { kind: 'capsule', item_id: 'galactic', amount: 1, title: 'Галактическая капсула', emoji: '🌌', chance: 0.5 },
-        { kind: 'capsule', item_id: 'diamond', amount: 1, title: 'Алмазная капсула', emoji: '💎', chance: 5 },
-        { kind: 'capsule', item_id: 'ruby', amount: 1, title: 'Рубиновая капсула', emoji: '♦️', chance: 20 },
-        { kind: 'capsule', item_id: 'uniq_capsule', amount: 1, title: 'Уникальная капсула', emoji: '⚱️', chance: 50 },
-        { kind: 'capsule', item_id: 'capsule', amount: 1, title: 'Обычная капсула', emoji: '💊', chance: 90 },
-        { kind: 'coins', amount: 800, title: '800 коинов', emoji: '🪙', chance: 15 },
-        { kind: 'coins', amount: 100, title: '100 коинов', emoji: '🪙', chance: 80 },
-        { kind: 'coins', amount: 50, title: '50 коинов', emoji: '🪙', chance: 85 },
-        { kind: 'coins', amount: 0, title: '0 коинов', emoji: '🪙', chance: 50 },
+        { kind: 'capsule', item_id: 'galactic', amount: 1, title: 'Галактическая капсула', emoji: '🌌' },
+        { kind: 'capsule', item_id: 'diamond', amount: 1, title: 'Алмазная капсула', emoji: '💎' },
+        { kind: 'capsule', item_id: 'ruby', amount: 1, title: 'Рубиновая капсула', emoji: '♦️' },
+        { kind: 'capsule', item_id: 'uniq_capsule', amount: 1, title: 'Уникальная капсула', emoji: '⚱️' },
+        { kind: 'capsule', item_id: 'capsule', amount: 1, title: 'Обычная капсула', emoji: '💊' },
+        { kind: 'coins', amount: 800, title: '800 коинов', emoji: '🪙' },
+        { kind: 'coins', amount: 100, title: '100 коинов', emoji: '🪙' },
+        { kind: 'coins', amount: 50, title: '50 коинов', emoji: '🪙' },
+        { kind: 'coins', amount: 0, title: '0 коинов', emoji: '🪙' },
     ],
 };
 
@@ -61,15 +63,23 @@ function buildScenario() {
         '/api/open_case': () => {
             server.calls.push('/api/open_case');
             server.opens += 1;
-            server.balance -= 1500;
-            server.balance += 100;
+            server.balance -= 1500;   // приз — капсула, коинов не начисляем
+            // Задача 130: один приз. Второе открытие — «пусто» (0 коинов),
+            // чтобы проверить, что пустота показывается монетой с нулём.
+            if (server.opens === 2) {
+                return {
+                    ok: true, case: 'ag_case', price: 1500,
+                    rewards: [{ kind: 'coins', amount: 0, title: '0 коинов', emoji: '🪙' }],
+                    coins: 0, items: [], empty: true,
+                    new_balance: server.balance, inventory: [],
+                };
+            }
             return {
                 ok: true, case: 'ag_case', price: 1500,
                 rewards: [
-                    { kind: 'capsule', item_id: 'ruby', amount: 1, title: 'Рубиновая капсула', emoji: '♦️', chance: 20 },
-                    { kind: 'coins', amount: 100, title: '100 коинов', emoji: '🪙', chance: 80 },
+                    { kind: 'capsule', item_id: 'ruby', amount: 1, title: 'Рубиновая капсула', emoji: '♦️' },
                 ],
-                coins: 100, items: ['ruby'], empty: false,
+                coins: 0, items: ['ruby'], empty: false,
                 new_balance: server.balance, inventory: ['ruby'],
             };
         },
@@ -170,10 +180,13 @@ function buildScenario() {
 
     const prizes = doc.querySelectorAll('#case-prizes .case-prize');
     check('витрина большого кейса заполнилась с сервера', prizes.length === 9, prizes.length);
-    check('шансы показаны как в задании',
-        /0\.5%/.test(doc.getElementById('case-prizes').textContent)
-        && /90%/.test(doc.getElementById('case-prizes').textContent),
+    // Задача 130: «зачем людям знать проценты» — шансов в витрине нет.
+    check('в витрине НЕТ процентов',
+        !/%/.test(doc.getElementById('case-prizes').textContent),
         doc.getElementById('case-prizes').textContent.slice(0, 120));
+    check('внутри экрана кейса нет дубля заголовка',
+        !/AG CASE/.test(doc.getElementById('case-view').textContent),
+        doc.getElementById('case-view').textContent.slice(0, 80));
     check('в витрине есть и капсулы, и монеты',
         doc.querySelectorAll('#case-prizes img').length === 9);
     check('монеты в витрине — наши (coin.png), без жёлтого эмодзи',
@@ -183,29 +196,49 @@ function buildScenario() {
 
     // ---------------- открытие кейса ----------------
     doc.getElementById('case-open-btn').click();
-    await wait(150);
-    check('окно открытия показалось', doc.getElementById('case-modal').classList.contains('show'));
-    check('кейс трясётся', doc.getElementById('case-stage').classList.contains('is-shaking'));
-    await wait(1500);
+    await wait(300);
+    check('окно результата показалось', doc.getElementById('case-modal').classList.contains('show'));
+    // Задача 130: никакой тряски/вспышки — результат виден сразу.
+    check('анимации открытия нет',
+        !doc.getElementById('case-stage').classList.contains('is-shaking')
+        && !doc.getElementById('case-stage').classList.contains('is-burst'));
     check('запрос ушёл на сервер', server.calls.filter(c => c === '/api/open_case').length === 1, server.calls);
-    check('результат показан списком', doc.querySelectorAll('#case-result .case-win').length === 2,
-        doc.getElementById('case-result').innerHTML.slice(0, 160));
-    check('капсула и монеты подписаны',
-        /Рубиновая капсула/.test(doc.getElementById('case-result').textContent)
-        && /100 коинов/.test(doc.getElementById('case-result').textContent));
-    check('монета в результате — картинка, а не эмодзи',
-        Boolean(doc.querySelector('#case-result img[src*="coin.png"]'))
-        && !/🪙/.test(doc.getElementById('case-result').innerHTML));
-    check('баланс обновился (5000 − 1500 + 100)', server.balance === 3600 && /3\s?600/.test(
+    check('показан РОВНО один приз',
+        doc.querySelectorAll('#case-result .case-win').length === 1,
+        doc.getElementById('case-result').innerHTML.slice(0, 200));
+    check('приз подписан', /Рубиновая капсула/.test(doc.getElementById('case-result').textContent),
+        doc.getElementById('case-result').textContent);
+    check('баланс обновился (5000 − 1500)', server.balance === 3500 && /3\s?500/.test(
         String(dom.window.eval('balance'))), dom.window.eval('balance'));
-    check('вспышка сработала', doc.getElementById('case-stage').classList.contains('is-burst'));
+    check('внутри окна нет «Открыть ещё»',
+        !doc.getElementById('case-again-btn')
+        && !/Открыть ещё/.test(doc.getElementById('case-modal').textContent));
 
-    doc.getElementById('case-again-btn').click();
-    await wait(1500);
-    check('можно открыть ещё раз', server.calls.filter(c => c === '/api/open_case').length === 2, server.calls);
     doc.getElementById('case-close-btn').click();
     await wait(50);
     check('«Забрать» закрывает окно', !doc.getElementById('case-modal').classList.contains('show'));
+    check('после закрытия окно результата пустое',
+        !doc.getElementById('case-result').classList.contains('show'));
+
+    // Ещё одно открытие — уже с экрана кейса (кнопка «Открыть за 1500»).
+    doc.getElementById('case-open-btn').click();
+    await wait(300);
+    check('можно открыть кейс ещё раз с экрана кейса',
+        server.calls.filter(c => c === '/api/open_case').length === 2, server.calls);
+    const emptyHtml = doc.getElementById('case-result').innerHTML;
+    const zeroEl = doc.querySelector('#case-result .case-win b');
+    check('пустой исход показан монетой с нулём',
+        doc.querySelectorAll('#case-result .case-win').length === 1
+        && Boolean(doc.querySelector('#case-result img[src*="coin.png"]'))
+        && zeroEl && zeroEl.textContent.trim() === '0',
+        { html: doc.getElementById('case-result').innerHTML.slice(0, 200) });
+    check('в пустом исходе нет слова «коинов» и эмодзи',
+        !/🪙/.test(emptyHtml) && !/коинов/.test(doc.getElementById('case-result').textContent),
+        doc.getElementById('case-result').textContent);
+    check('за пустое открытие списали только цену (5000 − 1500 − 1500)',
+        server.balance === 2000, server.balance);
+    doc.getElementById('case-close-btn').click();
+    await wait(50);
 
     dom.window.closeCaseView();
     await wait(50);

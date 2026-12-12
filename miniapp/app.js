@@ -3426,12 +3426,6 @@ function caseCoinImg(cls) {
     return `<img class="coin-img ${cls || 'case-coin'}" src="${COIN_IMG_SRC}" alt="коин">`;
 }
 
-function caseChanceText(chance) {
-    const value = Number(chance) || 0;
-    if (!value) return '0%';
-    return `${value < 1 ? value.toFixed(2).replace(/0+$/, '') : (Math.round(value * 10) / 10)}%`;
-}
-
 function casePrizeName(reward) {
     // Монета рисуется картинкой (coin.png), эмодзи тут не нужен.
     if (reward.kind === 'coins') return String(Number(reward.amount) || 0);
@@ -3441,6 +3435,9 @@ function casePrizeName(reward) {
 function renderCasePrizes(table) {
     const box = document.getElementById('case-prizes');
     if (!box || !table || !Array.isArray(table.rewards)) return;
+    // Задача 130: проценты больше не показываем — заказчик: «зачем людям знать
+    // шансы, это наша информация». В карточке только картинка и название,
+    // у монеты — сумма.
     box.innerHTML = table.rewards.map(reward => {
         const isCapsule = reward.kind === 'capsule';
         const pic = isCapsule
@@ -3450,9 +3447,30 @@ function renderCasePrizes(table) {
             ? casePrizeName(reward)
             : `${Number(reward.amount) || 0}`;
         return `<div class="case-prize${isCapsule ? '' : ' case-prize--coin'}">${pic}`
-            + `<span class="case-prize-name">${name}</span>`
-            + `<span class="case-prize-chance">${caseChanceText(reward.chance)}</span></div>`;
+            + `<span class="case-prize-name">${name}</span></div>`;
     }).join('');
+}
+
+// Один приз — один блок. Пусто показываем монетой с нулём (заказчик: «пустота —
+// это 0, так и напиши»).
+function caseOnePrizeHtml(data) {
+    const rewards = (data && Array.isArray(data.rewards)) ? data.rewards : [];
+    if (!rewards.length) {
+        return `<div class="case-win case-win--single">${caseCoinImg('case-win-coin')}`
+            + `<b>0</b><span class="case-win-sub">пусто</span></div>`;
+    }
+    const reward = rewards[0];
+    if (reward.kind === 'capsule') {
+        // Полное название («Рубиновая капсула»), а не обрезанное для плитки.
+        const title = String(reward.title || casePrizeName(reward));
+        return `<div class="case-win case-win--single">`
+            + `<img src="${caseItemIcon(reward.item_id)}" alt=""><b>${title}</b>`
+            + `<span class="case-win-sub">в кармане</span></div>`;
+    }
+    const amount = Number(reward.amount) || 0;
+    return `<div class="case-win case-win--single">${caseCoinImg('case-win-coin')}`
+        + `<b>${amount}</b>`
+        + `<span class="case-win-sub">${amount > 0 ? 'на баланс' : 'пусто'}</span></div>`;
 }
 
 // ================= ВНУТРЕННЯЯ ВКЛАДКА КЕЙСА (задача 128) =================
@@ -3494,47 +3512,6 @@ async function loadCaseInfo(force) {
     return caseInfo;
 }
 
-function caseRewardsHtml(data) {
-    const rewards = (data && Array.isArray(data.rewards)) ? data.rewards : [];
-    if (!rewards.length) {
-        return '<div class="case-win is-empty"><span class="case-win-emoji">🫙</span><b>Пусто</b></div>';
-    }
-    return rewards.map(reward => {
-        if (reward.kind === 'capsule') {
-            return `<div class="case-win"><img src="${caseItemIcon(reward.item_id)}" alt="">`
-                + `<b>${reward.title || ''}</b></div>`;
-        }
-        return `<div class="case-win">${caseCoinImg('case-win-coin')}`
-            + `<b>${Number(reward.amount) || 0} коинов</b></div>`;
-    }).join('');
-}
-
-// Капсулы и монеты, которые разлетаются из кейса. Чистое украшение: призы уже
-// начислены сервером к этому моменту.
-function caseSpawnShards() {
-    const box = document.getElementById('case-shards');
-    if (!box) return;
-    const icons = ['💊', 'coin', '💎', '♦️', '⚱️', '🌌'];
-    box.innerHTML = '';
-    for (let i = 0; i < 14; i++) {
-        const el = document.createElement('span');
-        const icon = icons[i % icons.length];
-        if (icon === 'coin') {
-            const img = document.createElement('img');
-            img.src = COIN_IMG_SRC;
-            img.alt = '';
-            img.className = 'coin-img case-shard-coin';
-            el.appendChild(img);
-        } else {
-            el.textContent = icon;
-        }
-        el.style.setProperty('--x', `${(Math.random() * 2 - 1) * 120}px`);
-        el.style.setProperty('--r', `${(Math.random() * 2 - 1) * 360}deg`);
-        el.style.setProperty('--d', `${Math.random() * 0.25}s`);
-        box.appendChild(el);
-    }
-}
-
 function closeCaseModal() {
     const modal = document.getElementById('case-modal');
     const stage = document.getElementById('case-stage');
@@ -3545,22 +3522,31 @@ function closeCaseModal() {
     caseOpening = false;
 }
 
-async function openAgCase(options) {
+// Блокируем кнопку «Открыть» на время запроса: двойной тап не должен улетать
+// в сервер дважды (там ещё и лимит 0.25 с — игрок получил бы 429).
+function caseSetOpenBusy(busy) {
+    const btn = document.getElementById('case-open-btn');
+    if (!btn) return;
+    btn.disabled = Boolean(busy);
+    btn.classList.toggle('is-waiting', Boolean(busy));
+}
+
+async function openAgCase() {
     if (caseOpening) return;
     const price = Number(caseInfo && caseInfo.price) || 1500;
     if (balanceKnown && balance < price) {
-        return tg.showAlert(`Кейс стоит ${price} коинов, у вас ${balance}. Не хватает ${price - balance} 🪙`);
+        return tg.showAlert(`Кейс стоит ${price} коинов, у вас ${balance}. Не хватает ${price - balance}`);
     }
     const modal = document.getElementById('case-modal');
-    const stage = document.getElementById('case-stage');
     const result = document.getElementById('case-result');
     caseOpening = true;
-    if (modal) { modal.classList.add('show'); modal.setAttribute('aria-hidden', 'false'); }
+    caseSetOpenBusy(true);
+    // Задача 130: никакой тряски и «взрыва» — сразу результат. Заказчик:
+    // «анимация не нужна, я так и не понял, что выпало».
     if (result) { result.classList.remove('show'); result.innerHTML = ''; }
-    if (stage) { stage.classList.remove('is-burst'); stage.classList.add('is-shaking'); }
+    if (modal) { modal.classList.add('show'); modal.setAttribute('aria-hidden', 'false'); }
     playSound('click');
 
-    const started = Date.now();
     let data = null, errorText = '';
     try {
         const res = await fetch(`${API_URL}/api/open_case`, {
@@ -3575,26 +3561,19 @@ async function openAgCase(options) {
         errorText = 'Ошибка соединения';
     }
 
-    // Анимация: тряска → вспышка → призы. Дольше ~1.1 с не держим: сервер уже
-    // всё начислил, заставлять игрока ждать незачем.
-    await caseWait(820 - (Date.now() - started));
-    if (stage) { stage.classList.remove('is-shaking'); stage.classList.add('is-burst'); }
-
     if (errorText) {
         if (result) {
             result.innerHTML = `<div class="case-result-title">Не вышло</div>`
                 + `<div class="case-error">${errorText}</div>`;
             result.classList.add('show');
         }
-        if (stage) stage.classList.remove('is-burst');
         caseOpening = false;
+        caseSetOpenBusy(false);
         return;
     }
 
-    caseSpawnShards();
-    await caseWait(300);
-
-    // Начисление уже сделано сервером — здесь только показываем и запоминаем.
+    // Приз уже начислен сервером в момент открытия — «Забрать» ничего не
+    // начисляет, оно только закрывает окно.
     const newBalance = Number(data && data.new_balance);
     if (Number.isFinite(newBalance)) { balance = newBalance; balanceKnown = true; }
     if (data && Array.isArray(data.inventory)) inventory = data.inventory;
@@ -3603,11 +3582,13 @@ async function openAgCase(options) {
 
     if (result) {
         result.innerHTML = `<div class="case-result-title">Выпало</div>`
-            + `<div class="case-result-items">${caseRewardsHtml(data)}</div>`;
+            + caseOnePrizeHtml(data);
         result.classList.add('show');
     }
     caseOpening = false;
+    caseSetOpenBusy(false);
 }
+
 
 // ================= МАГАЗИН =================
 // Если сервер хоть раз ответил «тираж списать не удалось» (RLS / нет миграции),

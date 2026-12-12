@@ -12,7 +12,7 @@
     <meta http-equiv="Pragma" content="no-cache">
     <meta http-equiv="Expires" content="0">
     <title>AURA GAME</title>
-    <link rel="stylesheet" href="style.css?v=aura-129">
+    <link rel="stylesheet" href="style.css?v=aura-130">
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
 </head>
 <body>
@@ -327,7 +327,7 @@
                  просто 1500 — нажимают и попадают во внутреннюю вкладку, где
                  сверху кейс, а под ним призы». -->
             <button class="case-entry" id="case-entry" onclick="openCaseView()">
-                <span class="case-entry-art"><img src="case_ag.webp?v=2" alt="Кейс AG" loading="lazy"></span>
+                <span class="case-entry-art"><img src="case_ag.webp?v=3" alt="Кейс AG" loading="lazy"></span>
                 <span class="case-entry-text">
                     <span class="case-entry-title">AG CASE</span>
                     <span class="case-entry-price"><img class="coin-img" src="coin.png" alt="коин">1500</span>
@@ -341,14 +341,15 @@
                 <button class="case-back" onclick="closeCaseView()">← Кейсы</button>
                 <div class="case-card" id="case-card">
                     <div class="case-spot">
-                        <img class="case-art" id="case-art" src="case_ag.webp?v=2" alt="Кейс AG" loading="lazy">
+                        <img class="case-art" id="case-art" src="case_ag.webp?v=3" alt="Кейс AG" loading="lazy">
                     </div>
+                    <!-- Задача 130: крупный заголовок отсюда убран — он уже
+                         есть на плитке, по которой сюда заходят. -->
                     <div class="case-body">
-                        <h3 class="case-title">AG CASE</h3>
                         <button class="action-btn case-open-btn" id="case-open-btn" onclick="openAgCase()">
                             Открыть за 1500 <img class="coin-img" src="coin.png" alt="коин">
                         </button>
-                        <p class="case-sub">Каждый приз разыгрывается отдельно — за открытие может выпасть капсула и коины сразу</p>
+                        <p class="case-sub">Один приз за открытие</p>
                     </div>
                 </div>
                 <h4 class="case-prizes-title">Что лежит в кейсе</h4>
@@ -356,21 +357,18 @@
             </div>
         </section>
 
-        <!-- Задача 127: анимация открытия кейса AG. Кейс трясётся, вспыхивает и
-             «выстреливает» призами, которые падают вниз капсулами и монетами. -->
+        <!-- Задача 130: анимация открытия убрана — заказчик: «непонятно, что
+             выпало». Теперь сразу показываем ОДИН приз (капсулу или монету,
+             при пустом исходе — монету с нулём). Внутри окна никаких «Открыть
+             ещё»: закрыл — и открывай заново с экрана кейса. -->
         <div class="case-modal" id="case-modal" aria-hidden="true">
             <div class="case-modal-card">
                 <div class="case-stage" id="case-stage">
                     <div class="case-glow"></div>
-                    <div class="case-rays" aria-hidden="true"></div>
-                    <img class="case-stage-art" id="case-stage-art" src="case_ag.webp?v=2" alt="">
-                    <div class="case-wave" aria-hidden="true"></div>
-                    <div class="case-flash" id="case-flash"></div>
-                    <div class="case-shards" id="case-shards" aria-hidden="true"></div>
+                    <img class="case-stage-art" id="case-stage-art" src="case_ag.webp?v=3" alt="">
                 </div>
                 <div class="case-result" id="case-result"></div>
                 <div class="case-modal-actions">
-                    <button class="action-btn" id="case-again-btn" onclick="openAgCase({ keepModal: true })">Открыть ещё · 1 500 🪙</button>
                     <button class="ghost-btn" id="case-close-btn" onclick="closeCaseModal()">Забрать</button>
                 </div>
             </div>
@@ -1176,6 +1174,6 @@
          маленькой кнопкой ⚙️ рядом с ником в шапке (см. #admin-gear). -->
     </nav>
 
-    <script src="app.js?v=aura-129" defer></script>
+    <script src="app.js?v=aura-130" defer></script>
 </body>
 </html>
