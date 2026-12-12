@@ -31,7 +31,8 @@ function check(name, cond, extra) {
 const DIFF = { easy: 0.95, medium: 0.85, heavy: 0.72, hardcore: 0.55 };
 const wait = ms => new Promise(r => setTimeout(r, ms));
 
-function buildScenario(available) {
+function buildScenario(available, opts) {
+    const options = opts || {};
     const server = { balance: 5000, round: null, seq: 0, calls: [], available, adminOnly: true };
     const errors = [];
 
@@ -110,6 +111,10 @@ function buildScenario(available) {
                 if (p === '/api/user' || p === '/api/profile') {
                     return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({
                         id: 1, coins: server.balance, first_name: 'Тест', is_admin: server.available }) });
+                }
+                if (options.stateFails && p === '/api/road_state') {
+                    return Promise.resolve({ ok: false, status: 503,
+                        json: () => Promise.resolve({ detail: 'сервис просыпается' }) });
                 }
                 const h = handlers[p];
                 if (h) return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(h(body)) });
@@ -191,6 +196,27 @@ function buildScenario(available) {
         check('игроку сказали, что игра закрыта', /скоро откроется/.test(String(dom.window.__lastAlert)));
         check('старт раунда на сервер не уходил',
             server.calls.filter(u => u === '/api/road_start').length === 0, server.calls);
+        dom.window.close();
+    }
+
+    console.log('\n— сервер состояния не отвечает: админ всё равно видит игру —');
+    {
+        // Задача 128: раньше карточка появлялась ТОЛЬКО после успешного
+        // /api/road_state. Если запрос падал, игры в списке не было вообще —
+        // заказчик читал это как «игру убрали».
+        const { dom, errors } = buildScenario(true, { stateFails: true });
+        const doc = dom.window.document;
+        await wait(900);
+        check('страница выполняется без ошибок', errors.length === 0, errors.slice(0, 3));
+        check('карточка игры видна админу без ответа /api/road_state',
+            doc.getElementById('game-card-road').hidden === false);
+        doc.getElementById('game-card-road').click();
+        await wait(300);
+        check('экран игры открылся', doc.getElementById('screen-road').classList.contains('active'));
+        check('вместо вечной загрузки — причина', doc.getElementById('road-gate').hidden === false
+            && /не удалось|не отвечает/i.test(doc.getElementById('road-gate-text').textContent),
+            doc.getElementById('road-gate-text').textContent);
+        check('есть кнопка «Попробовать снова»', doc.getElementById('road-gate-retry').hidden === false);
         dom.window.close();
     }
 

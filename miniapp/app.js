@@ -1652,9 +1652,12 @@ function switchTab(tabId, element) {
         loadGlobalTop();
     }
     if (tabId === 'chests') {
-        // Задача 127: витрина большого кейса AG. Призы с шансами приходят с
-        // сервера — рисуем их при входе на вкладку (кеш на 5 минут).
-        if (typeof loadCaseInfo === 'function') loadCaseInfo();
+        // Задача 128: при входе на вкладку всегда показываем СПИСОК кейсов,
+        // а не последний открытый экран.
+        if (typeof closeCaseView === 'function') closeCaseView();
+    } else if (typeof closeCaseView === 'function') {
+        // Ушли на другую вкладку — внутренний экран кейса сбрасываем.
+        closeCaseView();
     }
     if (tabId === 'shop') {
         // Задача 43: витрина рисуется мгновенно (кэш), обновление — фоном.
@@ -3417,6 +3420,12 @@ function caseItemIcon(itemId) {
     return file ? miniappAsset(file) : '';
 }
 
+// Задача 128: монета в кейсе — НАША (coin.png), а не жёлтый эмодзи 🪙.
+// Заказчик: «почему монета жёлтая, а не нашего производства — пофикси».
+function caseCoinImg(cls) {
+    return `<img class="coin-img ${cls || 'case-coin'}" src="${COIN_IMG_SRC}" alt="коин">`;
+}
+
 function caseChanceText(chance) {
     const value = Number(chance) || 0;
     if (!value) return '0%';
@@ -3424,7 +3433,8 @@ function caseChanceText(chance) {
 }
 
 function casePrizeName(reward) {
-    if (reward.kind === 'coins') return `${Number(reward.amount) || 0} 🪙`;
+    // Монета рисуется картинкой (coin.png), эмодзи тут не нужен.
+    if (reward.kind === 'coins') return String(Number(reward.amount) || 0);
     return String(reward.title || '').replace(/\s*капсула$/i, '');
 }
 
@@ -3432,13 +3442,37 @@ function renderCasePrizes(table) {
     const box = document.getElementById('case-prizes');
     if (!box || !table || !Array.isArray(table.rewards)) return;
     box.innerHTML = table.rewards.map(reward => {
-        const pic = reward.kind === 'capsule'
-            ? `<img src="${caseItemIcon(reward.item_id)}" alt="">`
-            : '<span class="case-prize-emoji">🪙</span>';
-        return `<div class="case-prize">${pic}`
-            + `<span class="case-prize-name">${casePrizeName(reward)}</span>`
+        const isCapsule = reward.kind === 'capsule';
+        const pic = isCapsule
+            ? `<img class="case-prize-img" src="${caseItemIcon(reward.item_id)}" alt="">`
+            : caseCoinImg('case-prize-img case-coin');
+        const name = isCapsule
+            ? casePrizeName(reward)
+            : `${Number(reward.amount) || 0}`;
+        return `<div class="case-prize${isCapsule ? '' : ' case-prize--coin'}">${pic}`
+            + `<span class="case-prize-name">${name}</span>`
             + `<span class="case-prize-chance">${caseChanceText(reward.chance)}</span></div>`;
     }).join('');
+}
+
+// ================= ВНУТРЕННЯЯ ВКЛАДКА КЕЙСА (задача 128) =================
+// В списке кейсов остаётся только вход («AG CASE · 1500»), а сам кейс с призами
+// живёт на отдельном экране внутри вкладки — как просил заказчик.
+function openCaseView() {
+    const main = document.getElementById('chests-main');
+    const view = document.getElementById('case-view');
+    if (main) main.hidden = true;
+    if (view) view.hidden = false;
+    const tab = document.getElementById('tab-chests');
+    if (tab && tab.scrollTo) tab.scrollTo({ top: 0, behavior: 'auto' });
+    loadCaseInfo();
+}
+
+function closeCaseView() {
+    const main = document.getElementById('chests-main');
+    const view = document.getElementById('case-view');
+    if (view) view.hidden = true;
+    if (main) main.hidden = false;
 }
 
 async function loadCaseInfo(force) {
@@ -3470,7 +3504,7 @@ function caseRewardsHtml(data) {
             return `<div class="case-win"><img src="${caseItemIcon(reward.item_id)}" alt="">`
                 + `<b>${reward.title || ''}</b></div>`;
         }
-        return `<div class="case-win"><span class="case-win-emoji">🪙</span>`
+        return `<div class="case-win">${caseCoinImg('case-win-coin')}`
             + `<b>${Number(reward.amount) || 0} коинов</b></div>`;
     }).join('');
 }
@@ -3480,11 +3514,20 @@ function caseRewardsHtml(data) {
 function caseSpawnShards() {
     const box = document.getElementById('case-shards');
     if (!box) return;
-    const icons = ['💊', '🪙', '💎', '♦️', '⚱️', '🌌'];
+    const icons = ['💊', 'coin', '💎', '♦️', '⚱️', '🌌'];
     box.innerHTML = '';
     for (let i = 0; i < 14; i++) {
         const el = document.createElement('span');
-        el.textContent = icons[i % icons.length];
+        const icon = icons[i % icons.length];
+        if (icon === 'coin') {
+            const img = document.createElement('img');
+            img.src = COIN_IMG_SRC;
+            img.alt = '';
+            img.className = 'coin-img case-shard-coin';
+            el.appendChild(img);
+        } else {
+            el.textContent = icon;
+        }
         el.style.setProperty('--x', `${(Math.random() * 2 - 1) * 120}px`);
         el.style.setProperty('--r', `${(Math.random() * 2 - 1) * 360}deg`);
         el.style.setProperty('--d', `${Math.random() * 0.25}s`);
@@ -8687,7 +8730,7 @@ if (document.readyState === 'loading') {
    ========================================================================== */
 // Версия клиента игры. Показывается в правилах: по скриншоту сразу видно,
 // какая сборка запущена (WebView любит держать старый app.js в кэше).
-const ROAD_BUILD = '127';
+const ROAD_BUILD = '128';
 
 const ROAD_IMG = {
     hero: 'road/hero.webp',
@@ -8759,12 +8802,28 @@ function roadScreenActive() {
 
 // Заставка «проверяем доступ»: экран открыт, но играбельного поля не видно,
 // пока сервер не подтвердил, что игра этому игроку доступна.
-function roadShowGate(text) {
+function roadShowGate(text, retry) {
     const gate = document.getElementById('road-gate');
     const note = document.getElementById('road-gate-text');
     if (note) note.textContent = text;
     if (gate) gate.hidden = false;
+    // Задача 128: заставка умеет показывать ошибку и кнопку «Попробовать снова».
+    const spinner = document.getElementById('road-gate-spinner');
+    if (spinner) spinner.hidden = Boolean(retry);
+    const retryBtn = document.getElementById('road-gate-retry');
+    if (retryBtn) retryBtn.hidden = !retry;
     road.entered = false;
+}
+
+// «Попробовать снова» на заставке: перечитываем состояние и входим в игру.
+function roadRetryGate() {
+    roadShowGate('Проверяем доступ…', false);
+    roadLoadState(true).then(data => {
+        if (!roadScreenActive()) return;
+        if (road.available) roadEnterReady();
+        else if (!data) roadShowGate('Сервер не отвечает. Проверьте связь и попробуйте ещё раз.', true);
+        else roadDenyAccess();
+    });
 }
 
 function roadHideGate() {
@@ -8903,11 +8962,15 @@ function roadEnter() {
         });
         return;
     }
-    roadShowGate(road.stateLoaded ? roadSoonText() : 'Проверяем доступ…');
+    roadShowGate(road.stateLoaded ? roadSoonText() : 'Проверяем доступ…', false);
     roadLoadState().then(data => {
         if (!roadScreenActive()) return;
         if (road.available) {
             roadEnterReady();
+        } else if (!data) {
+            // Задача 128: сервер не ответил — раньше заставка крутилась вечно
+            // и игра выглядела «удалённой». Теперь причина и кнопка повтора.
+            roadShowGate('Не удалось загрузить игру: сервер не ответил.', true);
         } else {
             roadDenyAccess();
         }
@@ -8965,10 +9028,11 @@ function roadStageTap(event) {
 }
 
 // -------------------------------------------------------- конфиг с сервера --
-function roadLoadState() {
+function roadLoadState(force) {
     // Задача 123: состояние грузим ровно одним запросом, даже если экран
     // открыли и roadEnter(), и openRoad(). Второй вызов ждёт тот же промис.
-    if (road.loadPromise) return road.loadPromise;
+    // Задача 128: force — перечитать заново (кнопка «Попробовать снова»).
+    if (road.loadPromise && !force) return road.loadPromise;
     road.loadPromise = apiPost('/api/road_state', {})
         .then(data => { roadApplyState(data); return data; })
         .catch(e => {
@@ -9010,11 +9074,25 @@ function roadApplyState(data) {
     }
 }
 
+// Админ ли текущий игрок (по профилю). Нужен, чтобы карточка игры не зависела
+// от единственного запроса /api/road_state.
+function roadIsAdminKnown() {
+    try {
+        if (typeof isAdmin === 'boolean') return isAdmin;
+        if (typeof isAdmin !== 'undefined') return Boolean(isAdmin);
+    } catch (e) { /* ещё не инициализировано */ }
+    return false;
+}
+
 function roadApplyCardState() {
-    // Задача 125: пока игра закрыта кому-то, у него карточки НЕТ вообще —
-    // никакого «SOON» и размытого превью, игры в списке просто не существует.
+    // Задача 125: пока игра закрыта обычному игроку, у него карточки НЕТ вообще.
+    // Задача 128: админу карточка видна ВСЕГДА (даже если /api/road_state не
+    // ответил) — заказчик: «добавь пофикшенную игру, только для админов видную».
+    // Состояние ещё не пришло (сервер молчит) — админу карточку всё равно
+    // показываем; если же сервер прямо сказал «закрыто», прячем у всех.
     const card = document.getElementById('game-card-road');
-    if (card) card.hidden = !road.available;
+    const showForAdmin = !road.stateLoaded && roadIsAdminKnown();
+    if (card) card.hidden = !(road.available || showForAdmin);
     const badge = document.getElementById('road-soon-badge');
     if (badge) badge.hidden = true;
     const thumb = document.querySelector('#game-card-road .game-thumb');
@@ -9939,13 +10017,16 @@ function roadToggleSound() {
 // «SOON» ещё до того, как нажмёт, а не после.
 let roadCardSynced = false;
 async function roadSyncCard() {
-    if (roadCardSynced) return;
+    // Админ обязан видеть карточку сразу, не дожидаясь ответа сервера.
+    roadApplyCardState();
+    if (roadCardSynced && road.stateLoaded) return;
     roadCardSynced = true;
     try {
         const data = await apiPost('/api/road_state', {});
         roadApplyState(data);
     } catch (e) {
         roadCardSynced = false;   // попробуем при следующем профиле
+        roadApplyCardState();
     }
 }
 

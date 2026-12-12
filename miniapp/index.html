@@ -12,7 +12,7 @@
     <meta http-equiv="Pragma" content="no-cache">
     <meta http-equiv="Expires" content="0">
     <title>AURA GAME</title>
-    <link rel="stylesheet" href="style.css?v=aura-127">
+    <link rel="stylesheet" href="style.css?v=aura-128">
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
 </head>
 <body>
@@ -278,6 +278,7 @@
         </section>
 
         <section id="tab-chests" class="tab">
+            <div id="chests-main">
             <div class="page-header"><h2>🎁 Кейсы</h2></div>
             <!-- Рулетка сундука в стиле кейсов CS: полоса предметов едет
                  справа налево, по центру — золотая метка, выигрыш подсвечивается. -->
@@ -319,19 +320,39 @@
                     <button class="action-btn" id="gold-chest-btn" onclick="openChest('gold')" style="background: #ffcc00; color: #000;">Открыть</button>
                 </div>
             </div>
+            </div><!-- /#chests-main -->
 
-            <!-- Задача 127: новый платный кейс AG. 1500 коинов за открытие,
-                 призы показаны внизу капсулами и монетами. -->
-            <div class="case-card" id="case-card">
-                <div class="case-spot">
-                    <img class="case-art" id="case-art" src="case_ag.webp?v=1" alt="Кейс AG" loading="lazy">
+            <!-- Задача 128: большой кейс в главном списке — это только ВХОД.
+                 Заказчик: «убери кнопку «открыть за 1500 коинов», пусть будет
+                 просто 1500 — нажимают и попадают во внутреннюю вкладку, где
+                 сверху кейс, а под ним призы». -->
+            <button class="case-entry" id="case-entry" onclick="openCaseView()">
+                <span class="case-entry-art"><img src="case_ag.webp?v=2" alt="Кейс AG" loading="lazy"></span>
+                <span class="case-entry-text">
+                    <span class="case-entry-title">AG CASE</span>
+                    <span class="case-entry-price"><img class="coin-img" src="coin.png" alt="коин">1500</span>
+                </span>
+                <span class="case-entry-chevron">›</span>
+            </button>
+
+            <!-- Внутренняя вкладка кейса AG: сверху сам кейс с кнопкой
+                 «Открыть за 1500», под ним — призы квадратиками. -->
+            <div class="case-view" id="case-view" hidden>
+                <button class="case-back" onclick="closeCaseView()">← Кейсы</button>
+                <div class="case-card" id="case-card">
+                    <div class="case-spot">
+                        <img class="case-art" id="case-art" src="case_ag.webp?v=2" alt="Кейс AG" loading="lazy">
+                    </div>
+                    <div class="case-body">
+                        <h3 class="case-title">AG CASE</h3>
+                        <button class="action-btn case-open-btn" id="case-open-btn" onclick="openAgCase()">
+                            Открыть за 1500 <img class="coin-img" src="coin.png" alt="коин">
+                        </button>
+                        <p class="case-sub">Каждый приз разыгрывается отдельно — за открытие может выпасть капсула и коины сразу</p>
+                    </div>
                 </div>
-                <div class="case-body">
-                    <h3 class="case-title">AG CASE</h3>
-                    <p class="case-sub">Каждый приз разыгрывается отдельно — за открытие может выпасть капсула и коины сразу</p>
-                    <div class="case-prizes" id="case-prizes"><div class="case-prizes-empty">Загрузка призов…</div></div>
-                    <button class="action-btn case-open-btn" id="case-open-btn" onclick="openAgCase()">Открыть за 1 500 🪙</button>
-                </div>
+                <h4 class="case-prizes-title">Что лежит в кейсе</h4>
+                <div class="case-prizes" id="case-prizes"><div class="case-prizes-empty">Загрузка призов…</div></div>
             </div>
         </section>
 
@@ -341,7 +362,9 @@
             <div class="case-modal-card">
                 <div class="case-stage" id="case-stage">
                     <div class="case-glow"></div>
-                    <img class="case-stage-art" id="case-stage-art" src="case_ag.webp?v=1" alt="">
+                    <div class="case-rays" aria-hidden="true"></div>
+                    <img class="case-stage-art" id="case-stage-art" src="case_ag.webp?v=2" alt="">
+                    <div class="case-wave" aria-hidden="true"></div>
                     <div class="case-flash" id="case-flash"></div>
                     <div class="case-shards" id="case-shards" aria-hidden="true"></div>
                 </div>
@@ -982,8 +1005,12 @@
                  заставка. Не-админ не может «зайти поиграть» даже на секунду. -->
             <div class="road-gate" id="road-gate" hidden>
                 <div class="road-gate-card">
-                    <div class="road-gate-spinner" aria-hidden="true"></div>
+                    <!-- Задача 128: если сервер не ответил, заставка больше не
+                         висит вечно — показываем причину и кнопку «Попробовать
+                         снова». -->
+                    <div class="road-gate-spinner" id="road-gate-spinner" aria-hidden="true"></div>
                     <p id="road-gate-text">Проверяем доступ…</p>
+                    <button class="road-cta" id="road-gate-retry" onclick="roadRetryGate()" hidden>Попробовать снова</button>
                 </div>
             </div>
 
@@ -1138,6 +1165,6 @@
          маленькой кнопкой ⚙️ рядом с ником в шапке (см. #admin-gear). -->
     </nav>
 
-    <script src="app.js?v=aura-127" defer></script>
+    <script src="app.js?v=aura-128" defer></script>
 </body>
 </html>

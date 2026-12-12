@@ -151,6 +151,23 @@ function buildScenario() {
         container.querySelectorAll('.chest-card').length);
     check('карточки кейсов компактные', container.querySelectorAll('.chest-card--compact').length === 2);
 
+    // Задача 128: сам кейс — на внутреннем экране, в списке только вход.
+    check('в списке кейсов есть плитка-вход', Boolean(doc.getElementById('case-entry')));
+    check('кейс с призами спрятан, пока не нажали вход',
+        doc.getElementById('case-view').hidden === true);
+    check('на входе цена 1500 и наша монета',
+        /1500/.test(doc.getElementById('case-entry').textContent)
+        && Boolean(doc.querySelector('#case-entry img[src*="coin.png"]')),
+        doc.getElementById('case-entry').innerHTML.slice(0, 200));
+    check('в списке нет кнопки «Открыть за 1500 коинов»',
+        !/Открыть за/.test(doc.getElementById('chests-main').textContent));
+
+    dom.window.openCaseView();
+    await wait(400);
+    check('вход открывает внутреннюю вкладку кейса',
+        doc.getElementById('case-view').hidden === false
+        && doc.getElementById('chests-main').hidden === true);
+
     const prizes = doc.querySelectorAll('#case-prizes .case-prize');
     check('витрина большого кейса заполнилась с сервера', prizes.length === 9, prizes.length);
     check('шансы показаны как в задании',
@@ -158,8 +175,11 @@ function buildScenario() {
         && /90%/.test(doc.getElementById('case-prizes').textContent),
         doc.getElementById('case-prizes').textContent.slice(0, 120));
     check('в витрине есть и капсулы, и монеты',
-        doc.querySelectorAll('#case-prizes img').length >= 5
-        && /🪙/.test(doc.getElementById('case-prizes').innerHTML));
+        doc.querySelectorAll('#case-prizes img').length === 9);
+    check('монеты в витрине — наши (coin.png), без жёлтого эмодзи',
+        doc.querySelectorAll('#case-prizes img[src*="coin.png"]').length === 4
+        && !/🪙/.test(doc.getElementById('case-prizes').innerHTML),
+        doc.querySelectorAll('#case-prizes img[src*="coin.png"]').length);
 
     // ---------------- открытие кейса ----------------
     doc.getElementById('case-open-btn').click();
@@ -173,6 +193,9 @@ function buildScenario() {
     check('капсула и монеты подписаны',
         /Рубиновая капсула/.test(doc.getElementById('case-result').textContent)
         && /100 коинов/.test(doc.getElementById('case-result').textContent));
+    check('монета в результате — картинка, а не эмодзи',
+        Boolean(doc.querySelector('#case-result img[src*="coin.png"]'))
+        && !/🪙/.test(doc.getElementById('case-result').innerHTML));
     check('баланс обновился (5000 − 1500 + 100)', server.balance === 3600 && /3\s?600/.test(
         String(dom.window.eval('balance'))), dom.window.eval('balance'));
     check('вспышка сработала', doc.getElementById('case-stage').classList.contains('is-burst'));
@@ -183,6 +206,12 @@ function buildScenario() {
     doc.getElementById('case-close-btn').click();
     await wait(50);
     check('«Забрать» закрывает окно', !doc.getElementById('case-modal').classList.contains('show'));
+
+    dom.window.closeCaseView();
+    await wait(50);
+    check('«← Кейсы» возвращает к списку',
+        doc.getElementById('case-view').hidden === true
+        && doc.getElementById('chests-main').hidden === false);
 
     // ---------------- магазин: мгновенная покупка ----------------
     dom.window.switchTab('shop');
