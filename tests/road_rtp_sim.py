@@ -1,18 +1,20 @@
 # -*- coding: utf-8 -*-
-"""Задача 122: симуляция RTP игры «Перейди дорогу».
+"""Задача 131: симуляция RTP игры «Перейди дорогу» на настоящем алгоритме.
 
-Проверяем не «на бумаге», а на настоящем алгоритме (road.step_roll):
-для каждой сложности крутим раунды и считаем, сколько вернулось игроку при
-разных стратегиях вывода — «забрать после 1/2/3/5/8 шагов» и «идти до конца».
+Крутим раунды тем же броском, что и прод (road.step_roll + вероятности из
+таблиц конфига), и считаем, сколько денег вернулось игроку при разных
+стратегиях вывода: «забрать после 1/2/3/5/8 шагов» и «идти до конца таблицы».
 
 Запуск:
-    python3 tests/road_rtp_sim.py              # 1 000 000 раундов на сложность
-    python3 tests/road_rtp_sim.py --rounds 50000   # быстрый прогон
+    python3 tests/road_rtp_sim.py                   # 1 000 000 раундов на сложность
+    python3 tests/road_rtp_sim.py --rounds 100000   # быстрый прогон
 
-Ожидание: RTP ≈ 96% для любой стратегии (это и есть смысл формулы
-mult(n) = RTP / p^n). Небольшой разброс — статистика, а не баг.
+Ожидание: RTP ≈ 96–97 % при ЛЮБОМ шаге вывода. Это следует из формулы
+p_1 = RTP / m_1, p_n = m_(n−1) / m_n: вероятность дойти до шага n равна
+RTP / m_n, значит EV = (RTP / m_n) · m_n = RTP.
 """
 import argparse
+import math
 import pathlib
 import sys
 import time
@@ -23,41 +25,45 @@ sys.path.insert(0, str(ROOT))
 import road  # noqa: E402
 
 DEPTHS = (1, 2, 3, 5, 8)
-MAX_DEPTH = max(DEPTHS)   # глубже 8 шагов выборка 1M почти не заходит
+# Доля подписавшихся на вывод должна быть достаточной, иначе шумит выборка,
+# а не игра: стратегии с попаданием реже 2 % печатаем, но в проверку не берём.
+MIN_HIT = 0.02
 
 
-def simulate(difficulty: str, rounds: int, seed: str) -> dict:
-    """Один проход: для каждого раунда запоминаем, на каком шаге герой погиб."""
-    bet = 100
-    p = road.survival(difficulty)
-    strategies = {d: {"stake": 0, "win": 0, "wins": 0} for d in DEPTHS}
-    died_first = 0
-    max_reached = 0
+def tolerance(mult: float, rounds: int) -> float:
+    """Сколько может «шуметь» RTP на такой стратегии — статистика, не баг.
+
+    Дисперсия одного раунда у стратегии «вывести на шаге d» = RTP·m − (RTP)²,
+    потому что выигрыш m·bet выпадает с вероятностью RTP/m. Значит
+    SE(RTP) = sqrt(RTP·m) / sqrt(rounds). Берём три сигмы и пол — 0.6 п.п.
+    """
+    se = math.sqrt(road.RTP * float(mult)) / math.sqrt(max(1, rounds))
+    return max(0.006, 3.0 * se)
+
+
+def simulate(difficulty: str, rounds: int, seed: str, bet: int = 100) -> dict:
+    probs = road.survival_probs(difficulty)
+    steps = len(probs)
+    depths = list(DEPTHS) + [steps]
+    strategies = {d: {"stake": 0, "win": 0, "wins": 0} for d in depths}
+    died = [0] * (steps + 1)     # died[n] — погиб на шаге n
     t0 = time.time()
+
     for n in range(rounds):
-        rolls = []
-        survived_upto = 0
-        for step in range(1, MAX_DEPTH + 1):
+        reached = 0
+        for step in range(1, steps + 1):
             roll = road.step_roll(seed, "client", n, step)
-            if roll >= p:
+            if roll >= probs[step - 1]:
+                died[step] += 1
                 break
-            rolls.append(roll)
-            survived_upto = step
-        else:
-            survived_upto = MAX_DEPTH
-        if survived_upto == 0:
-            died_first += 1
-        max_reached = max(max_reached, survived_upto)
-
-        for depth in DEPTHS:
-            if survived_upto >= depth:
-                strategies[depth]["win"] += road.payout(
-                    bet, road.multiplier(difficulty, depth))
-                strategies[depth]["wins"] += 1
+            reached = step
+        for depth in depths:
             strategies[depth]["stake"] += bet
+            if reached >= depth:
+                strategies[depth]["win"] += road.payout(bet, road.multiplier(difficulty, depth))
+                strategies[depth]["wins"] += 1
 
-
-    for depth in DEPTHS:
+    for depth in depths:
         st = strategies[depth]
         st["mult"] = road.multiplier(difficulty, depth)
         st["rtp"] = (st["win"] / st["stake"]) if st["stake"] else 0.0
@@ -65,10 +71,12 @@ def simulate(difficulty: str, rounds: int, seed: str) -> dict:
     return {
         "difficulty": difficulty,
         "title": road.DIFFICULTIES[difficulty]["title"],
-        "p": p,
+        "steps": steps,
         "rounds": rounds,
-        "died_first": died_first / rounds,
+        "bet": bet,
+        "died_first": died[1] / rounds,
         "strategies": strategies,
+        "depths": depths,
         "seconds": time.time() - t0,
     }
 
@@ -77,41 +85,42 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--rounds", type=int, default=1_000_000)
     parser.add_argument("--seed", default="road-rtp-sim")
+    parser.add_argument("--bet", type=int, default=100)
     args = parser.parse_args()
 
-    print(f"Симуляция «Перейди дорогу»: {args.rounds:,} раундов на каждую сложность")
-    print(f"Конфиг: целевой RTP={road.RTP:.0%}, макс. шагов={road.MAX_STEPS}, "
-          f"макс. выплата={road.MAX_PAYOUT:,}")
+    print(f"Симуляция «Перейди дорогу»: {args.rounds:,} раундов на каждую сложность,"
+          f" ставка {args.bet}")
+    print(f"Конфиг: RTP={road.RTP:.0%}, макс. шагов={road.MAX_STEPS},"
+          f" потолок выплаты={road.MAX_PAYOUT:,}")
+
     worst = 0.0
+    failed = []
     for difficulty in road.DIFFICULTY_IDS:
-        res = simulate(difficulty, args.rounds, args.seed)
-        print(f"\n{res['title']} ({difficulty}): выживаемость {res['p']:.4f}, "
-              f"погиб на 1-м шаге {res['died_first']:.1%}, "
-              f"таблица {road.multiplier_table(difficulty)[:6]} …")
-        print("  стратегия   множитель   доля выигравших   RTP")
-        for depth in DEPTHS:
+        res = simulate(difficulty, args.rounds, args.seed, args.bet)
+        print(f"\n{res['title']} ({difficulty}): таблица {road.multiplier_table(difficulty)}")
+        print(f"  погиб на 1-м шаге: {res['died_first']:.1%}; шагов в раунде: {res['steps']}")
+        print("  стратегия          множитель   дошли      RTP")
+        for depth in res["depths"]:
             st = res["strategies"][depth]
-            print(f"  {depth:>2} шаг(ов)      x{st['mult']:<9.2f} {st['hit']:>10.2%}       "
-                  f"{st['rtp']:>7.2%}")
-        print(f"  (максимум {road.MAX_STEPS} шагов — x{road.multiplier(difficulty, road.MAX_STEPS):.2f}, "
-              f"вероятность дойти {road.survival(difficulty) ** road.MAX_STEPS:.2%})")
-        # «20 шагов» в проверку не берём: на миллионе раундов это единицы
-        # попаданий, и RTP там шумит сильнее самой игры.
-        target = road.difficulty_rtp(difficulty)
-        for depth in DEPTHS:
-            # Задача 123: на высоких сложностях глубокая стратегия доходит до
-            # вывода реже 2% раундов — там шумит выборка, а не игра. Такие
-            # стратегии печатаем, но в проверку RTP не берём.
-            if road.survival(difficulty) ** depth < 0.02:
-                print(f"  ({depth} шагов: доходят {road.survival(difficulty) ** depth:.2%} —"
-                      " пропуск, мало данных)")
+            name = f"{depth} шаг(ов)" if depth < res["steps"] else "до конца"
+            print(f"  {name:<18} x{st['mult']:<9.2f} {st['hit']:>7.2%}  {st['rtp']:>7.2%}")
+            if st["hit"] < MIN_HIT:
+                print(f"     (доходят {st['hit']:.2%} — пропуск проверки, мало данных)")
                 continue
-            worst = max(worst, abs(res["strategies"][depth]["rtp"] - target))
-    print(f"\nМаксимальное отклонение RTP от цели: {worst:.2%}")
-    # Статистический допуск: на 1M раундов отклонение в 1% — это шум, в 0.4% — норма.
-    ok = worst < 0.02
-    print("ИТОГ:", "RTP сходится к цели" if ok else "RTP УШЁЛ ОТ ЦЕЛИ")
-    return 0 if ok else 1
+            delta = abs(st["rtp"] - road.RTP)
+            worst = max(worst, delta)
+            tol = tolerance(st["mult"], args.rounds)
+            print(f"     допуск на шум: ±{tol:.2%}")
+            if delta > tol:
+                failed.append((difficulty, depth, round(st["rtp"], 4), round(tol, 4)))
+        print(f"  ({res['seconds']:.1f} с)")
+
+    print(f"\nМаксимальное отклонение RTP от 96 %: {worst:.2%}")
+    if failed:
+        print("ИТОГ: RTP ВЫШЕЛ ЗА ПРЕДЕЛЫ СТАТИСТИЧЕСКОГО ДОПУСКА:", failed[:6])
+        return 1
+    print("ИТОГ: RTP = 96 % на всех стратегиях и сложностях (в пределах шума выборки)")
+    return 0
 
 
 if __name__ == "__main__":

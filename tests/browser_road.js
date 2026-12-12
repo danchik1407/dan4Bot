@@ -76,14 +76,46 @@ const server = http.createServer((req, res) => {
 });
 
 // -------------------------------------------------------------- mock API ---
-const DIFF = { easy: 0.95, medium: 0.85, heavy: 0.72, hardcore: 0.55 };
-const RTP = 0.96;
-const MAX_STEPS = 20;
-const TITLES = { easy: 'Лёгкая', medium: 'Средняя', heavy: 'Тяжёлая', hardcore: 'Хардкор' };
+// Таблицы множителей берём ИЗ НАСТОЯЩЕГО road.py (а не переписываем руками):
+// так стенд не разойдётся с сервером. Нет python — берём копию ниже, за ней
+// следит tests/road_logic.py (он сверяет road.MULT_TABLES с эталоном).
+const FALLBACK_TABLES = [
+    { id: 'hardcore', title: 'Хардкор', steps: 10, rtp: 0.96, max_payout: 1000000,
+      multipliers: [1.45, 2.22, 3.47, 5.56, 9.13, 15.3, 26.2, 45.6, 80.8, 145] },
+    { id: 'heavy', title: 'Тяжёлая', steps: 10, rtp: 0.96, max_payout: 1000000,
+      multipliers: [1.19, 1.47, 1.84, 2.32, 2.97, 3.8, 4.9, 6.4, 8.4, 11.2] },
+    { id: 'medium', title: 'Средняя', steps: 12, rtp: 0.96, max_payout: 1000000,
+      multipliers: [1.08, 1.22, 1.38, 1.57, 1.79, 2.06, 2.38, 2.78, 3.27, 3.89, 4.67, 5.67] },
+    { id: 'easy', title: 'Лёгкая', steps: 12, rtp: 0.96, max_payout: 1000000,
+      multipliers: [1.00, 1.03, 1.07, 1.11, 1.15, 1.20, 1.25, 1.30, 1.36, 1.43, 1.50, 1.58] },
+];
+
+function loadTables() {
+    try {
+        const out = require('child_process').execFileSync('python3', ['-c',
+            'import json, road; print(json.dumps(road.table_payload()))'],
+            { cwd: ROOT, encoding: 'utf8', timeout: 20000 });
+        const parsed = JSON.parse(out);
+        if (Array.isArray(parsed) && parsed.length) return parsed;
+    } catch (e) { /* python недоступен — работаем копией */ }
+    return FALLBACK_TABLES;
+}
+
+const TABLES = loadTables();
+const TABLE = {};
+TABLES.forEach(t => { TABLE[t.id] = t; });
+const MAX_STEPS = Math.max.apply(null, TABLES.map(t => t.steps));
+
+function stepsOf(diff) {
+    const t = TABLE[diff];
+    return t ? t.steps : MAX_STEPS;
+}
 
 function multOf(diff, step) {
-    if (!step) return 1;
-    return Math.floor((RTP / Math.pow(DIFF[diff], step)) * 100 + 1e-6) / 100;
+    const t = TABLE[diff];
+    if (!t || !step) return 1;
+    const i = Math.min(step, t.multipliers.length) - 1;
+    return t.multipliers[Math.max(0, i)];
 }
 
 const db = {
@@ -111,10 +143,7 @@ function roadState() {
     return {
         ok: true, is_admin: db.isAdmin, admin_only: true, available: true,
         max_steps: MAX_STEPS, min_bet: 1, max_bet: 10000, balance: db.balance,
-        difficulties: Object.keys(DIFF).map(id => ({
-            id, title: TITLES[id], steps: MAX_STEPS,
-            multipliers: Array.from({ length: MAX_STEPS }, (_, i) => multOf(id, i + 1)),
-        })),
+        difficulties: TABLES,
         round: db.round && db.round.status === 'active' ? roundPayload() : null,
         history: [],
     };
@@ -148,6 +177,9 @@ function apiAnswer(route, body) {
     if (p === '/api/road_step') {
         const r = db.round;
         if (!r || r.status !== 'active') return { ok: false, code: 'ROUND_CLOSED', round: roundPayload(), balance: db.balance };
+        if (r.step >= stepsOf(r.difficulty)) {
+            return { ok: false, code: 'MAX_STEPS', step: r.step, round: roundPayload(), balance: db.balance };
+        }
         r.step += 1;
         const mult = multOf(r.difficulty, r.step);
         return { safe: true, step: r.step, mult, cashout: Math.floor(r.bet * mult), round: roundPayload(), balance: db.balance };
@@ -448,6 +480,23 @@ async function buttons(page) {
         return { cls: body.className, w: Math.round(r.width), h: Math.round(r.height),
                  err: road.lastError, assets: road.assets };
     }));
+
+    // --- сценарий 4: множители на плашках (Хардкор) --------------------------
+    await page.evaluate(() => {
+        document.querySelectorAll('#road-diff button').forEach(b => {
+            if (b.dataset.diff === 'hardcore') b.click();
+        });
+    });
+    await page.waitForTimeout(400);
+    const shown = await page.evaluate(() => Array.from(
+        document.querySelectorAll('#road-world .road-lane .rd-mult')).slice(0, 4)
+        .map(el => (el.textContent || '').trim()));
+    await shot(page, '11-hardcore-mults');
+    const lanes = await page.evaluate(() => document.querySelectorAll('#road-world .road-lane').length);
+    ok('у Хардкора 10 полос (по таблице сервера)', lanes === 10, lanes);
+    const wanted = ['×1,45', '×2,22', '×3,47', '×5,56'];
+    ok('Хардкор показывает ×1,45 / ×2,22 / ×3,47 / ×5,56',
+        JSON.stringify(shown) === JSON.stringify(wanted), { shown, wanted });
 
     // итоговые логи
     // 404 на картинку героя в сценарии 3 — ожидаемые: их и проверяем.

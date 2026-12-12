@@ -5206,8 +5206,10 @@ def _road_round_payload(row, reveal: bool = False) -> Optional[dict]:
         "client_seed": str(row.get("client_seed") or ""),
         "nonce": _safe_int(row.get("nonce"), 0),
         "created_at": str(row.get("created_at") or ""),
+        # Задача 131: у каждой сложности своя длина таблицы — «следующий
+        # множитель» сравниваем с ней, а не с общим MAX_STEPS.
         "next_mult": round(road.multiplier(difficulty, step + 1), 2)
-        if step < road.MAX_STEPS else None,
+        if step < (road.steps_for(difficulty) or road.MAX_STEPS) else None,
     }
     if reveal and status != "active":
         payload["fair"] = road.verify_payload(
@@ -5262,9 +5264,10 @@ def _road_apply_step(row, user_id, action_id=None) -> dict:
     difficulty = str(row.get("difficulty") or "easy")
     step = _safe_int(row.get("step"), 0) + 1
     bet = _safe_int(row.get("bet"), 0)
-    if step > road.MAX_STEPS:
+    limit = road.steps_for(difficulty) or road.MAX_STEPS
+    if step > limit:
         raise HTTPException(status_code=400,
-                            detail=f"Максимум {road.MAX_STEPS} шагов за раунд")
+                            detail=f"Максимум {limit} шагов за раунд")
     safe = road.step_safe(row.get("server_seed"), row.get("client_seed"),
                           row.get("nonce"), step, difficulty)
     new_mult = road.multiplier(difficulty, step) if safe else float(row.get("mult") or 1.0)
@@ -5301,7 +5304,7 @@ def _road_apply_step(row, user_id, action_id=None) -> dict:
         "step": step,
         "mult": round(float(new_mult), 2),
         "next_mult": round(road.multiplier(difficulty, step + 1), 2)
-        if step < road.MAX_STEPS else None,
+        if step < (road.steps_for(difficulty) or road.MAX_STEPS) else None,
         "cashout": road.payout(bet, new_mult) if safe else 0,
         "round": round_payload,
         "balance": _road_balance(user_id),

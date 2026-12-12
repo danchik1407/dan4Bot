@@ -9158,11 +9158,26 @@ function roadRenderBalance() {
 // ------------------------------------------------------------- поле --------
 function roadBuildField() {
     const world = document.getElementById('road-world');
-    if (!world || road.mounted) return;
+    if (!world) return;
+    // Задача 131: длина таблицы приходит с сервера. Если она изменилась между
+    // входами (или поле собрали до ответа /api/road_state), поле пересобираем —
+    // иначе на экране остаются «лишние» полосы с чужими множителями.
+    // Полос ровно столько, сколько шагов в таблице выбранной сложности
+    // (Хардкор — 10, Лёгкая — 12): лишние полосы с «пустыми» множителями
+    // заказчик и видел на скриншоте.
+    const wanted = roadStepsFor();
+    const built = world.querySelectorAll('.road-lane').length;
+    if (road.mounted && built === wanted) return;
+    if (built && built !== wanted) {
+        world.querySelectorAll('.road-lane').forEach(el => el.remove());
+        road.mounted = false;
+    }
+    if (road.mounted) return;
+    road.maxSteps = Math.max(road.maxSteps, wanted);
     road.renderedStamp = '';   // поле собрали заново — полосы пустые
     const traffic = document.getElementById('road-traffic');
     const hero = document.getElementById('road-hero');
-    for (let i = 1; i <= road.maxSteps; i += 1) {
+    for (let i = 1; i <= wanted; i += 1) {
         const lane = document.createElement('div');
         lane.className = 'road-lane';
         lane.dataset.lane = String(i);
@@ -9300,6 +9315,14 @@ function roadDifficultyConfig(id) {
     return road.config.find(item => item.id === id) || road.config[0] || null;
 }
 
+// Задача 131: у сложностей разная длина таблицы (Хардкор — 10 полос,
+// Лёгкая — 12). Клиент берёт лимит из конфига сервера, а не из общего числа.
+function roadStepsFor(id) {
+    const cfg = roadDifficultyConfig(id || road.difficulty);
+    const steps = roadNumber(cfg && cfg.steps);
+    return steps > 0 ? steps : road.maxSteps;
+}
+
 function roadMultiplierAt(lane) {
     const cfg = roadDifficultyConfig(road.difficulty);
     if (!cfg || !Array.isArray(cfg.multipliers)) return 1;
@@ -9332,7 +9355,7 @@ function roadRenderField(force) {
         // вообще доступен.
         laneEl.classList.toggle('is-next',
             !dead && road.round && road.round.status === 'active'
-            && index === step + 1 && step < road.maxSteps);
+            && index === step + 1 && step < roadStepsFor());
     });
 }
 
@@ -9359,6 +9382,9 @@ function roadBuildDifficulty() {
 function roadPickDifficulty(id) {
     if (roadIsBusy() || (road.round && road.round.status === 'active')) return;
     road.difficulty = id;
+    // У сложностей разная длина таблицы — поле подстраивается под неё.
+    roadBuildField();
+    roadRenderField(true);
     document.querySelectorAll('#road-diff button').forEach(btn => {
         btn.classList.toggle('active', btn.dataset.diff === id);
     });
@@ -9504,7 +9530,7 @@ function roadUpdateButtons() {
         // На время запроса/анимации кнопку НЕ выключаем: иначе тап просто
         // пропадает (disabled не получает кликов) и игрок думает, что «не
         // шагает». Нажатие во время анимации встаёт в очередь.
-        stepBtn.disabled = !road.available || !active || step >= road.maxSteps;
+        stepBtn.disabled = !road.available || !active || step >= roadStepsFor();
         stepBtn.classList.toggle('is-waiting', busy && active);
         stepBtn.textContent = busy && active ? '…' : '→ Шаг';
     }
@@ -9752,7 +9778,7 @@ function roadFlushQueuedStep() {
     road.queuedStep = false;
     if (road.auto.running) return;
     if (!road.round || road.round.status !== 'active') return;
-    if (roadNumber(road.round.step) >= road.maxSteps) return;
+    if (roadNumber(road.round.step) >= roadStepsFor()) return;
     roadStep();
 }
 
@@ -9786,7 +9812,7 @@ async function roadStep() {
         roadSyncRound();
         return false;
     }
-    if (roadNumber(road.round.step) >= road.maxSteps) {
+    if (roadNumber(road.round.step) >= roadStepsFor()) {
         roadAlert('Это последняя полоса — забери выигрыш');
         return false;
     }

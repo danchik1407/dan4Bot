@@ -1,22 +1,30 @@
 # -*- coding: utf-8 -*-
-"""Задача 122: игра «Перейди дорогу» (Chicken Road) — серверная логика.
+"""Задача 122/131: игра «Перейди дорогу» (Chicken Road) — серверная логика.
 
-Здесь ТОЛЬКО правила: сложности, таблица множителей, provably fair бросок и
+Здесь ТОЛЬКО правила: сложности, таблицы множителей, provably fair бросок и
 расчёт выплаты. Ни FastAPI, ни aiogram, ни базы — поэтому модуль можно звать из
 api.py, из бота, из тестов и из симуляции RTP
 (`python3 tests/road_rtp_sim.py`).
 
 Почему отдельный файл: правила должны быть одинаковыми для витрины, для
-начисления и для проверки честности. Если бы таблица жила в api.py, тесты и
-симуляция тянули бы за собой FastAPI.
+начисления и для проверки честности.
 
-Модель:
+Модель (задача 131 — таблицы из конфига, а не формула):
 
-* у сложности одна вероятность выживания на шаге `p`;
-* множитель после n шагов `mult(n) = RTP / p^n`, вниз до сотых;
-* значит EV любой стратегии вывода = RTP = 96% (это и подтверждает симуляция);
+* у каждой сложности СВОЯ таблица множителей по шагам (эталон заказчика);
+* вероятность выжить на шаге n: p_n = m_(n-1) / m_n, где m_0 = 1;
+* коэффициент возврата RTP применяется ОДИН раз — на первом шаге
+  (p_1 = RTP / m_1). Тогда вероятность дойти до шага n равна RTP / m_n,
+  а ожидание любой стратегии вывода = RTP = 96% при ЛЮБОМ шаге.
+
+  Почему не «p_n = RTP · m_(n-1)/m_n на каждом шаге», как было в задании
+  дословно: такой множитель применяется n раз, и ожидание вывода на шаге n
+  превращается в RTP^n (на 10-м шаге Хардкора это 66%, а не 96–97%).
+  Проверяется это симуляцией: `python3 tests/road_rtp_sim.py`.
+
+* лимиты (ставка, шаги, потолок выплаты) — тоже правила, а не UI;
 * исход шага — HMAC-SHA256(server_seed, "client_seed:nonce:step"), берём
-  64 бита и сравниваем с p — игроку нечего подкрутить, а после раунда
+  64 бита и сравниваем с p_n — игроку нечего подкрутить, а после раунда
   server_seed раскрывается и всё проверяется вручную.
 """
 from __future__ import annotations
@@ -27,31 +35,43 @@ import math
 import secrets
 
 # Обещание игроку: сколько из поставленного возвращается в среднем.
-# Это ЦЕЛЬ: у лёгкой сложности она чуть выше (96.74%), иначе первый же шаг
-# давал бы не x1.00, а x0.99 — мелочь, но игрок такое замечает.
 RTP = 0.96
 
-# Максимум шагов в раунде и потолок выплаты — тоже правило игры, а не UI.
-MAX_STEPS = 20
+# Потолок выплаты за раунд — тоже правило игры, а не UI.
 MAX_PAYOUT = 1_000_000
 
 MIN_BET = 1
 MAX_BET = 10_000
 
-# Названия в UI приходят отсюда, чтобы клиент и сервер не разъезжались.
-# p — вероятность пройти шаг, rtp — сколько возвращает сложность. Множитель
-# первого шага = rtp / p: 1.01 / 1.12 / 1.33 / 1.74.
-DIFFICULTIES = {
-    "easy": {"title": "Лёгкая", "p": 0.95, "rtp": 0.96},
-    # Задача 123: заказчик сказал «сливать на высоких сложностях должно часто» —
-    # риск подняли. Раньше на «Хардкоре» выживало 66% шагов, теперь 55%, на
-    # «Тяжёлой» 72% вместо 81%. Множители пересчитываются сами (RTP/p^n), так
-    # что высокий риск сразу становится дороже.
-    "medium": {"title": "Средняя", "p": 0.85, "rtp": 0.96},
-    "heavy": {"title": "Тяжёлая", "p": 0.72, "rtp": 0.96},
-    "hardcore": {"title": "Хардкор", "p": 0.55, "rtp": 0.96},
+# ==== Таблицы множителей (эталон заказчика, задача 131) =====================
+# Значения пришли от заказчика: 1.45 / 2.22 / 3.47 ... Клиент их только
+# показывает — не считает. Меняются здесь, и всё (витрина, начисление,
+# честная игра, симуляция RTP) меняется вместе.
+MULT_TABLES = {
+    "hardcore": [1.45, 2.22, 3.47, 5.56, 9.13, 15.3, 26.2, 45.6, 80.8, 145.0],
+    "heavy": [1.19, 1.47, 1.84, 2.32, 2.97, 3.80, 4.90, 6.40, 8.40, 11.20],
+    "medium": [1.08, 1.22, 1.38, 1.57, 1.79, 2.06, 2.38, 2.78, 3.27, 3.89,
+               4.67, 5.67],
+    "easy": [1.00, 1.03, 1.07, 1.11, 1.15, 1.20, 1.25, 1.30, 1.36, 1.43,
+             1.50, 1.58],
 }
-DIFFICULTY_IDS = tuple(DIFFICULTIES)
+
+# Названия в UI приходят отсюда, чтобы клиент и сервер не разъезжались.
+TITLES = {
+    "easy": "Лёгкая",
+    "medium": "Средняя",
+    "heavy": "Тяжёлая",
+    "hardcore": "Хардкор",
+}
+
+DIFFICULTIES = {
+    key: {"title": TITLES[key], "rtp": RTP, "multipliers": list(table)}
+    for key, table in MULT_TABLES.items()
+}
+DIFFICULTY_IDS = ("easy", "medium", "heavy", "hardcore")
+
+# Максимум шагов в раунде — самый длинный столбец таблиц.
+MAX_STEPS = max(len(table) for table in MULT_TABLES.values())
 
 # Первый шаг делается сразу за старт (заказчик: «герой уже стоит на первой
 # полосе»). Переключатель — чтобы можно было вернуть «сначала старт, потом шаг».
@@ -62,36 +82,81 @@ def difficulty_or_none(key):
     return DIFFICULTIES.get(str(key or "").strip().lower())
 
 
-def survival(difficulty: str) -> float:
-    return float(DIFFICULTIES[difficulty]["p"])
+def steps_for(difficulty: str) -> int:
+    """Сколько шагов в раунде на этой сложности (длина её таблицы)."""
+    table = MULT_TABLES.get(str(difficulty or "").strip().lower())
+    return len(table) if table else 0
 
 
-def difficulty_rtp(difficulty: str) -> float:
-    return float(DIFFICULTIES[difficulty]["rtp"])
+def multiplier_table(difficulty: str) -> list[float]:
+    """Полная таблица сложности: шаг 1..steps_for(difficulty)."""
+    return list(MULT_TABLES.get(str(difficulty or "").strip().lower(), []))
 
 
 def multiplier(difficulty: str, steps: int) -> float:
     """Множитель после `steps` безопасных шагов (0 шагов = x1.00)."""
-    steps = max(0, min(int(steps or 0), MAX_STEPS))
-    if steps == 0:
+    table = MULT_TABLES.get(str(difficulty or "").strip().lower())
+    if not table:
         return 1.0
-    raw = difficulty_rtp(difficulty) / (survival(difficulty) ** steps)
-    # Вниз до сотых: обещать «x1.079» и платить 1.07 нельзя. Эпсилон — от
-    # двоичной погрешности (0.96/0.888889 даёт 1.0799999… вместо ровных 1.08).
-    return math.floor(raw * 100 + 1e-6) / 100
+    steps = int(steps or 0)
+    if steps <= 0:
+        return 1.0
+    if steps >= len(table):
+        return float(table[-1])
+    return float(table[steps - 1])
 
 
-def multiplier_table(difficulty: str) -> list[float]:
-    """Полная таблица для витрины: шаг 1..MAX_STEPS."""
-    return [multiplier(difficulty, n) for n in range(1, MAX_STEPS + 1)]
+def difficulty_rtp(difficulty: str) -> float:
+    cfg = DIFFICULTIES.get(str(difficulty or "").strip().lower())
+    return float(cfg["rtp"]) if cfg else RTP
+
+
+def survival(difficulty: str, step: int = 1) -> float:
+    """Вероятность пройти шаг `step`.
+
+    p_n = m_(n-1) / m_n, а на первом шаге ещё и коэффициент возврата:
+    p_1 = RTP / m_1. Значит вероятность дойти до шага n = RTP / m_n, и ожидание
+    вывода на любом шаге = RTP.
+    """
+    table = MULT_TABLES.get(str(difficulty or "").strip().lower())
+    if not table:
+        return 0.0
+    step = max(1, min(int(step or 1), len(table)))
+    prev = 1.0 if step == 1 else float(table[step - 2])
+    cur = float(table[step - 1])
+    if cur <= 0:
+        return 0.0
+    p = prev / cur
+    if step == 1:
+        p *= difficulty_rtp(difficulty)
+    return max(0.0, min(1.0, p))
+
+
+def survival_probs(difficulty: str) -> list[float]:
+    """Вероятности всех шагов сложности (для тестов и симуляции)."""
+    return [survival(difficulty, n) for n in range(1, steps_for(difficulty) + 1)]
+
+
+def reach_probability(difficulty: str, step: int) -> float:
+    """Вероятность дойти до шага `step` (не погибнуть на 1..step)."""
+    step = max(0, int(step or 0))
+    if step <= 0:
+        return 1.0
+    table = MULT_TABLES.get(str(difficulty or "").strip().lower())
+    if not table:
+        return 0.0
+    step = min(step, len(table))
+    return difficulty_rtp(difficulty) / float(table[step - 1])
 
 
 def table_payload() -> list[dict]:
     """Конфиг для клиента: сложности и их таблицы (клиент ничего не считает)."""
     return [
-        {"id": key, "title": cfg["title"], "steps": MAX_STEPS,
-         "rtp": cfg["rtp"], "multipliers": multiplier_table(key)}
-        for key, cfg in DIFFICULTIES.items()
+        {"id": key, "title": DIFFICULTIES[key]["title"],
+         "steps": steps_for(key), "rtp": DIFFICULTIES[key]["rtp"],
+         "max_payout": MAX_PAYOUT,
+         "multipliers": multiplier_table(key)}
+        for key in DIFFICULTY_IDS
     ]
 
 
@@ -123,8 +188,9 @@ def step_roll(server_seed: str, client_seed: str, nonce, step: int) -> float:
     return int.from_bytes(digest[:8], "big") / float(1 << 64)
 
 
-def step_safe(server_seed: str, client_seed: str, nonce, step: int, difficulty: str) -> bool:
-    return step_roll(server_seed, client_seed, nonce, step) < survival(difficulty)
+def step_safe(server_seed: str, client_seed: str, nonce, step: int,
+              difficulty: str) -> bool:
+    return step_roll(server_seed, client_seed, nonce, step) < survival(difficulty, step)
 
 
 def round_plan(server_seed, client_seed, nonce, difficulty, steps):
@@ -142,10 +208,14 @@ def verify_payload(server_seed, client_seed, nonce, difficulty, step) -> dict:
         "nonce": int(nonce or 0),
         "difficulty": difficulty,
         "step": int(step or 0),
+        "rtp": difficulty_rtp(difficulty),
         "rolls": [
             {"step": n, "roll": round(step_roll(server_seed, client_seed, nonce, n), 10),
+             "p": round(survival(difficulty, n), 10),
+             "mult": multiplier(difficulty, n),
              "safe": step_safe(server_seed, client_seed, nonce, n, difficulty)}
             for n in range(1, int(step or 0) + 2)
         ] if server_seed else [],
-        "formula": "HMAC_SHA256(server_seed, \"client_seed:nonce:step\")[:8] / 2^64 < p",
+        "formula": "HMAC_SHA256(server_seed, \"client_seed:nonce:step\")[:8] / 2^64 < p_n, "
+                   "p_1 = RTP / m_1, p_n = m_(n-1) / m_n",
     }
