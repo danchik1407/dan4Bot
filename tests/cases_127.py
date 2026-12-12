@@ -204,10 +204,15 @@ check("function roadFlushQueuedStep" in js and "setTimeout(roadFlushQueuedStep, 
 check("async function roadSyncRound" in js, "если клиент потерял раунд — состояние перечитывается")
 check("Сервер не ответил — нажмите «Шаг» ещё раз" in js, "зависший запрос шага честно отпускает кнопку")
 check("road.stepInFlight" in js, "одновременных шагов не бывает")
-check('id="road-auto-box">' in index and "hidden" not in index.split('id="road-auto-box"')[1][:40],
-      "панель «Шаги/Раунды» видна всегда, а не только при включённом АВТО")
-check("road-auto-hint" in index and "road-auto-hint" in js, "у панели есть подпись состояния")
-check(".road-auto-box.is-off" in css, "выключенная панель приглушена")
+# Задача 129 отменила решение 127: заказчик потребовал, чтобы настройки АВТО
+# были видны ТОЛЬКО при включённом тумблере и не занимали места, а подпись
+# «выключено — не применяется» была убрана.
+check('id="road-auto-box" hidden' in index,
+      "панель «Шаги/Раунды» скрыта, пока АВТО выключено")
+check("road-auto-hint" not in index and "road-auto-hint" not in js,
+      "подписи «выключено — не применяется» больше нет")
+check(".road-auto-box[hidden]" in css, "скрытая панель не занимает места")
+check("box.hidden = !on" in js, "тумблер АВТО показывает и прячет настройки")
 
 # ------------------------------------------------- дорога: видна админам ----
 check("function roadIsAdminKnown" in js and "showForAdmin" in js,

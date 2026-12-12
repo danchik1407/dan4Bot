@@ -251,6 +251,54 @@ console.log('\n— стили —');
  '.road-car', '.road-panel', '.road-cta', '.road-badge', '.road-modal']
     .forEach(sel => check('в CSS есть ' + sel, css.indexOf(sel) !== -1));
 
+console.log('\n— задача 129: герой и линия люков (только CSS) —');
+// jsdom внешний CSS не применяет, поэтому проверяем сам текст правил: именно
+// рассинхрон «CSS-переменная / пиксельный margin» и был причиной бага 1.
+const heroRule = css.slice(css.indexOf('.road-hero {'), css.indexOf('.road-hero-img {'));
+check('герой привязан к линии люков CSS-переменной',
+    /\.road-hero-body\s*\{[^}]*top:\s*var\(--hatch-y\)/s.test(css));
+check('у героя больше нет фиксированного margin-top (было -46px)',
+    !/margin-top:\s*-46px/.test(css));
+check('прыжок остался на внутреннем слое (спрайт)',
+    /\.road-hero\.is-jump \.road-hero-img/.test(css));
+check('горизонталь — на внешнем контейнере (translate по X в JS)',
+    /translate3d\(\$\{x\}px, 0, 0\)/.test(block));
+check('вертикаль героя не считается в пикселях в roadLayout',
+    !/road\.heroY\s*=\s*Math\.round\(H \* 0\.62\)/.test(block));
+check('доля линии люков — одна константа для CSS и JS',
+    /const ROAD_HATCH_FRACTION = 0\.62;/.test(block));
+check('поле слушает собственное изменение размера (ResizeObserver)',
+    /function roadWatchStage/.test(block) && /new ResizeObserver/.test(block));
+check('под героем есть мягкое свечение (читается на тёмном)',
+    /\.road-hero-body::before/.test(css) && /radial-gradient/.test(css));
+check('тротуар светлый (плитка, а не тёмно-синий)', /#b9c4da/.test(css));
+
+console.log('\n— задача 129: декор не лезет на линию героя —');
+check('декор тротуара — колонка с резервом под героя',
+    /\.rd-side-gap/.test(css) && /\.road-side\s*\{[^}]*flex-direction:\s*column/s.test(css));
+check('зелёный прямоугольник убран (куст — круги)', /\.rd-bush\s*\{[^}]*radial-gradient/s.test(css));
+check('у декора нет привязки «bottom: 26%» к линии героя',
+    !/\{ position: absolute; bottom: 26%;/.test(css));
+check('в HTML есть слой-резерв под линию героя', /rd-side-gap/.test(html));
+check('герой — два слоя (позиция и прыжок раздельно)', /road-hero-body/.test(html));
+
+console.log('\n— задача 129: типографика множителей и сумм —');
+check('множитель: 12 px и средняя жирность (не 800)',
+    /\.rd-mult\s*\{[^}]*font-size:\s*12px[^}]*font-weight:\s*600/s.test(css)
+    && !/\.rd-mult\s*\{[^}]*font-weight:\s*800/s.test(css));
+check('сумма под монетой: 12 px, вес 500',
+    /\.rd-sum\s*\{[^}]*font-size:\s*12px[^}]*font-weight:\s*500/s.test(css));
+check('текущая полоса: тот же шрифт, но светлее и с рамкой',
+    /\.road-lane\.is-current \.rd-mult\s*\{[^}]*border-color/s.test(css));
+
+console.log('\n— задача 129: панель авто —');
+check('настройки авто скрыты по умолчанию (hidden)', /id="road-auto-box" hidden/.test(html));
+check('из HTML убрана подпись «выключено — не применяется»',
+    !/выключено — не применяется/.test(html) && !/выключено — не применяется/.test(block));
+check('скрытая панель не занимает места', /\.road-auto-box\[hidden\]\s*\{\s*display:\s*none/.test(css));
+check('панель раунда не показывается без активного раунда',
+    /function roadShowActivePanel\(\)[\s\S]{0,900}?!road\.round[\s\S]{0,200}?roadShowBetPanel\(\);/.test(block));
+
 console.log('\n— ассеты —');
 ['hero.webp', 'gray.webp', 'black.webp', 'blue.webp', 'red.webp'].forEach(file => {
     const p = path.join(root, 'miniapp/road', file);

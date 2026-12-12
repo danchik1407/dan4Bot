@@ -8730,7 +8730,11 @@ if (document.readyState === 'loading') {
    ========================================================================== */
 // Версия клиента игры. Показывается в правилах: по скриншоту сразу видно,
 // какая сборка запущена (WebView любит держать старый app.js в кэше).
-const ROAD_BUILD = '128';
+const ROAD_BUILD = '129';
+
+// Задача 129: доля высоты поля, на которой стоит линия люков. Одна константа
+// для CSS (--hatch-y) и для JS (машины/эффекты), чтобы они не разъезжались.
+const ROAD_HATCH_FRACTION = 0.62;
 
 const ROAD_IMG = {
     hero: 'road/hero.webp',
@@ -8753,13 +8757,14 @@ const road = {
     busy: false,
     busyAt: 0,             // когда выставили busy (страховка от «залипания»)
     stageTapBound: false,  // тап по дороге = шаг
+    stageObserver: null,   // ResizeObserver поля (задача 129)
     queuedStep: false,     // игрок нажал «Шаг» во время анимации
     stepInFlight: false,   // запрос шага уже в пути (задача 127)
     stepTapAt: 0,          // когда был прошлый тап (анти-двойной клик)
     syncing: false,        // идёт перечитывание состояния раунда
     heroLane: 0,           // 0 = тротуар, 1..N = полоса
     heroX: 0,
-    heroY: 0,
+    heroY: 0,            // текущий Y героя в px (только для расчётов, спрайт ставит CSS)
     laneW: 96,
     sideW: 104,
     traffic: [],
@@ -8782,6 +8787,24 @@ const road = {
 // Если запрос/анимация упали между busy=true и busy=false (WebAudio, исключение
 // в анимации), игра запиралась навсегда: кнопка disabled, тапы игнорируются.
 // Поэтому busy теперь с отметкой времени и сам «отпускает» через 8 секунд.
+// Задача 129: заказчик проверяет на телефоне, где консоли не видно. Поэтому
+// каждый запрос игры пишем в console с кодом и телом ответа: по скриншоту
+// DevTools сразу видно, что именно вернул сервер (403/404/429/503).
+async function roadRequest(path, body) {
+    const started = Date.now();
+    try {
+        const data = await apiPost(path, body);
+        // eslint-disable-next-line no-console
+        console.log('[road] ' + path + ' ✓ ' + (Date.now() - started) + 'мс', data);
+        return data;
+    } catch (e) {
+        // eslint-disable-next-line no-console
+        console.error('[road] ' + path + ' ✗ ' + (Date.now() - started) + 'мс',
+            (e && e.status) || 'сеть', (e && e.message) || e, body);
+        throw e;
+    }
+}
+
 function roadSetBusy(value) {
     road.busy = Boolean(value);
     road.busyAt = road.busy ? Date.now() : 0;
@@ -8993,6 +9016,7 @@ function roadEnterReady() {
             roadRenderField();
         }
     }
+    roadWatchStage();
     roadPreload().then(() => {
         // Игрок мог выйти, пока грузились картинки, — тогда поле не трогаем.
         if (!roadScreenActive()) return;
@@ -9033,7 +9057,7 @@ function roadLoadState(force) {
     // открыли и roadEnter(), и openRoad(). Второй вызов ждёт тот же промис.
     // Задача 128: force — перечитать заново (кнопка «Попробовать снова»).
     if (road.loadPromise && !force) return road.loadPromise;
-    road.loadPromise = apiPost('/api/road_state', {})
+    road.loadPromise = roadRequest('/api/road_state', {})
         .then(data => { roadApplyState(data); return data; })
         .catch(e => {
             roadToast(e && e.message ? e.message : 'Не удалось загрузить игру');
@@ -9157,17 +9181,21 @@ function roadLayout() {
     stage.style.setProperty('--lane', road.laneW + 'px');
     stage.style.setProperty('--side', road.sideW + 'px');
     stage.style.setProperty('--car-w', Math.round(road.laneW * 0.66) + 'px');
-    const hero = document.getElementById('road-hero');
-    if (hero) {
-        hero.style.width = heroSize + 'px';
-        hero.style.height = heroSize + 'px';
-        hero.style.marginLeft = (-heroSize / 2) + 'px';
-        hero.style.marginTop = (-heroSize * 0.66) + 'px';
-    }
-    road.heroY = Math.round(H * 0.62);
+    // Задача 129: одна базовая линия. Люки, плашки множителей и герой стоят
+    // на --hatch-y, поэтому любая смена высоты поля двигает их ВМЕСТЕ.
+    stage.style.setProperty('--hero-size', heroSize + 'px');
+    stage.style.setProperty('--hatch-y', (ROAD_HATCH_FRACTION * 100) + '%');
+    road.heroY = Math.round(H * ROAD_HATCH_FRACTION);   // только для машин/эффектов
     roadPlaceHero(road.heroLane, false);
     roadCamera(road.heroLane, false);
     roadRenderField();
+}
+
+// Высота линии люков в пикселях (для машин и эффектов; сам герой — в CSS).
+function roadHatchY() {
+    const stage = document.getElementById('road-stage');
+    const H = (stage && stage.clientHeight) || 420;
+    return Math.round(H * ROAD_HATCH_FRACTION);
 }
 
 function roadLaneX(lane) {
@@ -9182,8 +9210,10 @@ function roadPlaceHero(lane, animate) {
     road.heroLane = Math.max(0, lane);
     const x = roadLaneX(road.heroLane);
     road.heroX = x;
+    // Задача 129: JS двигает героя ТОЛЬКО по X. Вертикаль — в CSS
+    // (.road-hero-body { top: var(--hatch-y) }), поэтому накопиться не может.
     hero.style.transition = animate ? 'transform 0.36s cubic-bezier(0.25, 0.9, 0.3, 1)' : 'none';
-    hero.style.transform = `translate3d(${x}px, ${road.heroY}px, 0)`;
+    hero.style.transform = `translate3d(${x}px, 0, 0)`;
 }
 
 function roadCamera(lane, animate) {
@@ -9226,6 +9256,12 @@ function roadRenderField(force) {
         laneEl.classList.toggle('is-done', index <= step);
         laneEl.classList.toggle('is-current', index === step && !dead);
         laneEl.classList.toggle('is-dead', index === dead && dead > 0);
+        // Задача 129: подсвечиваем РОВНО следующую полосу — по её монете и по
+        // ней самой тап делает шаг. Раньше тап «мигал» без подсказки, что он
+        // вообще доступен.
+        laneEl.classList.toggle('is-next',
+            !dead && road.round && road.round.status === 'active'
+            && index === step + 1 && step < road.maxSteps);
     });
 }
 
@@ -9361,8 +9397,15 @@ function roadShowRoundPanel() {
 function roadShowActivePanel() {
     // В авто-режиме нижняя панель — это «Остановить авто» и «раунд N из M»,
     // поэтому кнопки «Забрать/Шаг» ей не подменяют.
-    if (road.auto.running) roadShowAutoPanel();
-    else roadShowRoundPanel();
+    if (road.auto.running) { roadShowAutoPanel(); return; }
+    // Задача 129: панель раунда без раунда — это мёртвые «Шаг»/«Забрать 0»
+    // (ровно то, что заказчик видел на скриншоте). Живого раунда нет —
+    // показываем ставку, а не пустые кнопки.
+    if (!road.round || road.round.status !== 'active') {
+        roadShowBetPanel();
+        return;
+    }
+    roadShowRoundPanel();
 }
 
 function roadShowAutoPanel() {
@@ -9516,7 +9559,7 @@ async function roadStartRound(silent) {
     roadUpdateButtons();
     let data;
     try {
-        data = await apiPost('/api/road_start', {
+        data = await roadRequest('/api/road_start', {
             amount: bet,
             difficulty: road.difficulty,
             action_id: roadActionId(),
@@ -9544,6 +9587,18 @@ async function roadStartRound(silent) {
     road.balance = roadNumber(data.balance);
     road.round = data.round || null;
     roadRenderBalance();
+    if (!road.round || !road.round.id) {
+        // Сервер списал ставку, но раунд не отдал (RLS / service key / миграция).
+        // Раньше здесь рисовалась панель раунда с «Забрать 0» — и игра казалась
+        // сломанной. Теперь честно говорим и перечитываем состояние.
+        // eslint-disable-next-line no-console
+        console.warn('[road] старт без раунда в ответе', data);
+        roadShowBetPanel();
+        roadRenderField();
+        roadAlert('Раунд не открылся на сервере — обновляю…');
+        setTimeout(() => { roadSyncRound(); }, 60);
+        return false;
+    }
     try {
         roadHeroReset();
         roadShowActivePanel();
@@ -9639,11 +9694,16 @@ async function roadStep() {
         return false;
     }
     if (roadIsBusy()) {
-        // Идёт анимация или запрос: ставим шаг в очередь, а не игнорируем тап.
-        road.queuedStep = true;
+        // Идёт анимация или запрос. Тап «через полсекунды» (игрок не увидел
+        // реакции) ставим в очередь, а ДВОЙНОЙ тап (два события от одного
+        // нажатия) — нет: задача 129, «двойной тап не делает два шага».
+        const now = Date.now();
+        if (now - (road.stepTapAt || 0) > 450) road.queuedStep = true;
+        road.stepTapAt = now;
         roadUpdateButtons();
         return false;
     }
+    road.stepTapAt = Date.now();
     try {
         return await roadDoStep(false);
     } catch (e) {
@@ -9669,7 +9729,7 @@ async function roadDoStep(silent, retried) {
     }, 9000);
     let data;
     try {
-        data = await apiPost('/api/road_step', {
+        data = await roadRequest('/api/road_step', {
             round_id: road.round.id,
             action_id: roadActionId(),
         });
@@ -9711,6 +9771,20 @@ async function roadDoStep(silent, retried) {
     road.round = data.round || road.round;
     road.balance = roadNumber(data.balance);
     roadRenderBalance();
+    // Задача 129: 200 без сдвига шага — сервер не отдал новый раунд (обычно
+    // не читается таблица road_rounds: RLS/service key). Раньше герой прыгал
+    // на месте и это выглядело как «кнопка не работает».
+    if (!data.round || roadNumber(road.round && road.round.step) <= from) {
+        // eslint-disable-next-line no-console
+        console.warn('[road] шаг без сдвига', data);
+        clearTimeout(watchdog);
+        road.stepInFlight = false;
+        roadSetBusy(false);
+        roadUpdateButtons();
+        roadAlert('Шаг не засчитался на сервере — обновляю раунд…');
+        roadSyncRound();
+        return false;
+    }
     try {
         await roadAnimateStep(data, from, false);
     } catch (e) {
@@ -9748,7 +9822,7 @@ async function roadAnimateStep(data, fromLane, isFirst) {
     } else {
         // ДТП: машина врезается, герой отлетает и остаётся «лужицей».
         const car = roadSpawnCar(lane);
-        if (car) { car.speed = 900; car.y = road.heroY - 210; }
+        if (car) { car.speed = 900; car.y = roadHatchY() - 210; }
         if (hero) hero.classList.add('is-hit');
         roadHaptic('heavy');
         roadSound('crash');
@@ -9795,7 +9869,7 @@ async function roadCashout(silent) {
     roadUpdateButtons();
     let data;
     try {
-        data = await apiPost('/api/road_cashout', {
+        data = await roadRequest('/api/road_cashout', {
             round_id: road.round.id,
             action_id: roadActionId(),
         });
@@ -9822,7 +9896,8 @@ async function roadCashout(silent) {
         }
         roadSound('cashout');
         roadHaptic('medium');
-        roadBadge(`${roadFmtMult(data.mult)}  +${formatCoins(payout)}`);
+        // Формат из ТЗ: «×1,05  +105 AG» — игрок видит и множитель, и сумму.
+        roadBadge(`${roadFmtMult(data.mult)}  +${formatCoins(payout)} AG`);
     } catch (e) { /* без эффектов, но деньги уже начислены */ }
     road.fairPayload = data.round && data.round.fair ? data.round.fair : null;
     road.round = null;
@@ -9840,16 +9915,13 @@ async function roadCashout(silent) {
 function roadSetAutoSwitch(on) {
     const btn = document.getElementById('road-auto-switch');
     if (btn) btn.classList.toggle('on', Boolean(on));
-    // Задача 127: панель «Шаги/Раунды» видна всегда, но когда АВТО выключено —
-    // приглушена и подписана. Так понятно и «что это», и «почему не работает».
+    // Задача 129: панель настроек есть только при включённом АВТО. Выключили —
+    // панель скрыта и НЕ занимает места (hidden, а не opacity), герой при этом
+    // не двигается: его вертикаль задаёт CSS-переменная --hatch-y.
     const box = document.getElementById('road-auto-box');
     if (box) {
-        box.hidden = false;
-        box.classList.toggle('is-off', !on);
-    }
-    const hint = document.getElementById('road-auto-hint');
-    if (hint) {
-        hint.textContent = on ? 'включено — применится при старте' : 'выключено — не применяется';
+        box.hidden = !on;
+        box.classList.remove('is-off');
     }
 }
 
@@ -9864,6 +9936,8 @@ function roadAutoStepsChanged(value) {
     road.auto.steps = Math.max(1, roadNumber(value));
     const label = document.getElementById('road-auto-steps-val');
     if (label) label.textContent = String(road.auto.steps);
+    try { localStorage.setItem('road_auto_steps', String(road.auto.steps)); } catch (e) { /* приватный режим */ }
+    roadAutoCaption();
 }
 
 function roadAutoRounds(count, el) {
@@ -9871,6 +9945,8 @@ function roadAutoRounds(count, el) {
     document.querySelectorAll('#road-auto-rounds button').forEach(btn => {
         btn.classList.toggle('active', btn === el);
     });
+    try { localStorage.setItem('road_auto_rounds', String(road.auto.rounds)); } catch (e) { /* приватный режим */ }
+    roadAutoCaption();
 }
 
 async function roadRunAuto() {
@@ -10022,7 +10098,7 @@ async function roadSyncCard() {
     if (roadCardSynced && road.stateLoaded) return;
     roadCardSynced = true;
     try {
-        const data = await apiPost('/api/road_state', {});
+        const data = await roadRequest('/api/road_state', {});
         roadApplyState(data);
     } catch (e) {
         roadCardSynced = false;   // попробуем при следующем профиле
@@ -10038,11 +10114,25 @@ async function roadSyncCard() {
         if (savedBet > 0) road.bet = savedBet;
         const savedDiff = localStorage.getItem('road_difficulty');
         if (savedDiff) road.difficulty = savedDiff;
+        // Задача 129: «Шаги» и «Раунды» запоминаются — иначе игрок каждый раз
+        // видел 3/10 и думал, что настройки «не применяются».
+        const savedSteps = roadNumber(localStorage.getItem('road_auto_steps'));
+        if (savedSteps >= 1) road.auto.steps = Math.min(10, savedSteps);
+        const savedRounds = roadNumber(localStorage.getItem('road_auto_rounds'));
+        if (savedRounds >= 1) road.auto.rounds = savedRounds;
     } catch (e) { /* приватный режим — играем с умолчаниями */ }
     const btn = document.getElementById('road-sound');
     if (btn) btn.textContent = road.sound ? '🔊' : '🔇';
     const input = document.getElementById('road-bet');
     if (input) input.value = String(road.bet);
+    const steps = document.getElementById('road-auto-steps');
+    if (steps) steps.value = String(road.auto.steps);
+    const stepsVal = document.getElementById('road-auto-steps-val');
+    if (stepsVal) stepsVal.textContent = String(road.auto.steps);
+    document.querySelectorAll('#road-auto-rounds button').forEach(b => {
+        b.classList.toggle('active', roadNumber(b.dataset && b.dataset.rounds) === road.auto.rounds);
+    });
+    roadAutoCaption();
 })();
 
 // Ориентация/размер экрана изменились — пересчитываем поле, не теряя раунд.
@@ -10051,6 +10141,30 @@ window.addEventListener('resize', () => {
     if (!screen || !screen.classList.contains('active')) return;
     roadLayout();
 });
+
+// Задача 129: поле меняет высоту не только при повороте, но и когда
+// показывается/прячется панель (ставка ⇄ раунд ⇄ авто) или открывается
+// клавиатура. ResizeObserver ловит именно это: раньше герой оставался на
+// старой высоте, потому что roadLayout() звали только на resize окна.
+function roadWatchStage() {
+    const stage = document.getElementById('road-stage');
+    if (!stage) return null;
+    if (road.stageObserver) return road.stageObserver;
+    if (typeof ResizeObserver !== 'function') return null;
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+        if (frame) return;
+        frame = requestAnimationFrame(() => {
+            frame = 0;
+            const screen = document.getElementById('screen-road');
+            if (!screen || !screen.classList.contains('active')) return;
+            roadLayout();
+        });
+    });
+    observer.observe(stage);
+    road.stageObserver = observer;
+    return observer;
+}
 
 // Ушли из приложения (свернули Telegram) — авто продолжать нельзя.
 document.addEventListener('visibilitychange', () => {

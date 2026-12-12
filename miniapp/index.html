@@ -12,7 +12,7 @@
     <meta http-equiv="Pragma" content="no-cache">
     <meta http-equiv="Expires" content="0">
     <title>AURA GAME</title>
-    <link rel="stylesheet" href="style.css?v=aura-128">
+    <link rel="stylesheet" href="style.css?v=aura-129">
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
 </head>
 <body>
@@ -1027,13 +1027,24 @@
                             <b></b><i></i><i></i><i></i>
                         </div>
                         <div class="rd-bush"></div>
-                        <div class="rd-snowcap" style="bottom:22%;width:80%"></div>
+                        <div class="rd-snowcap" style="bottom:1px;width:80%"></div>
+                        <!-- Задача 129: резерв под линию героя — декор не может
+                             налезть на героя и люки при любой высоте поля. -->
+                        <div class="rd-side-gap" aria-hidden="true"></div>
                         <div class="rd-sign"></div>
                     </div>
                     <div class="road-traffic" id="road-traffic"></div>
+                    <!-- Задача 129: герой разделён на два слоя.
+                         .road-hero      — только ГОРИЗОНТАЛЬНЫЙ сдвиг (translateX),
+                         .road-hero-body — базовая линия люков в CSS (top: var(--hatch-y)),
+                         .road-hero-img  — только прыжок/эффекты (transform на спрайте).
+                         Раньше и позиция, и прыжок жили в одном transform, а Y считался
+                         в пикселях один раз — герой «уезжал» при смене панелей. -->
                     <div class="road-hero" id="road-hero">
-                        <span class="road-hero-shadow"></span>
-                        <img class="road-hero-img" id="road-hero-img" src="road/hero.webp" alt="Редо" draggable="false">
+                        <div class="road-hero-body" id="road-hero-body">
+                            <span class="road-hero-shadow"></span>
+                            <img class="road-hero-img" id="road-hero-img" src="road/hero.webp" alt="Редо" draggable="false">
+                        </div>
                     </div>
                 </div>
 
@@ -1052,14 +1063,14 @@
                     <span class="road-auto-label">АВТО</span>
                     <button class="road-switch" id="road-auto-switch" onclick="roadToggleAuto()" aria-label="Авто"></button>
                 </div>
-                <!-- Задача 127: панель настроек АВТО больше не прячется, пока
-                     не включён тумблер. Раньше её просто не было видно, и игрок
-                     не понимал, откуда берутся «Шаги» и «Раунды». Теперь она
-                     всегда на месте, а выключенное состояние подписано. -->
-                <div class="road-auto-box" id="road-auto-box">
+                <!-- Задача 129: панель настроек видна ТОЛЬКО при включённом
+                     тумблере и не занимает места, когда АВТО выключено
+                     (заказчик: «зачем мне эти настройки, если авто выключено»).
+                     Показ/скрытие меняет высоту поля, а герой привязан к линии
+                     люков через CSS — поэтому он не сдвигается. -->
+                <div class="road-auto-box" id="road-auto-box" hidden>
                     <div class="road-auto-title">
                         <span>Настройки АВТО</span>
-                        <span class="road-auto-hint" id="road-auto-hint">выключено — не применяется</span>
                     </div>
                     <div class="road-slider-row">
                         <label for="road-auto-steps">Шаги</label>
@@ -1165,6 +1176,6 @@
          маленькой кнопкой ⚙️ рядом с ником в шапке (см. #admin-gear). -->
     </nav>
 
-    <script src="app.js?v=aura-128" defer></script>
+    <script src="app.js?v=aura-129" defer></script>
 </body>
 </html>

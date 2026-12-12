@@ -3782,7 +3782,11 @@ html.ny .ny-board-row.top-3 .ny-board-place { color: #ffd75e; }
     --lane: 96px;      /* ширину полосы считает JS под ширину экрана */
     --side: 104px;
     --car-w: 60px;
+    /* Задача 129: ОДНА базовая линия для люков, плашек и героя. Герой стоит
+       на ней через CSS (top: var(--hatch-y)), поэтому смена высоты поля
+       (панель авто, клавиатура, поворот) не может его сместить. */
     --hatch-y: 62%;
+    --hero-size: 70px;
 }
 .road-world {
     position: absolute;
@@ -3792,23 +3796,37 @@ html.ny .ny-board-row.top-3 .ny-board-place { color: #ffd75e; }
     will-change: transform;
     transition: transform 0.42s cubic-bezier(0.22, 0.9, 0.24, 1);
 }
+/* Задача 129: тротуар светлый, как в эталоне: тёмный герой на тёмном фоне
+   не читался. Плитка рисуется градиентами, без картинок. */
 .road-side {
     position: relative;
     flex: 0 0 var(--side);
-    background:
-        linear-gradient(180deg, #2b3556 0%, #333f66 100%);
+    background: linear-gradient(180deg, #b9c4da 0%, #a7b3cc 100%);
     border-right: 2px solid rgba(0, 0, 0, 0.35);
     overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
 }
-/* Плитка тротуара — мелкая сетка, чтобы не рисовать её картинкой. */
 .road-side::before {
     content: ''; position: absolute; inset: 0;
     background-image:
-        repeating-linear-gradient(90deg, rgba(0, 0, 0, 0.16) 0 1px, transparent 1px 26px),
-        repeating-linear-gradient(0deg, rgba(0, 0, 0, 0.16) 0 1px, transparent 1px 26px);
-    opacity: 0.55;
+        repeating-linear-gradient(90deg, rgba(90, 110, 150, 0.35) 0 1px, transparent 1px 26px),
+        repeating-linear-gradient(0deg, rgba(90, 110, 150, 0.35) 0 1px, transparent 1px 26px);
+    opacity: 0.75;
 }
-.rd-kiosk { position: absolute; left: 8%; top: 9%; width: 84%; }
+/* Внутренняя тень, чтобы тротуар не «резался» о полосы. */
+.road-side::after {
+    content: ''; position: absolute; inset: 0;
+    background: linear-gradient(90deg, rgba(20, 30, 60, 0.18) 0%, rgba(20, 30, 60, 0) 22%,
+                                rgba(20, 30, 60, 0) 78%, rgba(20, 30, 60, 0.22) 100%);
+    pointer-events: none;
+}
+/* Задача 129: декор тротуара — вертикальной колонкой (flex), а не «на глаз»
+   в процентах. Сверху киоск/куст/ёлка, снизу знак, между ними — РЕЗЕРВ под
+   линию героя (--hatch-y), поэтому декор физически не может налезть на героя
+   и на люки при любой высоте поля. */
+.rd-kiosk { position: relative; left: auto; top: auto; width: 84%; margin: 8px auto 0; flex: 0 0 auto; }
 .rd-umbrella {
     position: relative; margin: 0 auto; width: 96%; height: 34px;
     background: repeating-linear-gradient(115deg, #e9eef7 0 18px, #cfd8ea 18px 36px);
@@ -3834,16 +3852,64 @@ html.ny .ny-board-row.top-3 .ny-board-place { color: #ffd75e; }
     content: ''; position: absolute; left: 12%; right: 12%; bottom: 8px; height: 22px;
     border-radius: 4px; background: rgba(255, 246, 224, 0.75); border: 2px solid #8d5a25;
 }
+/* Задача 129: раньше это был «зелёный прямоугольник» — радиальные градиенты
+   схлопывались в сплошную плашку. Теперь это три круглых куста. */
 .rd-bush {
-    position: absolute; bottom: 26%; left: 6%; width: 88%; height: 30px;
-    background: radial-gradient(circle at 22% 60%, #2f7a4b 0 34%, transparent 36%),
-                radial-gradient(circle at 52% 55%, #35905a 0 38%, transparent 40%),
-                radial-gradient(circle at 80% 62%, #2b6c44 0 32%, transparent 34%);
-    filter: drop-shadow(0 4px 6px rgba(0, 0, 0, 0.4));
+    position: relative; width: 76%; height: 22px; margin: 6px auto 0;
+    flex: 0 0 auto; border-radius: 12px;
+    background:
+        radial-gradient(circle at 14% 58%, #4aa267 0 26%, transparent 28%),
+        radial-gradient(circle at 50% 46%, #55b374 0 30%, transparent 32%),
+        radial-gradient(circle at 86% 58%, #3f8e58 0 26%, transparent 28%);
+    filter: drop-shadow(0 3px 5px rgba(0, 0, 0, 0.25));
+}
+.rd-tree {
+    position: relative; left: auto; bottom: auto; transform: none;
+    width: 52px; height: 70px; margin: 6px auto 0; flex: 0 0 auto;
+    filter: drop-shadow(0 4px 6px rgba(0, 0, 0, 0.45));
+    z-index: 1;
+}
+.rd-tree::before {
+    content: ''; position: absolute; left: 25%; bottom: 0; width: 50%; height: 14px;
+    background: #6b4a2b; border-radius: 0 0 3px 3px;
+}
+.rd-tree i {
+    position: absolute; left: 50%; transform: translateX(-50%);
+    width: 0; height: 0; border-left: 26px solid transparent; border-right: 26px solid transparent;
+    border-bottom: 26px solid #2f7f52;
+}
+.rd-tree i:nth-child(1) { bottom: 44px; border-bottom-color: #2a7048; }
+.rd-tree i:nth-child(2) { bottom: 30px; border-left-width: 22px; border-right-width: 22px;
+    border-bottom-width: 24px; border-bottom-color: #348c58; }
+.rd-tree i:nth-child(3) { bottom: 16px; border-left-width: 18px; border-right-width: 18px;
+    border-bottom-width: 22px; border-bottom-color: #3d9a61; }
+.rd-tree b {
+    position: absolute; left: 50%; top: -6px; width: 8px; height: 8px;
+    margin-left: -4px; border-radius: 50%; background: #ffd45e;
+    box-shadow: 0 0 8px rgba(255, 205, 80, 0.9);
+    animation: roadStarPulse 2.4s ease-in-out infinite;
+}
+@keyframes roadStarPulse {
+    0%, 100% { transform: scale(1); opacity: 0.85; }
+    50% { transform: scale(1.25); opacity: 1; }
+}
+/* Резерв под линию героя: занимает всё свободное место между верхним декором
+   и знаком «нельзя», поэтому линия люков всегда внутри пустой зоны. */
+.rd-side-gap { flex: 1 1 auto; min-height: 84px; width: 100%; }
+/* На низких экранах поле короче — убираем самую высокую деталь декора, чтобы
+   герой (70 px над линией) ни при каких настройках не налезал на ёлку. */
+@media (max-height: 800px) {
+    .rd-tree { display: none; }
+    .rd-kiosk { margin-top: 4px; }
+    .rd-bush { margin-top: 8px; }
+}
+@media (max-height: 680px) {
+    .rd-sign { display: none; }
 }
 .rd-sign {
-    position: absolute; bottom: 7%; left: 50%; transform: translateX(-50%);
-    width: 46px; height: 46px; border-radius: 50%;
+    position: relative; left: auto; bottom: auto; transform: none;
+    width: 44px; height: 44px; margin: 0 auto 10px; flex: 0 0 auto;
+    border-radius: 50%;
     background: #e9eef7; border: 6px solid #d8382f;
     box-shadow: 0 4px 10px rgba(0, 0, 0, 0.35);
     display: flex; align-items: center; justify-content: center; overflow: hidden;
@@ -3877,9 +3943,11 @@ html.ny .ny-board-row.top-3 .ny-board-place { color: #ffd75e; }
     transition: box-shadow 0.25s ease, border-color 0.25s ease, transform 0.25s ease;
 }
 .rd-coin img { width: 22px; height: 22px; }
+/* Задача 129: сумма под монетой — 12 px, средняя жирность (было 11/800 —
+   цифры выглядели «жирными» и спорили с множителями). */
 .rd-sum {
     position: absolute; left: 50%; top: calc(26% + 26px); transform: translateX(-50%);
-    font-size: 11px; font-weight: 800; color: #98a6d4; white-space: nowrap;
+    font-size: 12px; font-weight: 500; color: #a9b6d6; white-space: nowrap;
     transition: color 0.25s ease;
 }
 .rd-hatch {
@@ -3893,21 +3961,40 @@ html.ny .ny-board-row.top-3 .ny-board-place { color: #ffd75e; }
     box-shadow: inset 0 0 0 4px rgba(12, 18, 38, 0.55);
     transition: transform 0.25s ease, box-shadow 0.25s ease;
 }
+/* Задача 129: множитель — компактная тёмная плашка, 12 px, вес 600,
+   светло-серый с голубым. Было 800 + крупная рамка + тень: «жирно».
+   Текущая полоса — чуть светлее и с тонкой светлой рамкой, шрифт тот же. */
 .rd-mult {
     position: absolute; left: 50%; top: calc(var(--hatch-y) + 34px); transform: translateX(-50%);
-    padding: 4px 9px; border-radius: 8px;
-    background: rgba(20, 28, 58, 0.9);
-    border: 1px solid rgba(90, 120, 200, 0.28);
-    font-size: 12px; font-weight: 800; color: #9fb0dd; white-space: nowrap;
-    transition: color 0.25s ease, border-color 0.25s ease;
+    padding: 2px 7px; border-radius: 6px;
+    background: rgba(16, 23, 48, 0.72);
+    border: 1px solid rgba(120, 150, 220, 0.22);
+    box-shadow: none;
+    font-size: 12px; font-weight: 600; letter-spacing: 0.2px;
+    color: #c3cee8; white-space: nowrap;
+    transition: color 0.25s ease, border-color 0.25s ease, background 0.25s ease;
 }
 /* Текущая полоса: монета со свечением, плашка подсвечена. */
+/* Следующая полоса: единственная, куда можно шагнуть. Тап по ней и по её
+   монете = «Шаг» (задача 129). */
+.road-lane.is-next { cursor: pointer; }
+.road-lane.is-next .rd-coin {
+    border-color: rgba(130, 205, 255, 0.9);
+    box-shadow: 0 0 0 3px rgba(130, 205, 255, 0.14), 0 0 12px rgba(120, 190, 255, 0.25);
+    animation: roadNextPulse 1.9s ease-in-out infinite;
+}
+.road-lane.is-next .rd-hatch { box-shadow: 0 0 0 3px rgba(130, 205, 255, 0.12); }
+@keyframes roadNextPulse {
+    0%, 100% { transform: translate(-50%, -50%) scale(1); }
+    50% { transform: translate(-50%, -50%) scale(1.08); }
+}
 .road-lane.is-current .rd-coin {
     border-color: #cfe0ff;
     box-shadow: 0 0 0 3px rgba(180, 205, 255, 0.35), 0 0 18px rgba(140, 175, 255, 0.6);
 }
 .road-lane.is-current .rd-sum { color: #e6eeff; }
-.road-lane.is-current .rd-mult { color: #eaf1ff; border-color: rgba(190, 215, 255, 0.75); }
+.road-lane.is-current .rd-mult { color: #eef3ff; background: rgba(44, 62, 116, 0.9);
+    border-color: rgba(205, 222, 255, 0.6); font-weight: 600; }
 /* Пройденная полоса: золотая монета вместо люка, награда приглушена. */
 .road-lane.is-done .rd-hatch {
     background: radial-gradient(circle at 40% 35%, #ffd766 0%, #f0a419 62%, #c87f0d 100%);
@@ -3931,29 +4018,51 @@ html.ny .ny-board-row.top-3 .ny-board-place { color: #ffd75e; }
 .road-lane.is-current .rd-barrier,
 .road-lane.is-done .rd-barrier { opacity: 1; }
 
-/* --- герой --- */
+/* --- герой ---
+   Задача 129. Раньше позиция героя была ОДНИМ transform с пиксельным Y,
+   посчитанным один раз в roadLayout(). Любая смена высоты поля (панель авто,
+   клавиатура, поворот) оставляла героя на старой высоте: он оказывался выше
+   линии люков, а при смене раунда «улетал» вверх. Теперь три слоя:
+     .road-hero      — только горизонталь (translate3d по X, ставит JS);
+     .road-hero-body — вертикаль по CSS: top: var(--hatch-y), ноги на линии люков;
+     .road-hero-img  — только прыжок/эффекты на спрайте.
+   Смещение по Y физически не может накопиться: его задаёт CSS, а не JS. */
 .road-hero {
     position: absolute; left: 0; top: 0;
-    width: 70px; height: 70px;
-    margin-left: -35px; margin-top: -46px;
+    width: 0; height: 0;
     will-change: transform;
     z-index: 3;
     pointer-events: none;
 }
+.road-hero-body {
+    position: absolute; left: 0; top: var(--hatch-y);
+    width: var(--hero-size, 70px); height: var(--hero-size, 70px);
+    transform: translate(-50%, -100%);   /* ступни ровно на линии люков */
+}
+/* Мягкое свечение под героем: тёмный спрайт читается и на тёмной полосе,
+   и на светлом тротуаре. Это не filter (не тормозит анимацию), а обычный
+   радиальный градиент на неанимированном слое. */
+.road-hero-body::before {
+    content: ''; position: absolute; left: -22%; right: -22%; top: -16%; bottom: -18%;
+    border-radius: 50%;
+    background: radial-gradient(circle at 50% 62%, rgba(198, 220, 255, 0.32) 0%,
+                                rgba(198, 220, 255, 0.12) 46%, rgba(198, 220, 255, 0) 72%);
+}
 .road-hero-img {
+    position: relative;
     width: 100%; height: 100%; object-fit: contain;
     display: block;
     transform-origin: 50% 88%;
     /* Задача 123: без drop-shadow — фильтр на анимированном элементе заставлял
        WebView перерисовывать слой каждый кадр, из-за этого игра «лагала». Тень
-       рисует круглая подложка .road-hero-shadow. */
+       и свечение рисуют .road-hero-shadow и .road-hero-body::before. */
     animation: roadIdle 2.6s ease-in-out infinite;
     will-change: transform;
 }
 .road-hero-shadow {
-    position: absolute; left: 50%; bottom: 2px; width: 46px; height: 12px;
+    position: absolute; left: 50%; bottom: -2px; width: 46px; height: 12px;
     transform: translateX(-50%);
-    background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.55) 0%, transparent 70%);
+    background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.45) 0%, transparent 70%);
     transition: transform 0.2s ease, opacity 0.2s ease;
 }
 @keyframes roadIdle {
@@ -4099,12 +4208,12 @@ html.ny .ny-board-row.top-3 .ny-board-place { color: #ffd75e; }
 .road-round-row .road-cta { flex: 1 1 auto; }
 .road-cta.step { flex: 0 0 34%; background: linear-gradient(135deg, #2b3a70 0%, #1f2a55 100%); box-shadow: none; border: 1px solid #3d5296; }
 
+/* Задача 129: настройки АВТО показываются только при включённом тумблере,
+   и в скрытом виде не занимают ни пикселя. */
 .road-auto-box { display: flex; flex-direction: column; gap: 6px; padding: 2px 2px 0; }
-/* Задача 127: настройки АВТО видны всегда; выключенные — приглушены и подписаны. */
-.road-auto-box.is-off { opacity: 0.6; }
+.road-auto-box[hidden] { display: none !important; }
 .road-auto-title { display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
-    font-size: 10px; letter-spacing: 0.6px; text-transform: uppercase; color: #97a8d6; font-weight: 800; }
-.road-auto-hint { font-size: 9px; text-transform: none; letter-spacing: 0; color: #7f8fbb; font-weight: 600; }
+    font-size: 10px; letter-spacing: 0.6px; text-transform: uppercase; color: #97a8d6; font-weight: 700; }
 .road-slider-row { display: flex; align-items: center; gap: 10px; }
 .road-slider-row label { font-size: 12px; font-weight: 700; color: #8fa0cf; min-width: 44px; }
 .road-slider-row input[type=range] { flex: 1 1 auto; accent-color: #5f7dff; }
@@ -4229,37 +4338,6 @@ html.ny .ny-board-row.top-3 .ny-board-place { color: #ffd75e; }
     to { transform: translate3d(-26px, 120px, 0); }
 }
 
-/* Ёлка у киоска: три треугольника + ствол + снежная шапка. */
-.rd-tree {
-    position: absolute; left: 50%; bottom: 34%; width: 54px; height: 74px;
-    transform: translateX(-50%);
-    filter: drop-shadow(0 4px 6px rgba(0, 0, 0, 0.45));
-    z-index: 1;
-}
-.rd-tree::before {
-    content: ''; position: absolute; left: 25%; bottom: 0; width: 50%; height: 14px;
-    background: #6b4a2b; border-radius: 0 0 3px 3px;
-}
-.rd-tree i {
-    position: absolute; left: 50%; transform: translateX(-50%);
-    width: 0; height: 0; border-left: 26px solid transparent; border-right: 26px solid transparent;
-    border-bottom: 26px solid #2f7f52;
-}
-.rd-tree i:nth-child(1) { bottom: 44px; border-bottom-color: #2a7048; }
-.rd-tree i:nth-child(2) { bottom: 30px; border-left-width: 22px; border-right-width: 22px;
-    border-bottom-width: 24px; border-bottom-color: #348c58; }
-.rd-tree i:nth-child(3) { bottom: 16px; border-left-width: 18px; border-right-width: 18px;
-    border-bottom-width: 22px; border-bottom-color: #3d9a61; }
-.rd-tree b {
-    position: absolute; left: 50%; top: -6px; width: 8px; height: 8px;
-    margin-left: -4px; border-radius: 50%; background: #ffd45e;
-    box-shadow: 0 0 8px rgba(255, 205, 80, 0.9);
-    animation: roadStarPulse 2.4s ease-in-out infinite;
-}
-@keyframes roadStarPulse {
-    0%, 100% { transform: scale(1); opacity: 0.85; }
-    50% { transform: scale(1.25); opacity: 1; }
-}
 
 /* Снежные шапки: зонт киоска и знак «нельзя» припорошены. */
 .rd-umbrella::before {
