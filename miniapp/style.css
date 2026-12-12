@@ -3991,8 +3991,13 @@ html.ny .ny-board-row.top-3 .ny-board-place { color: #ffd75e; }
      .road-hero-img  — только прыжок/эффекты на спрайте.
    Смещение по Y физически не может накопиться: его задаёт CSS, а не JS. */
 .road-hero {
+    /* Задача 131 (баг «героя не видно»): высота ОБЯЗАНА быть ненулевой.
+       .road-hero-body стоит на `top: var(--hatch-y)` (62%), а проценты в CSS
+       считаются от высоты родителя. Пока здесь было `height: 0`, 62% = 0 px и
+       спрайт уезжал НАД верхний край поля, где его срезал overflow: hidden
+       у .road-stage. Ширина остаётся нулевой: горизонталь задаёт translateX. */
     position: absolute; left: 0; top: 0;
-    width: 0; height: 0;
+    width: 0; height: 100%;
     will-change: transform;
     z-index: 3;
     pointer-events: none;
