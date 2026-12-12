@@ -52,7 +52,10 @@ SHOP_ITEMS = {
         "emoji": "💊",
         "price": 100,
         "daily_limit": None,
-        "total_limit": 1000,
+        # Задача 127: «добавь в магазин 2000 обычных капсул» (1000 → 3000).
+        # `_restock_existing` досыпает ровно разницу тиража при деплое, поэтому
+        # отдельная миграция не нужна.
+        "total_limit": 3000,
         "admin_only": False,
         "shop_image": "cap_shop_normal.png",
         "inventory_image": "inv_capsule.png",

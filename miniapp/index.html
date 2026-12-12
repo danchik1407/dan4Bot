@@ -12,7 +12,7 @@
     <meta http-equiv="Pragma" content="no-cache">
     <meta http-equiv="Expires" content="0">
     <title>AURA GAME</title>
-    <link rel="stylesheet" href="style.css?v=aura-125">
+    <link rel="stylesheet" href="style.css?v=aura-127">
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
 </head>
 <body>
@@ -278,12 +278,12 @@
         </section>
 
         <section id="tab-chests" class="tab">
-            <div class="page-header"><h2>📦 Сундуки</h2></div>
+            <div class="page-header"><h2>🎁 Кейсы</h2></div>
             <!-- Рулетка сундука в стиле кейсов CS: полоса предметов едет
                  справа налево, по центру — золотая метка, выигрыш подсвечивается. -->
             <div id="roulette-container" class="roulette-container" style="display: none;">
                 <div class="roulette-head">
-                    <div class="roulette-caption" id="roulette-caption">Открываем сундук…</div>
+                    <div class="roulette-caption" id="roulette-caption">Открываем кейс…</div>
                     <!-- Задача 70: если не хочется смотреть прокрут — сразу награда. -->
                     <button class="roulette-skip" id="roulette-skip" onclick="skipChestAnimation()">Skip</button>
                 </div>
@@ -300,23 +300,58 @@
                     <div class="roulette-pointer roulette-pointer-bottom" aria-hidden="true">▲</div>
                 </div>
             </div>
+            <!-- Задача 127: два прежних сундука стоят РЯДОМ и мелкими карточками,
+                 как в магазине (заказчик: «сдвинь как в магазине мелкие и поставь
+                 друг с другом»), а под ними — большой платный кейс AG. -->
             <div class="chest-container" id="chest-buttons">
-                <div class="chest-card">
-                    <div class="chest-art"><img id="normal-chest-icon" src="chest_normal.png?v=2" alt="Обычный сундук" loading="lazy"></div>
-                    <h3>Обычный сундук</h3>
-                    <p>Бесплатно, раз в 5 часов</p>
+                <div class="chest-card chest-card--compact">
+                    <div class="chest-art"><img id="normal-chest-icon" src="chest_normal.png?v=3" alt="Обычный кейс" loading="lazy"></div>
+                    <h3>Обычный кейс</h3>
+                    <p class="chest-note">Бесплатно, раз в 5 часов</p>
                     <p class="chest-odds">Шанс 💊 капсулы: 0.1%</p>
-                    <button class="action-btn" id="normal-chest-btn" onclick="openChest('normal')">Открыть (Бесплатно)</button>
+                    <button class="action-btn" id="normal-chest-btn" onclick="openChest('normal')">Открыть</button>
                 </div>
-                <div class="chest-card">
-                    <div class="chest-art"><img id="gold-chest-icon" src="chest_gold.png?v=2" alt="Золотой сундук" loading="lazy"></div>
-                    <h3>Золотой сундук</h3>
-                    <p>Открывается золотым ключом 🔑</p>
+                <div class="chest-card chest-card--compact">
+                    <div class="chest-art"><img id="gold-chest-icon" src="chest_gold.png?v=3" alt="Золотой кейс" loading="lazy"></div>
+                    <h3>Золотой кейс</h3>
+                    <p class="chest-note">Нужен золотой ключ 🔑</p>
                     <p class="chest-odds">Шанс 💊 капсулы: 10%</p>
-                    <button class="action-btn" id="gold-chest-btn" onclick="openChest('gold')" style="background: #ffcc00; color: #000;">Открыть (Нужен ключ)</button>
+                    <button class="action-btn" id="gold-chest-btn" onclick="openChest('gold')" style="background: #ffcc00; color: #000;">Открыть</button>
+                </div>
+            </div>
+
+            <!-- Задача 127: новый платный кейс AG. 1500 коинов за открытие,
+                 призы показаны внизу капсулами и монетами. -->
+            <div class="case-card" id="case-card">
+                <div class="case-spot">
+                    <img class="case-art" id="case-art" src="case_ag.webp?v=1" alt="Кейс AG" loading="lazy">
+                </div>
+                <div class="case-body">
+                    <h3 class="case-title">AG CASE</h3>
+                    <p class="case-sub">Каждый приз разыгрывается отдельно — за открытие может выпасть капсула и коины сразу</p>
+                    <div class="case-prizes" id="case-prizes"><div class="case-prizes-empty">Загрузка призов…</div></div>
+                    <button class="action-btn case-open-btn" id="case-open-btn" onclick="openAgCase()">Открыть за 1 500 🪙</button>
                 </div>
             </div>
         </section>
+
+        <!-- Задача 127: анимация открытия кейса AG. Кейс трясётся, вспыхивает и
+             «выстреливает» призами, которые падают вниз капсулами и монетами. -->
+        <div class="case-modal" id="case-modal" aria-hidden="true">
+            <div class="case-modal-card">
+                <div class="case-stage" id="case-stage">
+                    <div class="case-glow"></div>
+                    <img class="case-stage-art" id="case-stage-art" src="case_ag.webp?v=1" alt="">
+                    <div class="case-flash" id="case-flash"></div>
+                    <div class="case-shards" id="case-shards" aria-hidden="true"></div>
+                </div>
+                <div class="case-result" id="case-result"></div>
+                <div class="case-modal-actions">
+                    <button class="action-btn" id="case-again-btn" onclick="openAgCase({ keepModal: true })">Открыть ещё · 1 500 🪙</button>
+                    <button class="ghost-btn" id="case-close-btn" onclick="closeCaseModal()">Забрать</button>
+                </div>
+            </div>
+        </div>
 
         <section id="tab-shop" class="tab">
             <div class="page-header"><h2>🛒 Магазин</h2></div>
@@ -990,7 +1025,15 @@
                     <span class="road-auto-label">АВТО</span>
                     <button class="road-switch" id="road-auto-switch" onclick="roadToggleAuto()" aria-label="Авто"></button>
                 </div>
-                <div class="road-auto-box" id="road-auto-box" hidden>
+                <!-- Задача 127: панель настроек АВТО больше не прячется, пока
+                     не включён тумблер. Раньше её просто не было видно, и игрок
+                     не понимал, откуда берутся «Шаги» и «Раунды». Теперь она
+                     всегда на месте, а выключенное состояние подписано. -->
+                <div class="road-auto-box" id="road-auto-box">
+                    <div class="road-auto-title">
+                        <span>Настройки АВТО</span>
+                        <span class="road-auto-hint" id="road-auto-hint">выключено — не применяется</span>
+                    </div>
                     <div class="road-slider-row">
                         <label for="road-auto-steps">Шаги</label>
                         <input type="range" id="road-auto-steps" min="1" max="10" value="3"
@@ -1087,7 +1130,7 @@
     <nav class="bottom-nav" id="main-nav">
         <div class="nav-item active" onclick="switchTab('play', this)" data-tab="play"><span class="nav-icon">🎮</span> Играть</div>
         <div class="nav-item" onclick="switchTab('top', this)" data-tab="top"><span class="nav-icon">🏆</span> Топ</div>
-        <div class="nav-item" onclick="switchTab('chests', this)" data-tab="chests"><span class="nav-icon">📦</span> Сундуки</div>
+        <div class="nav-item" onclick="switchTab('chests', this)" data-tab="chests"><span class="nav-icon">🎁</span> Кейсы</div>
         <div class="nav-item" onclick="switchTab('shop', this)" data-tab="shop"><span class="nav-icon">🛒</span> Магазин</div>
         <div class="nav-item" onclick="switchTab('pocket', this)" data-tab="pocket"><span class="nav-icon">💰</span> Карман</div>
         <div class="nav-item" onclick="switchTab('profile', this)" data-tab="profile"><span class="nav-icon">👤</span> Профиль</div>
@@ -1095,6 +1138,6 @@
          маленькой кнопкой ⚙️ рядом с ником в шапке (см. #admin-gear). -->
     </nav>
 
-    <script src="app.js?v=aura-125" defer></script>
+    <script src="app.js?v=aura-127" defer></script>
 </body>
 </html>

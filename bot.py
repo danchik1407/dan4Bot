@@ -4822,6 +4822,53 @@ async def _send_celebrations(message: Message, stages, balance=None,
         logger.info("Поздравление об уровне не отправилось: %s", exc)
 
 
+# ================= РП: АНТИ-СПАМ (задача 127) =================
+# Заказчик: «при вводе команды бот удаляет саму команду и пишет ответ; через
+# 2 минуты этот ответ удаляется» — иначе РП-сценки засоряют чат.
+RP_REPLY_TTL = int(os.getenv("RP_REPLY_TTL") or 120)   # секунд жизни ответа
+_RP_CLEANUP_TASKS: set = set()
+
+
+def _rp_schedule_delete(sent, delay=None) -> None:
+    """Удалить сообщение бота через delay секунд (по умолчанию 2 минуты)."""
+    if sent is None:
+        return
+    seconds = RP_REPLY_TTL if delay is None else int(delay)
+
+    async def _job():
+        try:
+            await asyncio.sleep(max(1, seconds))
+            await sent.delete()
+        except Exception as exc:  # noqa: BLE001 — прав нет / уже удалено
+            logger.info("РП: сообщение не удалилось: %s", exc)
+
+    try:
+        task = asyncio.create_task(_job())
+    except RuntimeError:            # нет петли событий (тесты) — просто живём
+        return
+    _RP_CLEANUP_TASKS.add(task)
+    task.add_done_callback(_RP_CLEANUP_TASKS.discard)
+
+
+async def rp_reply(message, text, **kwargs):
+    """Ответ на РП-команду: живёт RP_REPLY_TTL секунд, потом удаляется."""
+    sent = await message.answer(text, **kwargs)
+    _rp_schedule_delete(sent)
+    return sent
+
+
+async def _rp_delete_command(message) -> None:
+    """Удаляем саму РП-команду игрока.
+
+    В группе бот может это делать, если он админ; в личке Telegram не даёт
+    удалять чужие сообщения — ошибку глушим, сценка всё равно уйдёт.
+    """
+    try:
+        await message.delete()
+    except Exception as exc:  # noqa: BLE001
+        logger.info("РП: команду удалить не удалось: %s", exc)
+
+
 @dp.message(F.text.func(lambda t: rp_action_for(strip_prefix(t))[0] is not None))
 async def cmd_rp_action(message: Message):
     """РП-действие (ТЗ 104). Правила из ТЗ:
@@ -4836,6 +4883,8 @@ async def cmd_rp_action(message: Message):
     action, meta = rp_action_for(strip_prefix(message_text(message)))
     if not action:
         return
+    # Задача 127: команду игрока убираем сразу, ответ бота — через 2 минуты.
+    await _rp_delete_command(message)
     await _run_rp_action(message, action, meta)
 
 
@@ -4851,7 +4900,7 @@ async def _run_rp_action(message: Message, action: str, meta: dict, row=_RP_ROW_
     """
     # Задача 87: «Love (РП)» можно закрыть рубильником — тогда начислений нет.
     if not is_admin(message.from_user.id) and game_flags.closed(supabase, "love"):
-        return await message.answer(game_flags.message("love"), parse_mode="HTML")
+        return await rp_reply(message, game_flags.message("love"), parse_mode="HTML")
     actor_id = message.from_user.id
     target_id, target_name = await resolve_partner_target(message)
     try:
@@ -4870,7 +4919,7 @@ async def _run_rp_action(message: Message, action: str, meta: dict, row=_RP_ROW_
         if target_id and int(target_id) != int(partner_id):
             # ТЗ п.1: с посторонним — обычное действие, ни Love, ни кулдауна,
             # никаких «этот RP не засчитан».
-            return await message.answer(
+            return await rp_reply(message,
                 _rp_text(message, action, meta, target_id, target_name, actor_gender),
                 parse_mode="HTML")
         return await pair_rp_action(message, action, meta, row, partner_id,
@@ -4888,7 +4937,7 @@ async def _run_rp_action(message: Message, action: str, meta: dict, row=_RP_ROW_
             target_gender = await detect_gender(target_id, target_name, target_username)
             text = _rp_text(message, action, meta, target_id, target_name, actor_gender)
             text += "\n\n" + busy_warning(target_gender)
-            return await message.answer(text, parse_mode="HTML")
+            return await rp_reply(message, text, parse_mode="HTML")
     return await solo_rp_action(message, action, meta, target_id, target_name,
                                 actor_gender)
 
@@ -4907,6 +4956,7 @@ async def cmd_random_rp(message: Message):
     """
     if not message.from_user or message.from_user.is_bot:
         return
+    await _rp_delete_command(message)
     row = await get_relationship(message.from_user.id)
     action, meta = pick_random_rp(solo=not row)
     logger.info("Рандом РП: %s выбрал «%s»", message.from_user.id, action)
@@ -4924,7 +4974,7 @@ async def pair_rp_action(message: Message, action: str, meta: dict, row,
     async with love_action_lock(actor_id, action):
         left = await love_cooldown_left(actor_id, action)
         if left > 0:
-            return await message.answer(
+            return await rp_reply(message,
                 f"{text}\n\n{_cooldown_status_line(left)}", parse_mode="HTML")
         # Отметку ставим ДО начисления: второй заход увидит кулдаун и не
         # начислит любовь повторно.
@@ -4933,10 +4983,10 @@ async def pair_rp_action(message: Message, action: str, meta: dict, row,
         new_score, granted, saved = await add_love_points(row, gain)
         if not saved:
             await love_cooldown_clear(actor_id, action)
-            return await message.answer(
+            return await rp_reply(message,
                 f"{text}\n\n⚠️ Love не записался в базу — бонус не начислен.\n"
                 f"{love_write_hint()}", parse_mode="HTML")
-    await message.answer(
+    await rp_reply(message,
         f"{text}\n\n+{gain} ❤️ Love\n\n{safe_text(action_progress_text(new_score))}",
         parse_mode="HTML")
     my_rewards = [item for item in _granted_for(granted, actor_id)
@@ -4965,17 +5015,17 @@ async def solo_rp_action(message: Message, action: str, meta: dict,
     async with love_action_lock(actor_id, action):
         left = await love_cooldown_left(actor_id, action)
         if left > 0:
-            return await message.answer(
+            return await rp_reply(message,
                 f"{text}\n\n{_cooldown_status_line(left)}", parse_mode="HTML")
         await love_cooldown_touch(actor_id, action)
         gain = love_gain()
         score, granted, saved = await add_solo_points(actor_id, gain)
         if not saved:
             await love_cooldown_clear(actor_id, action)
-            return await message.answer(
+            return await rp_reply(message,
                 f"{text}\n\n⚠️ {SOLO_CURRENCY} не записался в базу — бонус не начислен.\n"
                 f"{love_write_hint()}", parse_mode="HTML")
-    await message.answer(
+    await rp_reply(message,
         f"{text}\n\n+{gain} 💔 {SOLO_CURRENCY}\n\n"
         f"{safe_text(action_progress_text(score, solo=True))}",
         parse_mode="HTML")

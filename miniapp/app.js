@@ -1584,7 +1584,7 @@ function showWin(text) { const popup = document.getElementById('win-popup'); if 
 function checkChestCooldown() {
     const now = Math.floor(Date.now() / 1000); const diff = now - lastChestTime; const btn = document.getElementById('normal-chest-btn');
     if (diff < 18000) { btn.disabled = true; btn.innerText = `КД: ${Math.floor((18000 - diff) / 3600)}ч ${Math.floor(((18000 - diff) % 3600) / 60)}м`; setTimeout(checkChestCooldown, 60000); }
-    else { btn.disabled = false; btn.innerText = 'Открыть (Бесплатно)'; }
+    else { btn.disabled = false; btn.innerText = 'Открыть'; }
 }
 
 // ================= НАВИГАЦИЯ =================
@@ -1651,6 +1651,11 @@ function switchTab(tabId, element) {
         startBoardAutoRefresh();   // «обновляется в реальном времени»
         loadGlobalTop();
     }
+    if (tabId === 'chests') {
+        // Задача 127: витрина большого кейса AG. Призы с шансами приходят с
+        // сервера — рисуем их при входе на вкладку (кеш на 5 минут).
+        if (typeof loadCaseInfo === 'function') loadCaseInfo();
+    }
     if (tabId === 'shop') {
         // Задача 43: витрина рисуется мгновенно (кэш), обновление — фоном.
         // Раньше каждый вход на вкладку показывал «Загрузка магазина…».
@@ -1683,7 +1688,7 @@ function switchTab(tabId, element) {
 // проверится на сервере (там же рубильник), это только для понятности.
 const GAME_MODE_TITLES = {
     mines: 'Мины', crash: 'Ракета', arena_normal: 'Арена',
-    arena_team: 'Арена', upgrade: 'Апгрейд', chests: 'Сундуки',
+    arena_team: 'Арена', upgrade: 'Апгрейд', chests: 'Кейсы',
     shop: 'Магазин', love: 'Love', road: 'Перейди дорогу',
 };
 
@@ -3088,7 +3093,7 @@ async function collectPendingChestReward(force) {
         if (Number(data.reward_coins) > 0) parts.push(coinAmount(Number(data.reward_coins)));
         if (Array.isArray(data.items) && data.items.length) parts.push(chestCapsuleText(data.items.length));
         if (parts.length) {
-            tg.showAlert(`🎁 Награда за сундук зачислена: ${parts.join(' и ')}`);
+            tg.showAlert(`🎁 Награда за кейс зачислена: ${parts.join(' и ')}`);
             playSound('win');
         }
         return true;
@@ -3106,7 +3111,7 @@ function hideChestRoulette() {
     const track = document.getElementById('roulette-track');
     if (track) { track.style.transform = 'translateX(0)'; track.innerHTML = ''; }
     const caption = document.getElementById('roulette-caption');
-    if (caption) caption.textContent = 'Открываем сундук…';
+    if (caption) caption.textContent = 'Открываем кейс…';
     const buttons = document.getElementById('chest-buttons');
     if (buttons) buttons.style.display = 'flex';
     const modal = document.getElementById('chest-win-modal');
@@ -3192,7 +3197,7 @@ function runChestRoulette({ isGold, winner }) {
         if (container && container.classList) container.classList.toggle('is-gold', Boolean(isGold));
         container.style.display = 'block';
         const caption = document.getElementById('roulette-caption');
-        if (caption) caption.textContent = 'Открываем сундук…';
+        if (caption) caption.textContent = 'Открываем кейс…';
         void container.offsetWidth;             // фиксируем вёрстку до измерений
 
         const firstCell = track.firstElementChild;
@@ -3239,7 +3244,7 @@ function runChestRoulette({ isGold, winner }) {
 // Сундуки открыты всем, как только сервер снял техработы (can_play: true).
 // Задача 67: сундуки открыты всем, как и вся игра. Сообщение оставили на случай,
 // если сервер когда-нибудь ответит «нельзя» по другой причине (например, бан).
-const CHEST_MAINTENANCE_ALERT = 'Сундуки сейчас недоступны. Попробуйте позже.';
+const CHEST_MAINTENANCE_ALERT = 'Кейсы сейчас недоступны. Попробуйте позже.';
 
 function chestAccessGranted() {
     // Задача 71: во время техработ играть нельзя (кроме админа). Сервер всё
@@ -3272,7 +3277,7 @@ async function openChest(type) {
             // 403 — техработы; 503 — не применена миграция chest_claims. Пишем
             // понятную причину, чтобы админ сразу видел, что чинить.
             if (response.status === 403) return tg.showAlert(CHEST_MAINTENANCE_ALERT);
-            return tg.showAlert(data.detail || "Сундук перезаряжается!");
+            return tg.showAlert(data.detail || "Кейс перезаряжается!");
         }
     } catch (e) {
         isProcessing = false;
@@ -3395,6 +3400,170 @@ async function claimChestReward() {
         if (btn) { btn.disabled = false; btn.innerText = 'Забрать'; }
     }
     hideChestRoulette();
+}
+
+// ================= КЕЙС AG (задача 127) =================
+// Платный кейс из задания: 1500 коинов за открытие. Призы и шансы приходят с
+// сервера (/api/case_info), поэтому витрина не может разойтись с игрой.
+// Каждый приз разыгрывается ОТДЕЛЬНЫМ броском — за открытие может выпасть и
+// капсула, и коины сразу (сервер возвращает список).
+const CASE_INFO_TTL_MS = 5 * 60 * 1000;
+let caseInfo = null, caseInfoAt = 0, caseOpening = false;
+
+function caseWait(ms) { return new Promise(resolve => setTimeout(resolve, Math.max(0, ms))); }
+
+function caseItemIcon(itemId) {
+    const file = INV_IMAGE_FALLBACK[itemId];
+    return file ? miniappAsset(file) : '';
+}
+
+function caseChanceText(chance) {
+    const value = Number(chance) || 0;
+    if (!value) return '0%';
+    return `${value < 1 ? value.toFixed(2).replace(/0+$/, '') : (Math.round(value * 10) / 10)}%`;
+}
+
+function casePrizeName(reward) {
+    if (reward.kind === 'coins') return `${Number(reward.amount) || 0} 🪙`;
+    return String(reward.title || '').replace(/\s*капсула$/i, '');
+}
+
+function renderCasePrizes(table) {
+    const box = document.getElementById('case-prizes');
+    if (!box || !table || !Array.isArray(table.rewards)) return;
+    box.innerHTML = table.rewards.map(reward => {
+        const pic = reward.kind === 'capsule'
+            ? `<img src="${caseItemIcon(reward.item_id)}" alt="">`
+            : '<span class="case-prize-emoji">🪙</span>';
+        return `<div class="case-prize">${pic}`
+            + `<span class="case-prize-name">${casePrizeName(reward)}</span>`
+            + `<span class="case-prize-chance">${caseChanceText(reward.chance)}</span></div>`;
+    }).join('');
+}
+
+async function loadCaseInfo(force) {
+    if (!force && caseInfo && Date.now() - caseInfoAt < CASE_INFO_TTL_MS) {
+        renderCasePrizes(caseInfo);
+        return caseInfo;
+    }
+    try {
+        const res = await fetch(`${API_URL}/api/case_info?initData=${encodeURIComponent(tg.initData || '')}`);
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data && Array.isArray(data.rewards)) {
+            caseInfo = data;
+            caseInfoAt = Date.now();
+            renderCasePrizes(data);
+        }
+    } catch (e) {
+        console.warn('Кейс: витрина не загрузилась', e);
+    }
+    return caseInfo;
+}
+
+function caseRewardsHtml(data) {
+    const rewards = (data && Array.isArray(data.rewards)) ? data.rewards : [];
+    if (!rewards.length) {
+        return '<div class="case-win is-empty"><span class="case-win-emoji">🫙</span><b>Пусто</b></div>';
+    }
+    return rewards.map(reward => {
+        if (reward.kind === 'capsule') {
+            return `<div class="case-win"><img src="${caseItemIcon(reward.item_id)}" alt="">`
+                + `<b>${reward.title || ''}</b></div>`;
+        }
+        return `<div class="case-win"><span class="case-win-emoji">🪙</span>`
+            + `<b>${Number(reward.amount) || 0} коинов</b></div>`;
+    }).join('');
+}
+
+// Капсулы и монеты, которые разлетаются из кейса. Чистое украшение: призы уже
+// начислены сервером к этому моменту.
+function caseSpawnShards() {
+    const box = document.getElementById('case-shards');
+    if (!box) return;
+    const icons = ['💊', '🪙', '💎', '♦️', '⚱️', '🌌'];
+    box.innerHTML = '';
+    for (let i = 0; i < 14; i++) {
+        const el = document.createElement('span');
+        el.textContent = icons[i % icons.length];
+        el.style.setProperty('--x', `${(Math.random() * 2 - 1) * 120}px`);
+        el.style.setProperty('--r', `${(Math.random() * 2 - 1) * 360}deg`);
+        el.style.setProperty('--d', `${Math.random() * 0.25}s`);
+        box.appendChild(el);
+    }
+}
+
+function closeCaseModal() {
+    const modal = document.getElementById('case-modal');
+    const stage = document.getElementById('case-stage');
+    const result = document.getElementById('case-result');
+    if (modal) { modal.classList.remove('show'); modal.setAttribute('aria-hidden', 'true'); }
+    if (stage) stage.classList.remove('is-shaking', 'is-burst');
+    if (result) { result.classList.remove('show'); result.innerHTML = ''; }
+    caseOpening = false;
+}
+
+async function openAgCase(options) {
+    if (caseOpening) return;
+    const price = Number(caseInfo && caseInfo.price) || 1500;
+    if (balanceKnown && balance < price) {
+        return tg.showAlert(`Кейс стоит ${price} коинов, у вас ${balance}. Не хватает ${price - balance} 🪙`);
+    }
+    const modal = document.getElementById('case-modal');
+    const stage = document.getElementById('case-stage');
+    const result = document.getElementById('case-result');
+    caseOpening = true;
+    if (modal) { modal.classList.add('show'); modal.setAttribute('aria-hidden', 'false'); }
+    if (result) { result.classList.remove('show'); result.innerHTML = ''; }
+    if (stage) { stage.classList.remove('is-burst'); stage.classList.add('is-shaking'); }
+    playSound('click');
+
+    const started = Date.now();
+    let data = null, errorText = '';
+    try {
+        const res = await fetch(`${API_URL}/api/open_case`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ initData: tg.initData, request_id: requestId() })
+        });
+        data = await res.json().catch(() => ({}));
+        if (!res.ok) errorText = data.detail || 'Не удалось открыть кейс';
+    } catch (e) {
+        console.error('Кейс: ошибка запроса', e);
+        errorText = 'Ошибка соединения';
+    }
+
+    // Анимация: тряска → вспышка → призы. Дольше ~1.1 с не держим: сервер уже
+    // всё начислил, заставлять игрока ждать незачем.
+    await caseWait(820 - (Date.now() - started));
+    if (stage) { stage.classList.remove('is-shaking'); stage.classList.add('is-burst'); }
+
+    if (errorText) {
+        if (result) {
+            result.innerHTML = `<div class="case-result-title">Не вышло</div>`
+                + `<div class="case-error">${errorText}</div>`;
+            result.classList.add('show');
+        }
+        if (stage) stage.classList.remove('is-burst');
+        caseOpening = false;
+        return;
+    }
+
+    caseSpawnShards();
+    await caseWait(300);
+
+    // Начисление уже сделано сервером — здесь только показываем и запоминаем.
+    const newBalance = Number(data && data.new_balance);
+    if (Number.isFinite(newBalance)) { balance = newBalance; balanceKnown = true; }
+    if (data && Array.isArray(data.inventory)) inventory = data.inventory;
+    updateUI();
+    playSound('win');
+
+    if (result) {
+        result.innerHTML = `<div class="case-result-title">Выпало</div>`
+            + `<div class="case-result-items">${caseRewardsHtml(data)}</div>`;
+        result.classList.add('show');
+    }
+    caseOpening = false;
 }
 
 // ================= МАГАЗИН =================
@@ -3534,7 +3703,7 @@ function renderShop() {
             ? `<div class="shop-art"><img src="${image}" alt="${escapeHtml(item.name)}" loading="lazy"></div>`
             : `<div class="item-icon">${item.emoji || '💊'}</div>`;
         return `
-            <article class="shop-item">
+            <article class="shop-item" data-item="${itemId}">
                 ${art}
                 <h3>${item.name}</h3>
                 <p>${coinAmount(item.price)}</p>
@@ -3549,12 +3718,53 @@ function renderShop() {
     // «Товар распродан» после успешной на вид покупки.
 }
 
+// Задача 127: «нажал — купил, и сразу можно следующую». Раньше после покупки
+// висело окно «✅ Успешно куплено!» (1.5 с), а потом шла ПОЛНАЯ перерисовка
+// магазина и запрос каталога заново — на телефоне это те самые 3–5 секунд.
+// Теперь цена и остаток меняются в момент нажатия, карточка обновляется точечно
+// (сетку не перерисовываем), а каталог перечитывается фоном.
+let shopRefreshTimer = null;
+function scheduleShopRefresh(delay) {
+    if (shopRefreshTimer) clearTimeout(shopRefreshTimer);
+    shopRefreshTimer = setTimeout(() => {
+        shopRefreshTimer = null;
+        if (typeof loadShopItems === 'function') loadShopItems();
+    }, delay || 1500);
+}
+
+// Обновляем одну карточку на месте: остаток, «распродано» и короткий «✓».
+function patchShopCard(itemId) {
+    const card = document.querySelector(`.shop-item[data-item="${itemId}"]`);
+    const item = SHOP_ITEMS[itemId];
+    if (!card || !item) return;
+    const hasStock = item.stock != null && item.stockTotal != null && item.stockReady !== false;
+    if (hasStock && item.stock <= 0) { card.remove(); return; }
+    const stockEl = card.querySelector('.shop-stock');
+    if (stockEl && hasStock) {
+        stockEl.textContent = `Осталось: ${formatCoins(item.stock)} из ${formatCoins(item.stockTotal)}`;
+        stockEl.classList.toggle('low', item.stock <= Math.max(1, Math.round(item.stockTotal * 0.1)));
+    }
+    card.classList.remove('just-bought');
+    void card.offsetWidth;              // перезапуск CSS-анимации «✓»
+    card.classList.add('just-bought');
+}
+
 async function buyItem(itemId) {
     if (isProcessing) return;
     const item = SHOP_ITEMS[itemId];
     if (!item) return tg.showAlert("Неизвестный товар");
     if (balance < item.price) return tg.showAlert("Недостаточно коинов!");
     isProcessing = true;
+    const buyPrice = Number(item.price) || 0;
+    const stockBefore = (item.stock != null) ? item.stock : null;
+    const balanceBefore = balance;
+    // Оптимистично: баланс и остаток меняются в момент нажатия, без ожидания сети.
+    balance = balanceBefore - buyPrice;
+    balanceKnown = true;
+    if (stockBefore != null && stockBefore > 0 && item.stockReady !== false) item.stock = stockBefore - 1;
+    updateUI();
+    patchShopCard(itemId);
+    playSound('click');
     try {
         const res = await fetch(`${API_URL}/api/buy_item`, {
             method: 'POST',
@@ -3563,6 +3773,11 @@ async function buyItem(itemId) {
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
+            // Откат: сервер покупку не принял — возвращаем цену и остаток.
+            balance = balanceBefore;
+            if (stockBefore != null) item.stock = stockBefore;
+            updateUI();
+            patchShopCard(itemId);
             tg.showAlert(data.detail || "Не удалось купить предмет");
             if (res.status === 400 || res.status === 403) loadShopItems();
             return;
@@ -3572,8 +3787,6 @@ async function buyItem(itemId) {
         if (Number.isFinite(shopBalance)) { balance = shopBalance; balanceKnown = true; }
         if (Array.isArray(data.inventory)) inventory = data.inventory;
         updateUI();
-        showWin("✅ Успешно куплено!");
-        playSound('click');
         // Тираж уменьшился — сначала ставим остаток из ответа сервера (видно сразу,
         // даже если следующий запрос не дойдёт), потом перечитываем каталог целиком.
         // Сервер не смог списать тираж → числам в этой сессии больше не верим:
@@ -3583,15 +3796,19 @@ async function buyItem(itemId) {
             if (data.stock_ready === false) shopStockUnreliable = true;
             else if (data.stock_ready === true) shopStockUnreliable = false;
         }
-        if (SHOP_ITEMS[itemId]) {
-            if (data.stock != null) SHOP_ITEMS[itemId].stock = Number(data.stock);
-            SHOP_ITEMS[itemId].stockReady = data.stock_ready !== false && !shopStockUnreliable;
-            renderShop();
-        }
+        if (data.stock != null) item.stock = Number(data.stock);
+        item.stockReady = data.stock_ready !== false && !shopStockUnreliable;
+        updateUI();
+        patchShopCard(itemId);
         if (data.stock_warning) console.warn('Магазин:', data.stock_warning);
-        loadShopItems();
+        // Каталог обновляем фоном и с задержкой: игрок уже может жать следующую.
+        scheduleShopRefresh(1500);
     } catch(e) {
         console.error("Ошибка покупки", e);
+        balance = balanceBefore;
+        if (stockBefore != null) item.stock = stockBefore;
+        updateUI();
+        patchShopCard(itemId);
         tg.showAlert("Ошибка соединения");
     } finally {
         isProcessing = false;
@@ -8470,7 +8687,7 @@ if (document.readyState === 'loading') {
    ========================================================================== */
 // Версия клиента игры. Показывается в правилах: по скриншоту сразу видно,
 // какая сборка запущена (WebView любит держать старый app.js в кэше).
-const ROAD_BUILD = '124';
+const ROAD_BUILD = '127';
 
 const ROAD_IMG = {
     hero: 'road/hero.webp',
@@ -8494,6 +8711,9 @@ const road = {
     busyAt: 0,             // когда выставили busy (страховка от «залипания»)
     stageTapBound: false,  // тап по дороге = шаг
     queuedStep: false,     // игрок нажал «Шаг» во время анимации
+    stepInFlight: false,   // запрос шага уже в пути (задача 127)
+    stepTapAt: 0,          // когда был прошлый тап (анти-двойной клик)
+    syncing: false,        // идёт перечитывание состояния раунда
     heroLane: 0,           // 0 = тротуар, 1..N = полоса
     heroX: 0,
     heroY: 0,
@@ -9047,6 +9267,7 @@ function roadShowBetPanel() {
     if (bet) bet.hidden = false;
     if (roundPanel) roundPanel.hidden = true;
     if (autoPanel) autoPanel.hidden = true;
+    roadSetAutoSwitch(road.auto.on);   // панель АВТО всегда в актуальном виде
     roadSetStartLabel();
     roadUpdateButtons();
 }
@@ -9289,8 +9510,15 @@ function roadResumeRound() {
 
 // -------------------------------------------------------------- шаг --------
 // Нажатие во время анимации не теряем: запоминаем и делаем шаг сразу после.
+// Задача 127: очередь ДОКРУЧИВАЕТСЯ сама. Раньше она проверялась только в конце
+// чужой операции: если busy остался висеть (сеть, исключение в эффектах),
+// отложенный тап пропадал навсегда — игрок видел «моргание» кнопки и ничего.
 function roadFlushQueuedStep() {
-    if (!road.queuedStep || roadIsBusy()) return;
+    if (!road.queuedStep) return;
+    if (roadIsBusy() || road.stepInFlight) {
+        setTimeout(roadFlushQueuedStep, 150);
+        return;
+    }
     road.queuedStep = false;
     if (road.auto.running) return;
     if (!road.round || road.round.status !== 'active') return;
@@ -9298,13 +9526,44 @@ function roadFlushQueuedStep() {
     roadStep();
 }
 
+// Раунд на сервере есть, а клиент про него забыл (перезаход, сбой сети) —
+// перечитываем состояние, вместо того чтобы «молча не шагать».
+async function roadSyncRound() {
+    if (road.syncing) return false;
+    road.syncing = true;
+    roadToast('Обновляю раунд…');
+    try {
+        await roadLoadState();
+    } catch (e) { /* состояние уже показало тост */ }
+    road.syncing = false;
+    if (road.round && road.round.status === 'active') {
+        roadResumeRound();
+        roadFlushQueuedStep();
+        return true;
+    }
+    roadShowBetPanel();
+    return false;
+}
+
 async function roadStep() {
     if (!road.available) { roadAlert(roadSoonText()); return false; }
-    if (!road.round || road.round.status !== 'active') return false;
-    if (roadNumber(road.round.step) >= road.maxSteps) return false;
+    // Один тап = один шаг. Двойной клик (touch + click) отсекает флаг
+    // stepInFlight: второй вызов просто встаёт в очередь, а не стирает первый.
+    if (!road.round || road.round.status !== 'active') {
+        // Задача 127: раньше здесь был молчаливый return — игрок жал и не
+        // понимал, почему ничего не происходит.
+        road.queuedStep = false;
+        roadSyncRound();
+        return false;
+    }
+    if (roadNumber(road.round.step) >= road.maxSteps) {
+        roadAlert('Это последняя полоса — забери выигрыш');
+        return false;
+    }
     if (roadIsBusy()) {
         // Идёт анимация или запрос: ставим шаг в очередь, а не игнорируем тап.
         road.queuedStep = true;
+        roadUpdateButtons();
         return false;
     }
     try {
@@ -9318,8 +9577,18 @@ async function roadStep() {
 }
 
 async function roadDoStep(silent, retried) {
+    road.stepInFlight = true;
     roadSetBusy(true);
     roadUpdateButtons();
+    // Задача 127: если сервер молчит (Render просыпается), кнопка не должна
+    // оставаться «занятой» дольше 9 секунд — иначе тапы уходят в очередь и
+    // выглядят как «шаг не работает».
+    const watchdog = setTimeout(() => {
+        if (!road.busy) return;
+        roadSetBusy(false);
+        roadUpdateButtons();
+        roadToast('Сервер не ответил — нажмите «Шаг» ещё раз');
+    }, 9000);
     let data;
     try {
         data = await apiPost('/api/road_step', {
@@ -9327,6 +9596,8 @@ async function roadDoStep(silent, retried) {
             action_id: roadActionId(),
         });
     } catch (e) {
+        clearTimeout(watchdog);
+        road.stepInFlight = false;
         roadSetBusy(false);
         roadUpdateButtons();
         if (e && e.status === 429 && !retried) {
@@ -9348,6 +9619,7 @@ async function roadDoStep(silent, retried) {
         return false;
     }
     if (data && data.code === 'ROUND_CLOSED') {
+        clearTimeout(watchdog);
         road.round = data.round;
         road.balance = roadNumber(data.balance);
         roadRenderBalance();
@@ -9368,6 +9640,8 @@ async function roadDoStep(silent, retried) {
         roadRenderField();
         if (!silent) roadAlert('Шаг прошёл, но анимация сбилась');
     } finally {
+        clearTimeout(watchdog);
+        road.stepInFlight = false;
         roadSetBusy(false);
         roadUpdateButtons();
         roadFlushQueuedStep();
@@ -9488,8 +9762,17 @@ async function roadCashout(silent) {
 function roadSetAutoSwitch(on) {
     const btn = document.getElementById('road-auto-switch');
     if (btn) btn.classList.toggle('on', Boolean(on));
+    // Задача 127: панель «Шаги/Раунды» видна всегда, но когда АВТО выключено —
+    // приглушена и подписана. Так понятно и «что это», и «почему не работает».
     const box = document.getElementById('road-auto-box');
-    if (box) box.hidden = !on;
+    if (box) {
+        box.hidden = false;
+        box.classList.toggle('is-off', !on);
+    }
+    const hint = document.getElementById('road-auto-hint');
+    if (hint) {
+        hint.textContent = on ? 'включено — применится при старте' : 'выключено — не применяется';
+    }
 }
 
 function roadToggleAuto() {
