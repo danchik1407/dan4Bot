@@ -126,6 +126,7 @@ cardThumb.className = 'game-thumb game-thumb-road';
 gameCard.appendChild(cardThumb);
 
 const timers = [];
+const intervals = [];
 const document = {
     getElementById: id => registry.get(id) || null,
     createElement: tag => makeEl('', tag),
@@ -177,6 +178,12 @@ const sandbox = {
     },
     setTimeout: (fn, ms) => { timers.push(fn); return timers.length; },
     clearTimeout: () => {},
+    // Задача 131: в игре появился сторож кнопок (setInterval). Песочница — не
+    // браузер, таймеры здесь не тикают: интервал запоминаем и проверяем, что
+    // он снимается при выходе. Само поведение сторожа проверяет
+    // tests/browser_road.js в настоящем Chromium.
+    setInterval: (fn) => { intervals.push(fn); return intervals.length; },
+    clearInterval: (id) => { if (id) intervals[id - 1] = null; },
     requestAnimationFrame: () => 1,
     cancelAnimationFrame: () => {},
     Image: function () { setTimeout(() => this.onload && this.onload(), 0); },

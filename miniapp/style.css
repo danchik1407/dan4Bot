@@ -4061,6 +4061,21 @@ html.ny .ny-board-row.top-3 .ny-board-place { color: #ffd75e; }
 .road-hero.is-squashed .road-hero-img { animation: none; transform: scale(1.34, 0.26); filter: brightness(0.62) drop-shadow(0 2px 3px rgba(0, 0, 0, 0.5)); }
 .road-hero.is-squashed .road-hero-shadow { transform: translateX(-50%) scale(1.5, 1); opacity: 0.7; }
 
+/* Задача 131: отладочная строка статуса для админа. Не мешает игре:
+   полупрозрачная, не получает клики, прижата к низу поля. */
+.road-debug {
+    position: absolute; left: 6px; right: 6px; bottom: 6px;
+    z-index: 6;
+    padding: 4px 8px;
+    border-radius: 8px;
+    background: rgba(6, 11, 26, 0.78);
+    color: #9fd0ff;
+    font: 500 10px/1.35 "SFMono-Regular", Menlo, Consolas, monospace;
+    letter-spacing: 0.01em;
+    pointer-events: none;
+    word-break: break-word;
+}
+
 /* --- машины --- */
 .road-traffic { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 2; }
 .road-car {

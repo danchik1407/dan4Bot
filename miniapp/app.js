@@ -8760,6 +8760,9 @@ const road = {
     loadPromise: null,
     stateLoaded: false,
     renderedStamp: '',
+    buttonTimer: 0,       // сторож кнопок (задача 131)
+    lastError: '',        // последняя ошибка старта — для админского индикатора
+    assets: { total: 0, done: 0, failed: [] },   // статус загрузки картинок
     entered: false,        // поле готово к игре (доступ подтверждён сервером)
 };
 
@@ -8797,6 +8800,39 @@ function roadIsBusy() {
         road.busyAt = 0;
     }
     return road.busy;
+}
+
+// Задача 131: последняя ошибка игры. Пишем её не только в тост (он живёт
+// 2 секунды), но и в состояние — админ видит её в отладочном индикаторе,
+// а заказчик может сфотографировать экран.
+// Задача 131: отладочная строка. Показывается только админу; остальным игрокам
+// она не нужна и в разметке остаётся скрытой.
+function roadRenderDebug() {
+    const el = document.getElementById('road-debug');
+    if (!el) return;
+    const show = Boolean(road.isAdmin) || roadIsAdminKnown();
+    el.hidden = !show;
+    if (!show) return;
+    const a = road.assets || { total: 0, done: 0, failed: [] };
+    const access = road.stateLoaded
+        ? (road.available ? 'доступ ✓' : 'доступ ✗')
+        : 'состояние …';
+    const round = road.round && road.round.status === 'active'
+        ? 'шаг ' + roadNumber(road.round.step)
+        : 'раунда нет';
+    const failed = (a.failed && a.failed.length) ? ' ✗' + a.failed.length : '';
+    el.textContent = 'ROAD ' + ROAD_BUILD
+        + ' · картинки ' + a.done + '/' + a.total + failed
+        + ' · ' + access + ' · ' + round
+        + ' · busy: ' + (road.busy ? 'да' : 'нет')
+        + (road.lastError ? ' · ' + road.lastError : '');
+}
+
+function roadLastError(text) {
+    const line = String(text || '').trim();
+    if (!line) return;
+    road.lastError = line;
+    roadRenderDebug();
 }
 
 function roadScreenActive() {
@@ -8952,6 +8988,7 @@ function roadExit() {
     roadClearTraffic();
     roadSetBusy(false);
     road.entered = false;
+    roadStopButtonWatch();
     road.closeModals();
 }
 
@@ -8997,6 +9034,7 @@ function roadEnterReady() {
             roadRenderField();
         }
     }
+    roadStartButtonWatch();
     roadWatchStage();
     roadPreload().then(() => {
         // Игрок мог выйти, пока грузились картинки, — тогда поле не трогаем.
@@ -9041,6 +9079,7 @@ function roadLoadState(force) {
     road.loadPromise = roadRequest('/api/road_state', {})
         .then(data => { roadApplyState(data); return data; })
         .catch(e => {
+            roadLastError(e && e.message ? e.message : 'Не удалось загрузить игру');
             roadToast(e && e.message ? e.message : 'Не удалось загрузить игру');
             return null;
         })
@@ -9068,6 +9107,7 @@ function roadApplyState(data) {
     road.round = data.round || null;
     roadBuildDifficulty();
     roadRenderBalance();
+    roadRenderDebug();
     roadRulesTable(data);
     roadRenderBuild();
     if (!road.entered || !roadScreenActive()) return;   // экран закрыт/за заставкой
@@ -9425,6 +9465,26 @@ function roadUpdateButtons() {
     }
     const startBtn = document.getElementById('road-start');
     if (startBtn) startBtn.disabled = busy || !road.available;
+    roadRenderDebug();
+}
+
+// Задача 131: страховка от «серая кнопка навсегда». Любая ветка кода, которая
+// забыла снять busy или выключила кнопку и не вернула её, лечится этим сторожем:
+// раз в секунду, пока экран игры открыт, состояние кнопок пересобирается из
+// фактического state. Стоит один вызов в секунду — на телефоне незаметно.
+function roadStartButtonWatch() {
+    if (road.buttonTimer) return;
+    road.buttonTimer = setInterval(() => {
+        if (!roadScreenActive()) { roadStopButtonWatch(); return; }
+        if (document.visibilityState === 'hidden') return;
+        try { roadUpdateButtons(); } catch (e) { /* вёрстка ещё не готова */ }
+    }, 1000);
+}
+
+function roadStopButtonWatch() {
+    if (!road.buttonTimer) return;
+    clearInterval(road.buttonTimer);
+    road.buttonTimer = 0;
 }
 
 function roadBadge(text, lose) {
@@ -9572,10 +9632,16 @@ async function roadStartRound(silent) {
         // Сервер списал ставку, но раунд не отдал (RLS / service key / миграция).
         // Раньше здесь рисовалась панель раунда с «Забрать 0» — и игра казалась
         // сломанной. Теперь честно говорим и перечитываем состояние.
+        // Задача 131: ЗДЕСЬ ЖЕ клиент запирал кнопки. busy выставили выше, а
+        // этот return уходил мимо finally — и «Начать игру» оставалась серой
+        // навсегда (roadIsBusy() снимает флаг только когда его кто-то вызовет,
+        // а перерисовки кнопок больше не было). Именно это заказчик и видел.
         // eslint-disable-next-line no-console
         console.warn('[road] старт без раунда в ответе', data);
+        roadSetBusy(false);
         roadShowBetPanel();
         roadRenderField();
+        roadLastError('Старт без раунда: сервер не прочитал раунд (RLS / service key / миграция)');
         roadAlert('Раунд не открылся на сервере — обновляю…');
         setTimeout(() => { roadSyncRound(); }, 60);
         return false;

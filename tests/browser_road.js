@@ -90,6 +90,10 @@ const db = {
     balance: 97000, isAdmin: true, round: null, seq: 0,
     requests: [], failedAssets: [],
     fatal: String(arg('fatal-asset', '')) === 'true',   // имитировать «нет файла героя»
+    // Имитация самого частого серверного сбоя: ставка списана, а раунд не
+    // прочитался (RLS / service key / миграция) — /api/road_start отдаёт
+    // round: null. Именно на этом клиент раньше запирал кнопки.
+    startNoRound: false,
 };
 
 function roundPayload() {
@@ -133,6 +137,7 @@ function apiAnswer(route, body) {
         const bet = Math.max(1, Math.min(10000, Number(payload.amount || payload.bet || 10)));
         const diff = String(payload.difficulty || 'easy');
         db.balance -= bet;
+        if (db.startNoRound) return { ok: true, balance: db.balance, round: null };
         db.round = { id: 'r' + (++db.seq), bet, difficulty: diff, step: 1, status: 'active' };
         const safe = true;   // диагностика: шаг всегда безопасный
         return {
@@ -406,8 +411,41 @@ async function buttons(page) {
         report.push({ name: 'таблица ' + d, pass: Array.isArray(shown), extra: shown });
     }
 
+    // --- сценарий 2: сервер не отдал раунд (round: null) ---------------------
+    db.startNoRound = true;
+    await page.locator('#road-start').click();
+    await page.waitForTimeout(600);
+    await shot(page, '08-start-no-round');
+    const stuckSoon = await page.evaluate(() => document.getElementById('road-start').disabled);
+    await page.waitForTimeout(9600);   // дольше 8-секундной страховки busy
+    const stuckLater = await page.evaluate(() => document.getElementById('road-start').disabled);
+    await shot(page, '09-start-no-round-after');
+    ok('сбой старта не запирает «Начать игру» навсегда', stuckLater === false,
+        { сразу: stuckSoon, через10с: stuckLater });
+    db.startNoRound = false;
+
+    // --- сценарий 3: картинка героя не загрузилась ---------------------------
+    db.fatal = true;
+    await page.unroute('**/road/hero.webp*').catch(() => {});
+    await page.route('**/road/hero.webp*', route => route.fulfill({ status: 404, body: 'nope' }));
+    await page.reload({ waitUntil: 'load' });
+    await page.waitForTimeout(2200);
+    await page.locator('#game-card-road').scrollIntoViewIfNeeded();
+    await page.locator('#game-card-road').click();
+    await page.waitForTimeout(2000);
+    const noHero = await buttons(page);
+    await shot(page, '10-hero-404');
+    ok('без картинки героя игра всё равно открывается', noHero.start && noHero.start.disabled === false, noHero.start);
+    ok('без картинки героя герой не исчезает (заглушка)', await page.evaluate(() => {
+        const img = document.getElementById('road-hero-img');
+        const r = img ? img.getBoundingClientRect() : null;
+        return Boolean(r && r.width > 30 && r.height > 30);
+    }));
+
     // итоговые логи
-    const errors = consoleLog.filter(l => /^pageerror:/.test(l) || /^error:/.test(l) && l.indexOf('[road]') === -1);
+    // 404 на картинку героя в сценарии 3 — ожидаемые: их и проверяем.
+    const errors = consoleLog.filter(l => (/^pageerror:/.test(l) || (/^error:/.test(l) && l.indexOf('[road]') === -1))
+        && !(db.fatal && l.indexOf('404') !== -1));
     const badNet = staticLog.filter(l => l.indexOf('404') === 0);
     console.log('\n--- 404 статики: ' + JSON.stringify(badNet) + ' ---');
     console.log('--- сеть: ' + JSON.stringify(netLog, null, 0) + ' ---');
