@@ -18,6 +18,7 @@ from shop_catalog import SHOP_ITEMS, ShopPurchaseError, is_admin_id, parse_inven
 import player_stats
 import game_flags
 import road
+import cases
 from love import (LOVE_ACTION_BONUS, LOVE_ICE_COST, action_progress_text,
                   love_cooldown_seconds,
                   RP_ACTIONS, SOLO_CURRENCY, claim_solo_stage_rewards,
@@ -89,7 +90,7 @@ async def _http_json(url, method: str = "GET", params=None, payload=None, timeou
 
 
 # Номер сборки: по нему из /api/health видно, что на сервисе НЕ старый код.
-API_BUILD = "2026-10-27-task125-road-admin-only"
+API_BUILD = "2026-10-27-task127-cases-shop-rp-road"
 API_BUILD = "2026-10-27-task121-new-stars-prices"
 
 # Момент старта процесса. По нему видно, что сервис только что «проснулся»:
@@ -447,7 +448,7 @@ async def root_redirect(request: Request):
 # раньше это был голый «Not Found», теперь редирект в реальную папку статики.
 ROOT_STATIC_FILES = {
     "index.html", "app.js", "style.css", "coin.png",
-    "chest_normal.png", "chest_gold.png", "avatar_placeholder.svg",
+    "chest_normal.png", "chest_gold.png", "case_ag.webp", "avatar_placeholder.svg",
 }
 
 
@@ -6379,6 +6380,105 @@ async def chest_pending_claim(data: UserAuth):
             "items": totals["items"],
             "new_balance": totals.get("new_balance"), "new_keys": totals.get("new_keys"),
             "detail": ("Награда за сундук зачислена" if claimed else "Награду забрать не удалось")}
+
+
+# ==================== КЕЙС AG (задача 127) ====================
+# Платный кейс за 1500 коинов. Каждый приз разыгрывается ОТДЕЛЬНЫМ броском
+# (см. cases.py), поэтому за одно открытие может выпасть и капсула, и коины.
+# Начисляем сразу: анимация на клиенте — только украшение, ждать её не нужно,
+# поэтому «Открыть ещё» работает без пауз.
+CASE_RATE_LIMIT = 0.25              # секунд между открытиями одного игрока
+_CASE_LAST_OPEN: dict[str, float] = {}
+
+
+class OpenCaseRequest(BaseModel):
+    initData: str
+    request_id: Optional[str] = None
+
+
+@app.get("/api/case_info")
+async def case_info(initData: str = ""):
+    """Витрина кейса: цена + призы с шансами ровно как их дал заказчик.
+
+    Клиент ничего не считает сам — таблица приходит с сервера, поэтому подписи
+    в аппке не могут разойтись с тем, что реально разыгрывает сервер.
+    """
+    user = verify_telegram_data(initData)
+    if not user:
+        raise HTTPException(status_code=401, detail="Invalid auth data")
+    return cases.table_payload()
+
+
+@app.post("/api/open_case")
+async def open_case(auth: OpenCaseRequest):
+    """Открыть кейс AG за 1500 коинов: списываем цену и сразу начисляем призы."""
+    user = verify_telegram_data(auth.initData)
+    if not user: raise HTTPException(status_code=401, detail="Invalid auth data")
+    require_play_access(user)          # техработы: во время них играют только админы
+    user_id = int(user["id"])
+    uid = str(user_id)
+    check_ban(uid)
+    require_game_open("chests", uid)   # рубильник «Кейсов» (бывшие сундуки)
+
+    # Идемпотентность: двойной тап и ретрай после таймаута не откроют два кейса.
+    idem_key = _idempotency_key(user_id, auth.request_id, "open_case")
+    cached = idempotency_lookup(idem_key)
+    if cached is not None:
+        cached["idempotent_replay"] = True
+        return cached
+
+    now = time.time()
+    if now - _CASE_LAST_OPEN.get(uid, 0.0) < CASE_RATE_LIMIT:
+        raise HTTPException(status_code=429, detail="Не так быстро — кейс ещё открывается")
+    _CASE_LAST_OPEN[uid] = now
+    if len(_CASE_LAST_OPEN) > 5000:
+        cutoff = now - 300
+        for key in [k for k, v in _CASE_LAST_OPEN.items() if v < cutoff]:
+            _CASE_LAST_OPEN.pop(key, None)
+
+    try:
+        row = _db_user(uid)
+    except Exception as exc:  # noqa: BLE001 — иначе игрок увидит голый 500
+        logger.exception("Кейс: не удалось прочитать профиль user_id=%s", uid)
+        raise HTTPException(status_code=503, detail=_db_error_detail(
+            exc, "Не удалось открыть кейс, попробуйте ещё раз")) from exc
+    if row is None:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    coins = int(row.get("coins") or 0)
+    if coins < cases.CASE_PRICE:
+        raise HTTPException(status_code=400, detail=(
+            f"Кейс стоит {cases.CASE_PRICE} коинов, у вас {coins}. "
+            f"Не хватает {cases.CASE_PRICE - coins} 🪙"))
+
+    bundle = cases.roll_bundle()
+    pay = cases.payout(bundle)
+    new_coins = coins - cases.CASE_PRICE + int(pay["coins"])
+    inventory = parse_inventory(row.get("inventory"))
+    inventory.extend(pay["items"])
+
+    fields = {"coins": new_coins}
+    if pay["items"]:
+        fields["inventory"] = json.dumps(inventory, ensure_ascii=False)
+    if not _db_update_user(uid, **fields):
+        raise HTTPException(status_code=500, detail="Не удалось открыть кейс, попробуйте ещё раз")
+
+    stats_note(user_id, coins_spent=cases.CASE_PRICE)
+    result = {
+        "ok": True,
+        "case": cases.CASE_ID,
+        "price": cases.CASE_PRICE,
+        "rewards": [cases.reward_payload(item) for item in bundle],
+        "coins": int(pay["coins"]),
+        "items": pay["items"],
+        "empty": not bundle,
+        "new_balance": new_coins,
+        "inventory": inventory,
+    }
+    print(f"КЕЙС: открыт user_id={uid} призы={[r['title'] for r in result['rewards']]} "
+          f"баланс→{new_coins}", flush=True)
+    idempotency_store(idem_key, user_id, "open_case", result)
+    return result
 
 
 @app.post("/api/shop_items")
