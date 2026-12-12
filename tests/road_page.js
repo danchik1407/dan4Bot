@@ -82,7 +82,14 @@ function buildScenario(available, opts) {
 
     const vc = new VirtualConsole();
     vc.on('jsdomError', e => errors.push('jsdomError: ' + e.message));
-    vc.on('error', (...a) => errors.push('console.error: ' + a.join(' ')));
+    // Задача 129: игра намеренно пишет диагностику в console.error
+    // ('[road] /api/road_step ✗ 503 …') — это не сбой страницы, а то, по чему
+    // заказчик присылает скриншот. Такие строки в «ошибки страницы» не считаем.
+    vc.on('error', (...a) => {
+        const text = a.map(x => (typeof x === 'string' ? x : (x && x.message) || '')).join(' ');
+        if (text.indexOf('[road]') !== -1) { console.log('   (диагностика: ' + text + ')'); return; }
+        errors.push('console.error: ' + text);
+    });
 
     const html = htmlSrc
         .replace(/<script src="https:\/\/telegram[^"]*"><\/script>/, '')
@@ -159,15 +166,26 @@ function buildScenario(available, opts) {
         check('шаг от кнопки сработал', R().round && R().round.step === before + 1,
             { before, after: R().round && R().round.step });
 
-        // Двойной тап во время анимации: второй не должен потеряться.
+        // Задача 129: двойной тап (120 мс) — это ОДНО нажатие, второй шаг не
+        // заказывается. Осознанный тап с паузой (>450 мс) — не теряется.
         const beforeBurst = R().round.step;
         doc.getElementById('road-step').click();
         await wait(120);
         doc.getElementById('road-step').click();
         await wait(3000);
-        check('тап во время анимации не теряется', R().round && R().round.step === beforeBurst + 2,
+        check('двойной тап не делает два шага',
+            R().round && R().round.step === beforeBurst + 1,
             { before: beforeBurst, after: R().round && R().round.step });
         check('кнопка после серии шагов активна', doc.getElementById('road-step').disabled === false);
+
+        const beforeQueued = R().round.step;
+        doc.getElementById('road-step').click();   // шаг пошёл
+        await wait(700);                            // игрок «не увидел» реакцию
+        doc.getElementById('road-step').click();   // и нажал ещё раз
+        await wait(3200);
+        check('нажатие с паузой во время анимации не теряется',
+            R().round && R().round.step === beforeQueued + 2,
+            { before: beforeQueued, after: R().round && R().round.step });
 
         const beforeTap = R().round.step;
         doc.getElementById('road-stage').click();

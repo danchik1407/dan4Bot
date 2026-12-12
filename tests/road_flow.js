@@ -175,6 +175,9 @@ const server = {
     seedHash: 'a'.repeat(64),
     available: true,      // доступна ли игра этому игроку
     adminOnly: true,
+    // Задача 129: имитация «плохого» сервера — ответ без раунда и сбой запроса.
+    brokenStep: false,    // 200, но шаг не сдвинулся и round: null
+    failStep: 0,          // сколько следующих шагов должны упасть с 503
 };
 
 function roundPayload() {
@@ -224,7 +227,18 @@ async function apiPost(url, payload) {
         };
     }
     if (url === '/api/road_step') {
+        if (server.failStep > 0) {
+            server.failStep -= 1;
+            const err = new Error('Раунд создан, но база его не отдаёт');
+            err.status = 503;
+            throw err;
+        }
         const r = server.round;
+        if (server.brokenStep) {
+            // именно так отвечал сервер с бага 129: 200, но без нового раунда
+            return { safe: true, step: r ? r.step : 0, mult: 1, cashout: 0,
+                     round: null, balance: server.balance };
+        }
         if (!r || r.status !== 'active') return { ok: false, code: 'ROUND_CLOSED', round: roundPayload(), balance: server.balance };
         const nextStep = r.step + 1;
         const died = server.diesAt === nextStep;
@@ -406,6 +420,111 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
     })());
     await sandbox.roadCashout(false);
     await tick();
+
+    console.log('\n— задача 129: герой на линии люков —');
+    server.available = true;
+    server.round = null;
+    server.balance = 5000;
+    road.balance = 5000;
+    el('road-bet').value = '10';
+    road.auto.on = false;
+    road.auto.running = false;
+    await sandbox.roadStartRound(false);
+    await tick();
+    const heroTransform = () => el('road-hero').style.transform || '';
+    check('JS двигает героя только по горизонтали (Y = 0)',
+        /translate3d\(-?[\d.]+px, 0, 0\)/.test(heroTransform()), heroTransform());
+    check('линия люков задана CSS-переменной --hatch-y',
+        String(el('road-stage').style['--hatch-y']) === '62%', el('road-stage').style['--hatch-y']);
+    check('размер героя — тоже переменная поля, а не margin',
+        String(el('road-stage').style['--hero-size']).indexOf('px') > 0,
+        el('road-stage').style['--hero-size']);
+    check('у героя больше нет пиксельного margin-top', !el('road-hero').style.marginTop,
+        el('road-hero').style.marginTop);
+    const heroBefore = heroTransform();
+    for (let i = 0; i < 20; i += 1) sandbox.roadToggleAuto();
+    check('20 переключений АВТО не сдвинули героя ни на пиксель',
+        heroTransform() === heroBefore, { before: heroBefore, after: heroTransform() });
+    sandbox.roadLayout();
+    check('пересчёт поля (как при смене высоты) не меняет Y героя',
+        /, 0, 0\)$/.test(heroTransform()), heroTransform());
+
+    console.log('\n— задача 129: настройки АВТО только при включённом тумблере —');
+    road.auto.on = false;
+    sandbox.roadSetAutoSwitch(false);
+    check('выключено — панель настроек скрыта', el('road-auto-box').hidden === true);
+    sandbox.roadToggleAuto();
+    check('включили — панель настроек видна', el('road-auto-box').hidden === false);
+    check('кнопка стала «Начать авто»', el('road-start').textContent === 'Начать авто',
+        el('road-start').textContent);
+    sandbox.roadToggleAuto();
+    check('выключили — панель снова скрыта', el('road-auto-box').hidden === true);
+    check('кнопка снова «Начать игру»', el('road-start').textContent === 'Начать игру',
+        el('road-start').textContent);
+    road.auto.steps = 4;
+    sandbox.roadAutoStepsChanged(4);
+    check('шаги применяются сразу (подпись = 4)', el('road-auto-steps-val').textContent === '4',
+        el('road-auto-steps-val').textContent);
+    sandbox.roadAutoRounds(25, null);
+    check('раунды применяются сразу', road.auto.rounds === 25, road.auto.rounds);
+    road.auto.rounds = 3;
+
+    console.log('\n— задача 129: панель раунда без раунда не показывается —');
+    road.round = null;
+    sandbox.roadShowActivePanel();
+    check('без раунда видна панель ставки, а не мёртвые «Шаг/Забрать 0»',
+        el('road-panel-round').hidden === true && el('road-panel-bet').hidden === false,
+        { roundPanel: el('road-panel-round').hidden, betPanel: el('road-panel-bet').hidden });
+
+    console.log('\n— задача 129: шаг без сдвига не проходит молча —');
+    server.round = null;
+    await sandbox.roadStartRound(false);
+    await tick();
+    const stepPre = road.round && road.round.step;
+    server.brokenStep = true;
+    el('road-badge').textContent = '';
+    await sandbox.roadStep();
+    await tick();
+    server.brokenStep = false;
+    check('игрок увидел причину, а не «ничего не произошло»',
+        /не засчитал|обновляю/i.test(el('road-badge').textContent), el('road-badge').textContent);
+    check('кнопка «Шаг» не осталась занятой', road.busy === false && road.stepInFlight === false,
+        { busy: road.busy, inFlight: road.stepInFlight });
+    check('номер шага не «прыгнул» на месте', (road.round && road.round.step) === stepPre,
+        { before: stepPre, after: road.round && road.round.step });
+
+    console.log('\n— задача 129: сервер упал — кнопка отпускает себя —');
+    server.failStep = 1;
+    el('road-badge').textContent = '';
+    await sandbox.roadStep();
+    await tick();
+    check('после 503 кнопка снова доступна', road.busy === false && el('road-step').disabled === false,
+        { busy: road.busy, disabled: el('road-step').disabled });
+    check('после 503 игрок видит текст ошибки',
+        el('road-badge').textContent.length > 0, el('road-badge').textContent);
+
+    console.log('\n— задача 129: тап по монете следующей полосы = шаг —');
+    server.round = null;
+    server.balance = 5000;
+    road.balance = 5000;
+    await sandbox.roadStartRound(false);
+    await tick();
+    const beforeCoin = road.round && road.round.step;
+    const coinTarget = {
+        className: 'rd-coin', closest: () => null,
+        parentNode: { className: 'road-lane is-next', closest: () => null },
+    };
+    el('road-stage').fire('click', { target: coinTarget, cancelable: true, preventDefault() {} });
+    await tick();
+    check('тап по монете делает ровно один шаг',
+        road.round && road.round.step === beforeCoin + 1,
+        { before: beforeCoin, after: road.round && road.round.step });
+    const beforeDouble = road.round && road.round.step;
+    await Promise.all([sandbox.roadStep(), sandbox.roadStep()]);
+    await tick();
+    check('двойное нажатие не делает два шага', road.round && road.round.step <= beforeDouble + 1,
+        { before: beforeDouble, after: road.round && road.round.step });
+    check('после двойного нажатия кнопка активна', el('road-step').disabled === false);
 
     console.log('\n— доступ только админам (жалоба «могу зайти поиграть») —');
     server.round = null;
