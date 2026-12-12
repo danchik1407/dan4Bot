@@ -436,10 +436,17 @@ async function buttons(page) {
     const noHero = await buttons(page);
     await shot(page, '10-hero-404');
     ok('без картинки героя игра всё равно открывается', noHero.start && noHero.start.disabled === false, noHero.start);
-    ok('без картинки героя герой не исчезает (заглушка)', await page.evaluate(() => {
+    ok('без картинки героя рисуется заглушка', await page.evaluate(() => {
+        const body = document.getElementById('road-hero-body');
         const img = document.getElementById('road-hero-img');
-        const r = img ? img.getBoundingClientRect() : null;
-        return Boolean(r && r.width > 30 && r.height > 30);
+        const r = body.getBoundingClientRect();
+        return body.classList.contains('is-missing') && img.hidden
+            && r.width > 30 && r.height > 30;
+    }), await page.evaluate(() => {
+        const body = document.getElementById('road-hero-body');
+        const r = body.getBoundingClientRect();
+        return { cls: body.className, w: Math.round(r.width), h: Math.round(r.height),
+                 err: road.lastError, assets: road.assets };
     }));
 
     // итоговые логи

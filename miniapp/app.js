@@ -8763,6 +8763,7 @@ const road = {
     buttonTimer: 0,       // сторож кнопок (задача 131)
     lastError: '',        // последняя ошибка старта — для админского индикатора
     assets: { total: 0, done: 0, failed: [] },   // статус загрузки картинок
+    assetsPromise: null,  // промис предзагрузки картинок (задача 131)
     entered: false,        // поле готово к игре (доступ подтверждён сервером)
 };
 
@@ -9036,6 +9037,7 @@ function roadEnterReady() {
     }
     roadStartButtonWatch();
     roadWatchStage();
+    roadHeroRestore();
     roadPreload().then(() => {
         // Игрок мог выйти, пока грузились картинки, — тогда поле не трогаем.
         if (!roadScreenActive()) return;
@@ -9176,16 +9178,64 @@ function roadBuildField() {
     road.mounted = true;
 }
 
+// Задача 131: загрузка картинок не может «подвесить» игру.
+// Раньше здесь стоял Promise.all, а hero.webp при ошибке оставался битой
+// картинкой. Теперь: allSettled (одна неудача не блокирует остальные), прогресс
+// виден в админском индикаторе, а герой при ошибке заменяется заглушкой —
+// игра стартует в любом случае.
+function roadHeroFallback(reason) {
+    const img = document.getElementById('road-hero-img');
+    const body = document.getElementById('road-hero-body');
+    if (body) body.classList.add('is-missing');
+    if (img) {
+        // Пустой src не оставляет «битую картинку» на экране.
+        img.removeAttribute('src');
+        img.hidden = true;
+    }
+    roadLastError('картинка героя не загрузилась' + (reason ? ' (' + reason + ')' : ''));
+}
+
+function roadHeroRestore() {
+    const img = document.getElementById('road-hero-img');
+    const body = document.getElementById('road-hero-body');
+    if (body) body.classList.remove('is-missing');
+    if (img) {
+        img.hidden = false;
+        if (!img.getAttribute('src')) img.setAttribute('src', ROAD_IMG.hero);
+    }
+}
+
 function roadPreload() {
+    if (road.assetsPromise) return road.assetsPromise;
     const urls = [ROAD_IMG.hero].concat(ROAD_IMG.cars);
+    road.assets = { total: urls.length, done: 0, failed: [] };
+    roadRenderDebug();
     const jobs = urls.map(url => new Promise(resolve => {
-        if (road.images[url]) return resolve();
+        if (road.images[url]) {
+            road.assets.done += 1;
+            return resolve({ url, ok: true });
+        }
         const img = new Image();
-        img.onload = () => { road.images[url] = img; resolve(); };
-        img.onerror = () => resolve();
+        const finish = ok => {
+            if (ok) road.images[url] = img;
+            else road.assets.failed.push(url);
+            road.assets.done += 1;
+            roadRenderDebug();
+            resolve({ url, ok });
+        };
+        img.onload = () => finish(true);
+        img.onerror = () => finish(false);
+        // Страховка от «зависшей» загрузки: WebView иногда не присылает ни
+        // onload, ни onerror. Через 6 секунд считаем картинку не пришедшей.
+        setTimeout(() => finish(false), 6000);
         img.src = url;
     }));
-    return Promise.all(jobs);
+    road.assetsPromise = Promise.allSettled(jobs).then(results => {
+        const failedHero = results.some(r => r && r.value && r.value.url === ROAD_IMG.hero && r.value.ok === false);
+        if (failedHero) roadHeroFallback('404/ошибка');
+        return results;
+    });
+    return road.assetsPromise;
 }
 
 function roadLayout() {
