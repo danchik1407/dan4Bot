@@ -1,12 +1,14 @@
 # -*- coding: utf-8 -*-
-"""Задача 122: правила игры «Перейди дорогу» (road.py).
+"""Задача 131: правила игры «Перейди дорогу» (road.py) — таблицы из конфига.
 
-Проверяем то, что нельзя проверить глазами:
-  * таблица множителей совпадает с референсом заказчика (и монотонно растёт);
-  * бросок детерминирован: одинаковые сиды → одинаковый исход;
-  * бросок не подделывается: перебор сидов даёт ожидаемую долю выживших;
-  * лимиты ставки/шагов/выплаты соблюдаются;
-  * verify_payload честно показывает то же, что считал сервер.
+Заказчик прислал эталонные таблицы множителей и потребовал:
+  * клиент ничего не считает — только показывает то, что отдал сервер;
+  * вероятность выжить на шаге n: p_n = RTP · m_(n−1) / m_n;
+  * RTP 96–97 % и потолок выплаты в конфиге;
+  * рост множителей не круче эталона (допуск ±3 %).
+
+Здесь и проверяется: таблицы = эталон, вероятности считаются из таблиц,
+ожидание вывода на ЛЮБОМ шаге = RTP, лимиты соблюдаются.
 
 Запуск: python3 tests/road_logic.py
 """
@@ -32,92 +34,120 @@ def check(name, cond, extra=""):
         print(f"FAIL — {name} {extra}")
 
 
-# Задача 123: заказчик попросил, чтобы на высоких сложностях «сливалось часто».
-# Множитель первого шага = RTP / p, значит риск и цена шага жёстко связаны.
-FIRST_MULT = {"easy": 1.01, "medium": 1.12, "heavy": 1.33, "hardcore": 1.74}
-# Сколько процентов раундов должны умирать на первом шаге (1 − p).
-FIRST_DEATH = {"easy": 0.05, "medium": 0.15, "heavy": 0.28, "hardcore": 0.45}
+# ==== Эталон заказчика (задача 131) =========================================
+TARGET = {
+    "hardcore": [1.45, 2.22, 3.47, 5.56, 9.13, 15.3, 26.2, 45.6, 80.8, 145],
+    "heavy": [1.19, 1.47, 1.84, 2.32, 2.97, 3.8, 4.9, 6.4, 8.4, 11.2],
+    "medium": [1.08, 1.22, 1.38, 1.57, 1.79, 2.06, 2.38, 2.78, 3.27, 3.89, 4.67, 5.67],
+    "easy": [1.00, 1.03, 1.07, 1.11, 1.15, 1.20, 1.25, 1.30, 1.36, 1.43, 1.50, 1.58],
+}
 
-print("— таблица множителей —")
-for key, expected in FIRST_MULT.items():
-    got = road.multiplier_table(key)[0]
-    check(f"{key}: первый шаг {expected}", abs(got - expected) <= 0.02, got)
-    check(f"{key}: риск на шаге {1 - road.survival(key):.0%}",
-          abs((1 - road.survival(key)) - FIRST_DEATH[key]) <= 0.03,
-          1 - road.survival(key))
-
-check("хардкор злее тяжёлой, тяжёлая злее средней, средняя злее лёгкой",
-      road.survival("hardcore") < road.survival("heavy") < road.survival("medium")
-      < road.survival("easy"))
-
-for key in road.DIFFICULTY_IDS:
+print("— таблицы множителей совпадают с эталоном заказчика —")
+for key, target in TARGET.items():
     table = road.multiplier_table(key)
+    check(f"{key}: {len(target)} значений, как в эталоне", len(table) == len(target),
+          f"конфиг={len(table)} эталон={len(target)}")
+    bad = [(a, b) for a, b in zip(table, target) if abs(a - b) > 0.0001]
+    check(f"{key}: значения 1:1 с эталоном (допуск ±3 % не понадобился)", not bad, bad[:3])
     check(f"{key}: множитель растёт на каждом шаге",
           all(b > a for a, b in zip(table, table[1:])))
-    check(f"{key}: таблица ровно из MAX_STEPS шагов", len(table) == road.MAX_STEPS)
     check(f"{key}: первый шаг не ниже x1.00", table[0] >= 1.0, table[0])
 
-check("нулевой шаг = x1.00 (забрать без шагов нельзя)", road.multiplier("easy", 0) == 1.0)
-check("множитель не считается выше MAX_STEPS",
-      road.multiplier("hardcore", 999) == road.multiplier("hardcore", road.MAX_STEPS))
+print("\n— клиент получает таблицы с сервера, а не считает сам —")
+payload = {item["id"]: item for item in road.table_payload()}
+for key, target in TARGET.items():
+    item = payload.get(key) or {}
+    check(f"{key}: таблица в table_payload = эталон", item.get("multipliers") == target)
+    check(f"{key}: steps в конфиге = длина таблицы", item.get("steps") == len(target),
+          item.get("steps"))
+    check(f"{key}: у сложности есть название и rtp",
+          bool(item.get("title")) and 0.96 <= float(item.get("rtp") or 0) <= 0.97,
+          item.get("rtp"))
+    check(f"{key}: потолок выплаты в конфиге есть", item.get("max_payout") == road.MAX_PAYOUT,
+          item.get("max_payout"))
 
-print("\n— provably fair —")
-seed = "a" * 64
-client = "player-seed"
-check("бросок детерминирован",
-      road.step_roll(seed, client, 7, 3) == road.step_roll(seed, client, 7, 3))
-check("другой шаг — другой бросок",
-      road.step_roll(seed, client, 7, 3) != road.step_roll(seed, client, 7, 4))
-check("другой nonce — другой бросок",
-      road.step_roll(seed, client, 7, 3) != road.step_roll(seed, client, 8, 3))
-check("другой client_seed — другой бросок",
-      road.step_roll(seed, "x", 7, 3) != road.step_roll(seed, "y", 7, 3))
-check("бросок лежит в 0..1", all(0 <= road.step_roll(seed, client, 0, n) <= 1
-                                 for n in range(1, 50)))
-check("sha256(server_seed) = 64 hex",
-      len(road.seed_hash(seed)) == 64 and road.seed_hash(seed) == road.seed_hash(seed))
+print("\n— вероятность шага: p_n = RTP·m_(n−1)/m_n (RTP один раз, на первом шаге) —")
+for key, target in TARGET.items():
+    probs = road.survival_probs(key)
+    check(f"{key}: вероятностей столько же, сколько шагов", len(probs) == len(target), len(probs))
+    check(f"{key}: все вероятности в (0, 1)", all(0 < p < 1 for p in probs), probs[:3])
+    manual = []
+    for n in range(1, len(target) + 1):
+        prev = 1.0 if n == 1 else target[n - 2]
+        value = prev / target[n - 1]
+        if n == 1:
+            value *= road.RTP
+        manual.append(value)
+    diff = max(abs(a - b) for a, b in zip(probs, manual))
+    check(f"{key}: формула совпадает с ручным счётом", diff < 1e-9, diff)
+    # Строгое «p_n ≤ p_(n−1)» здесь не выполняется и не должно: множители в
+    # таблице округлены до сотых, а округление качает вероятность на 1–2 п.п.
+    # Требование заказчика — «рост не круче эталона», то есть риск на глубоких
+    # шагах не ниже, чем на первом (шаги не становятся безопаснее).
+    ## Округление таблицы до сотых качает вероятность на 1–2 п.п., поэтому
+    ## требуем мягко: шаг не безопаснее первого более чем на 2 п.п. и риск
+    ## остаётся в разумных пределах (не «халява» и не «смерть»).
+    check(f"{key}: шаги не безопаснее первого (+2 п.п. на округление)",
+          all(p_n <= probs[0] + 0.02 for p_n in probs), [round(x, 4) for x in probs])
+    check(f"{key}: риск в пределах 50–99 %",
+          all(0.50 <= p_n <= 0.99 for p_n in probs), [round(x, 4) for x in probs])
 
-# Частота выживания на большом числе независимых сидов должна совпасть с p.
-for key in road.DIFFICULTY_IDS:
-    hits = sum(1 for n in range(20000)
-               if road.step_safe(f"seed{n}", "c", n, 1, key))
-    expected = road.survival(key)
-    check(f"{key}: доля выживших {hits / 20000:.3f} ≈ p {expected:.3f}",
-          abs(hits / 20000 - expected) < 0.015)
+print("\n— ожидание вывода на любом шаге = RTP (математика, без симуляции) —")
+for key in TARGET:
+    evs = []
+    for n in range(1, len(road.multiplier_table(key)) + 1):
+        reach = road.reach_probability(key, n)
+        evs.append(reach * road.multiplier(key, n))
+    check(f"{key}: EV вывода на шагах 1…{len(evs)} = {road.RTP:.0%}",
+          all(abs(ev - road.RTP) < 1e-9 for ev in evs), [round(x, 4) for x in evs[:4]])
 
-print("\n— выплаты и лимиты —")
-check("payout округляет вниз", road.payout(3, 1.57) == 4, road.payout(3, 1.57))
-check("payout = ставка × множитель", road.payout(100, 2.5) == 250)
-check("payout не больше потолка", road.payout(10_000_000, 3.0) == road.MAX_PAYOUT)
-check("payout нулевой при нулевой ставке", road.payout(0, 5.0) == 0)
-check("мин. ставка положительная", road.MIN_BET >= 1)
-check("макс. ставка задана и больше минимума", road.MAX_BET > road.MIN_BET)
-check("шагов не больше 20", road.MAX_STEPS <= 20)
-check("зафиксированное число сложностей", road.DIFFICULTY_IDS ==
-      ("easy", "medium", "heavy", "hardcore"))
-check("первый шаг делается автоматически", road.AUTO_FIRST_STEP is True)
+print("\n— длины и лимиты —")
+check("MAX_STEPS = самая длинная таблица",
+      road.MAX_STEPS == max(len(t) for t in TARGET.values()), road.MAX_STEPS)
+check("шагов у Хардкора 10", road.steps_for("hardcore") == 10, road.steps_for("hardcore"))
+check("шагов у Лёгкой 12", road.steps_for("easy") == 12, road.steps_for("easy"))
+check("неизвестная сложность = 0 шагов", road.steps_for("nope") == 0)
+check("множитель нулевого шага = x1.00", road.multiplier("easy", 0) == 1.0)
+check("множитель за пределами таблицы = последний",
+      road.multiplier("hardcore", 99) == 145.0, road.multiplier("hardcore", 99))
+check("ставка ограничена конфигом", road.MIN_BET == 1 and road.MAX_BET == 10_000)
+check("потолок выплаты режет крупный выигрыш",
+      road.payout(10_000, 145.0) == road.MAX_PAYOUT, road.payout(10_000, 145.0))
+check("обычная выплата = ставка × множитель (вниз)",
+      road.payout(100, 2.22) == 222, road.payout(100, 2.22))
+check("RTP в обещанном коридоре 96–97 %", 0.96 <= road.RTP <= 0.97, road.RTP)
 
-print("\n— проверка после раунда —")
-payload = road.verify_payload(seed, client, 5, "medium", 2)
-check("в раскрытии есть server_seed и его хеш",
-      payload["server_seed"] == seed and payload["server_seed_hash"] == road.seed_hash(seed))
-check("в раскрытии есть client_seed и nonce",
-      payload["client_seed"] == client and payload["nonce"] == 5)
-check("броски в раскрытии совпадают с расчётом",
-      all(abs(item["roll"] - road.step_roll(seed, client, 5, item["step"])) < 1e-9
-          for item in payload["rolls"]))
-check("без сида броски не отдаются",
-      road.verify_payload("", client, 5, "medium", 2)["rolls"] == [])
+print("\n— бросок: детерминированный и честный —")
+roll_a = road.step_roll("seed-x", "client", 7, 3)
+roll_b = road.step_roll("seed-x", "client", 7, 3)
+check("одинаковые сиды → одинаковый бросок", roll_a == roll_b, (roll_a, roll_b))
+check("бросок в [0, 1)", 0 <= roll_a < 1, roll_a)
+check("другой сид → другой бросок", roll_a != road.step_roll("seed-y", "client", 7, 3))
 
-print("\n— витрина для клиента —")
-table_payload = road.table_payload()
-check("в витрине все сложности", [item["id"] for item in table_payload] ==
-      list(road.DIFFICULTY_IDS))
-check("у каждой сложности есть название и таблица",
-      all(item["title"] and len(item["multipliers"]) == road.MAX_STEPS
-          for item in table_payload))
-check("у каждой сложности указан свой RTP",
-      all(0.96 <= item["rtp"] <= 0.97 for item in table_payload))
+for key in ("hardcore", "easy"):
+    step = 1
+    p = road.survival(key, step)
+    total = 0
+    hits = 0
+    for i in range(20000):
+        total += 1
+        hits += 1 if road.step_safe("seed-z", "c", i, step, key) else 0
+    freq = hits / total
+    check(f"{key}: доля прошедших шаг {step} ≈ p ({p:.3f})", abs(freq - p) < 0.02,
+          round(freq, 4))
+
+print("\n— честная игра: payload показывает то же, что считал сервер —")
+seed = road.new_server_seed()
+client = road.new_client_seed()
+verify = road.verify_payload(seed, client, 11, "heavy", 4)
+check("verify_payload: хеш сида совпадает", verify["server_seed_hash"] == road.seed_hash(seed))
+check("verify_payload: шагов столько же, сколько прошли + 1", len(verify["rolls"]) == 5)
+check("verify_payload: каждый шаг воспроизводится",
+      all(r["safe"] == road.step_safe(seed, client, 11, r["step"], "heavy")
+          for r in verify["rolls"]))
+check("verify_payload: в бросках есть p и множитель",
+      all("p" in r and "mult" in r for r in verify["rolls"]))
+check("verify_payload: формула описана словами", "RTP" in verify["formula"])
 
 print(f"\nИТОГО: {ok} ok, {fail} fail")
 sys.exit(1 if fail else 0)

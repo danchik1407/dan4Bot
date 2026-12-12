@@ -263,6 +263,7 @@ async function apiPost(url, payload) {
 
 // --------------------------------------------------------------- песочница --
 const timers = [];
+const intervals = [];
 const sandbox = {
     console, document,
     window: { addEventListener() {}, AudioContext: null },
@@ -273,6 +274,12 @@ const sandbox = {
     },
     setTimeout: (fn) => { timers.push(fn); return timers.length; },
     clearTimeout: () => {},
+    // Задача 131: в игре появился сторож кнопок (setInterval). Песочница — не
+    // браузер, таймеры здесь не тикают: интервал запоминаем и проверяем, что
+    // он снимается при выходе. Само поведение сторожа проверяет
+    // tests/browser_road.js в настоящем Chromium.
+    setInterval: (fn) => { intervals.push(fn); return intervals.length; },
+    clearInterval: (id) => { if (id) intervals[id - 1] = null; },
     requestAnimationFrame: () => 1,
     cancelAnimationFrame: () => {},
     Image: function () { setTimeout(() => this.onload && this.onload(), 0); },

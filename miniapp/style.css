@@ -3991,8 +3991,13 @@ html.ny .ny-board-row.top-3 .ny-board-place { color: #ffd75e; }
      .road-hero-img  — только прыжок/эффекты на спрайте.
    Смещение по Y физически не может накопиться: его задаёт CSS, а не JS. */
 .road-hero {
+    /* Задача 131 (баг «героя не видно»): высота ОБЯЗАНА быть ненулевой.
+       .road-hero-body стоит на `top: var(--hatch-y)` (62%), а проценты в CSS
+       считаются от высоты родителя. Пока здесь было `height: 0`, 62% = 0 px и
+       спрайт уезжал НАД верхний край поля, где его срезал overflow: hidden
+       у .road-stage. Ширина остаётся нулевой: горизонталь задаёт translateX. */
     position: absolute; left: 0; top: 0;
-    width: 0; height: 0;
+    width: 0; height: 100%;
     will-change: transform;
     z-index: 3;
     pointer-events: none;
@@ -4022,6 +4027,18 @@ html.ny .ny-board-row.top-3 .ny-board-place { color: #ffd75e; }
     animation: roadIdle 2.6s ease-in-out infinite;
     will-change: transform;
 }
+/* Задача 131: картинка героя не пришла — рисуем силуэт сами. Это не файл с
+   сервера, а SVG прямо в CSS: он не может отдать 404 и есть всегда. */
+.road-hero-body.is-missing .road-hero-img { display: none; }
+.road-hero-body.is-missing::after {
+    content: '';
+    position: absolute; left: 12%; right: 12%; top: 6%; bottom: 0;
+    background-repeat: no-repeat;
+    background-position: center bottom;
+    background-size: contain;
+    background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpath fill='%23dfe9ff' stroke='%2322314f' stroke-width='3' d='M32 6c11 0 17 7 17 16 0 4-1 7-3 9 2 3 3 7 3 12v9c0 3-2 5-5 5H20c-3 0-5-2-5-5v-9c0-5 1-9 3-12-2-2-3-5-3-9C15 13 21 6 32 6z'/%3E%3Ccircle cx='26' cy='21' r='2.6' fill='%2322314f'/%3E%3Ccircle cx='38' cy='21' r='2.6' fill='%2322314f'/%3E%3Cellipse cx='32' cy='28' rx='5' ry='4' fill='%2322314f'/%3E%3C/svg%3E");
+}
+
 .road-hero-shadow {
     position: absolute; left: 50%; bottom: -2px; width: 46px; height: 12px;
     transform: translateX(-50%);
@@ -4055,6 +4072,21 @@ html.ny .ny-board-row.top-3 .ny-board-place { color: #ffd75e; }
 }
 .road-hero.is-squashed .road-hero-img { animation: none; transform: scale(1.34, 0.26); filter: brightness(0.62) drop-shadow(0 2px 3px rgba(0, 0, 0, 0.5)); }
 .road-hero.is-squashed .road-hero-shadow { transform: translateX(-50%) scale(1.5, 1); opacity: 0.7; }
+
+/* Задача 131: отладочная строка статуса для админа. Не мешает игре:
+   полупрозрачная, не получает клики, прижата к низу поля. */
+.road-debug {
+    position: absolute; left: 6px; right: 6px; bottom: 6px;
+    z-index: 6;
+    padding: 4px 8px;
+    border-radius: 8px;
+    background: rgba(6, 11, 26, 0.78);
+    color: #9fd0ff;
+    font: 500 10px/1.35 "SFMono-Regular", Menlo, Consolas, monospace;
+    letter-spacing: 0.01em;
+    pointer-events: none;
+    word-break: break-word;
+}
 
 /* --- машины --- */
 .road-traffic { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 2; }

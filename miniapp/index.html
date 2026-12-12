@@ -12,7 +12,7 @@
     <meta http-equiv="Pragma" content="no-cache">
     <meta http-equiv="Expires" content="0">
     <title>AURA GAME</title>
-    <link rel="stylesheet" href="style.css?v=aura-130">
+    <link rel="stylesheet" href="style.css?v=aura-131">
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
 </head>
 <body>
@@ -187,7 +187,7 @@
                     <span class="game-thumb game-thumb-road">
                         <span class="game-thumb-road" aria-hidden="true">
                             <i class="t-lane"></i><i class="t-lane"></i><i class="t-lane"></i>
-                            <img class="t-hero" src="road/hero.webp" alt="" loading="lazy">
+                            <img class="t-hero" src="road/hero.webp?v=131" alt="" loading="lazy">
                         </span>
                     </span>
                     <span class="game-text">
@@ -1041,7 +1041,7 @@
                     <div class="road-hero" id="road-hero">
                         <div class="road-hero-body" id="road-hero-body">
                             <span class="road-hero-shadow"></span>
-                            <img class="road-hero-img" id="road-hero-img" src="road/hero.webp" alt="Редо" draggable="false">
+                            <img class="road-hero-img" id="road-hero-img" src="road/hero.webp?v=131" alt="Редо" draggable="false">
                         </div>
                     </div>
                 </div>
@@ -1054,6 +1054,11 @@
                     <button class="road-tool" onclick="roadOpenRules()" aria-label="Правила">?</button>
                 </div>
                 <div class="road-badge" id="road-badge"></div>
+                <!-- Задача 131: отладочный индикатор. Виден ТОЛЬКО админу:
+                     по нему заказчик с одного скриншота говорит, что именно не
+                     так (какая сборка, сколько картинок не пришло, есть ли
+                     доступ, на каком шаге раунд и последняя ошибка). -->
+                <div class="road-debug" id="road-debug" hidden></div>
             </div>
 
             <div class="road-panel" id="road-panel-bet">
@@ -1174,6 +1179,6 @@
          маленькой кнопкой ⚙️ рядом с ником в шапке (см. #admin-gear). -->
     </nav>
 
-    <script src="app.js?v=aura-130" defer></script>
+    <script src="app.js?v=aura-131" defer></script>
 </body>
 </html>

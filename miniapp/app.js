@@ -8711,16 +8711,25 @@ if (document.readyState === 'loading') {
    ========================================================================== */
 // Версия клиента игры. Показывается в правилах: по скриншоту сразу видно,
 // какая сборка запущена (WebView любит держать старый app.js в кэше).
-const ROAD_BUILD = '129';
+const ROAD_BUILD = '131';
+
+// Задача 131: версия ассетов игры. Telegram WebView держит картинки в кэше
+// неделями, поэтому путь у них тоже с версией — поменяли спрайт, подняли
+// число, и старый файл не «прилипает».
+const ROAD_ASSET_V = '131';
 
 // Задача 129: доля высоты поля, на которой стоит линия люков. Одна константа
 // для CSS (--hatch-y) и для JS (машины/эффекты), чтобы они не разъезжались.
 const ROAD_HATCH_FRACTION = 0.62;
 
-const ROAD_IMG = {
-    hero: 'road/hero.webp',
-    cars: ['road/gray.webp', 'road/black.webp', 'road/blue.webp', 'road/red.webp'],
-};
+const ROAD_IMG = (() => {
+    const v = '?v=' + ROAD_ASSET_V;
+    return {
+        hero: 'road/hero.webp' + v,
+        cars: ['road/gray.webp', 'road/black.webp', 'road/blue.webp', 'road/red.webp']
+            .map(file => file + v),
+    };
+})();
 
 const road = {
     mounted: false,        // поле построено
@@ -8752,7 +8761,9 @@ const road = {
     raf: 0,
     lastTs: 0,
     timers: [],
-    auto: { on: false, steps: 3, rounds: 10, played: 0, done: 0, running: false },
+    // runId — номер запуска авто. «Остановить авто» его увеличивает, и старый
+    // цикл после этого не имеет права трогать состояние (задача 131).
+    auto: { on: false, steps: 3, rounds: 10, played: 0, done: 0, running: false, runId: 0 },
     sound: true,
     audio: null,
     images: {},
@@ -8760,6 +8771,10 @@ const road = {
     loadPromise: null,
     stateLoaded: false,
     renderedStamp: '',
+    buttonTimer: 0,       // сторож кнопок (задача 131)
+    lastError: '',        // последняя ошибка старта — для админского индикатора
+    assets: { total: 0, done: 0, failed: [] },   // статус загрузки картинок
+    assetsPromise: null,  // промис предзагрузки картинок (задача 131)
     entered: false,        // поле готово к игре (доступ подтверждён сервером)
 };
 
@@ -8797,6 +8812,39 @@ function roadIsBusy() {
         road.busyAt = 0;
     }
     return road.busy;
+}
+
+// Задача 131: последняя ошибка игры. Пишем её не только в тост (он живёт
+// 2 секунды), но и в состояние — админ видит её в отладочном индикаторе,
+// а заказчик может сфотографировать экран.
+// Задача 131: отладочная строка. Показывается только админу; остальным игрокам
+// она не нужна и в разметке остаётся скрытой.
+function roadRenderDebug() {
+    const el = document.getElementById('road-debug');
+    if (!el) return;
+    const show = Boolean(road.isAdmin) || roadIsAdminKnown();
+    el.hidden = !show;
+    if (!show) return;
+    const a = road.assets || { total: 0, done: 0, failed: [] };
+    const access = road.stateLoaded
+        ? (road.available ? 'доступ ✓' : 'доступ ✗')
+        : 'состояние …';
+    const round = road.round && road.round.status === 'active'
+        ? 'шаг ' + roadNumber(road.round.step)
+        : 'раунда нет';
+    const failed = (a.failed && a.failed.length) ? ' ✗' + a.failed.length : '';
+    el.textContent = 'ROAD ' + ROAD_BUILD
+        + ' · картинки ' + a.done + '/' + a.total + failed
+        + ' · ' + access + ' · ' + round
+        + ' · busy: ' + (road.busy ? 'да' : 'нет')
+        + (road.lastError ? ' · ' + road.lastError : '');
+}
+
+function roadLastError(text) {
+    const line = String(text || '').trim();
+    if (!line) return;
+    road.lastError = line;
+    roadRenderDebug();
 }
 
 function roadScreenActive() {
@@ -8952,6 +9000,7 @@ function roadExit() {
     roadClearTraffic();
     roadSetBusy(false);
     road.entered = false;
+    roadStopButtonWatch();
     road.closeModals();
 }
 
@@ -8997,7 +9046,9 @@ function roadEnterReady() {
             roadRenderField();
         }
     }
+    roadStartButtonWatch();
     roadWatchStage();
+    roadHeroRestore();
     roadPreload().then(() => {
         // Игрок мог выйти, пока грузились картинки, — тогда поле не трогаем.
         if (!roadScreenActive()) return;
@@ -9041,6 +9092,7 @@ function roadLoadState(force) {
     road.loadPromise = roadRequest('/api/road_state', {})
         .then(data => { roadApplyState(data); return data; })
         .catch(e => {
+            roadLastError(e && e.message ? e.message : 'Не удалось загрузить игру');
             roadToast(e && e.message ? e.message : 'Не удалось загрузить игру');
             return null;
         })
@@ -9068,6 +9120,7 @@ function roadApplyState(data) {
     road.round = data.round || null;
     roadBuildDifficulty();
     roadRenderBalance();
+    roadRenderDebug();
     roadRulesTable(data);
     roadRenderBuild();
     if (!road.entered || !roadScreenActive()) return;   // экран закрыт/за заставкой
@@ -9116,11 +9169,26 @@ function roadRenderBalance() {
 // ------------------------------------------------------------- поле --------
 function roadBuildField() {
     const world = document.getElementById('road-world');
-    if (!world || road.mounted) return;
+    if (!world) return;
+    // Задача 131: длина таблицы приходит с сервера. Если она изменилась между
+    // входами (или поле собрали до ответа /api/road_state), поле пересобираем —
+    // иначе на экране остаются «лишние» полосы с чужими множителями.
+    // Полос ровно столько, сколько шагов в таблице выбранной сложности
+    // (Хардкор — 10, Лёгкая — 12): лишние полосы с «пустыми» множителями
+    // заказчик и видел на скриншоте.
+    const wanted = roadStepsFor();
+    const built = world.querySelectorAll('.road-lane').length;
+    if (road.mounted && built === wanted) return;
+    if (built && built !== wanted) {
+        world.querySelectorAll('.road-lane').forEach(el => el.remove());
+        road.mounted = false;
+    }
+    if (road.mounted) return;
+    road.maxSteps = Math.max(road.maxSteps, wanted);
     road.renderedStamp = '';   // поле собрали заново — полосы пустые
     const traffic = document.getElementById('road-traffic');
     const hero = document.getElementById('road-hero');
-    for (let i = 1; i <= road.maxSteps; i += 1) {
+    for (let i = 1; i <= wanted; i += 1) {
         const lane = document.createElement('div');
         lane.className = 'road-lane';
         lane.dataset.lane = String(i);
@@ -9136,16 +9204,64 @@ function roadBuildField() {
     road.mounted = true;
 }
 
+// Задача 131: загрузка картинок не может «подвесить» игру.
+// Раньше здесь стоял Promise.all, а hero.webp при ошибке оставался битой
+// картинкой. Теперь: allSettled (одна неудача не блокирует остальные), прогресс
+// виден в админском индикаторе, а герой при ошибке заменяется заглушкой —
+// игра стартует в любом случае.
+function roadHeroFallback(reason) {
+    const img = document.getElementById('road-hero-img');
+    const body = document.getElementById('road-hero-body');
+    if (body) body.classList.add('is-missing');
+    if (img) {
+        // Пустой src не оставляет «битую картинку» на экране.
+        img.removeAttribute('src');
+        img.hidden = true;
+    }
+    roadLastError('картинка героя не загрузилась' + (reason ? ' (' + reason + ')' : ''));
+}
+
+function roadHeroRestore() {
+    const img = document.getElementById('road-hero-img');
+    const body = document.getElementById('road-hero-body');
+    if (body) body.classList.remove('is-missing');
+    if (img) {
+        img.hidden = false;
+        if (!img.getAttribute('src')) img.setAttribute('src', ROAD_IMG.hero);
+    }
+}
+
 function roadPreload() {
+    if (road.assetsPromise) return road.assetsPromise;
     const urls = [ROAD_IMG.hero].concat(ROAD_IMG.cars);
+    road.assets = { total: urls.length, done: 0, failed: [] };
+    roadRenderDebug();
     const jobs = urls.map(url => new Promise(resolve => {
-        if (road.images[url]) return resolve();
+        if (road.images[url]) {
+            road.assets.done += 1;
+            return resolve({ url, ok: true });
+        }
         const img = new Image();
-        img.onload = () => { road.images[url] = img; resolve(); };
-        img.onerror = () => resolve();
+        const finish = ok => {
+            if (ok) road.images[url] = img;
+            else road.assets.failed.push(url);
+            road.assets.done += 1;
+            roadRenderDebug();
+            resolve({ url, ok });
+        };
+        img.onload = () => finish(true);
+        img.onerror = () => finish(false);
+        // Страховка от «зависшей» загрузки: WebView иногда не присылает ни
+        // onload, ни onerror. Через 6 секунд считаем картинку не пришедшей.
+        setTimeout(() => finish(false), 6000);
         img.src = url;
     }));
-    return Promise.all(jobs);
+    road.assetsPromise = Promise.allSettled(jobs).then(results => {
+        const failedHero = results.some(r => r && r.value && r.value.url === ROAD_IMG.hero && r.value.ok === false);
+        if (failedHero) roadHeroFallback('404/ошибка');
+        return results;
+    });
+    return road.assetsPromise;
 }
 
 function roadLayout() {
@@ -9210,6 +9326,14 @@ function roadDifficultyConfig(id) {
     return road.config.find(item => item.id === id) || road.config[0] || null;
 }
 
+// Задача 131: у сложностей разная длина таблицы (Хардкор — 10 полос,
+// Лёгкая — 12). Клиент берёт лимит из конфига сервера, а не из общего числа.
+function roadStepsFor(id) {
+    const cfg = roadDifficultyConfig(id || road.difficulty);
+    const steps = roadNumber(cfg && cfg.steps);
+    return steps > 0 ? steps : road.maxSteps;
+}
+
 function roadMultiplierAt(lane) {
     const cfg = roadDifficultyConfig(road.difficulty);
     if (!cfg || !Array.isArray(cfg.multipliers)) return 1;
@@ -9242,7 +9366,7 @@ function roadRenderField(force) {
         // вообще доступен.
         laneEl.classList.toggle('is-next',
             !dead && road.round && road.round.status === 'active'
-            && index === step + 1 && step < road.maxSteps);
+            && index === step + 1 && step < roadStepsFor());
     });
 }
 
@@ -9269,6 +9393,9 @@ function roadBuildDifficulty() {
 function roadPickDifficulty(id) {
     if (roadIsBusy() || (road.round && road.round.status === 'active')) return;
     road.difficulty = id;
+    // У сложностей разная длина таблицы — поле подстраивается под неё.
+    roadBuildField();
+    roadRenderField(true);
     document.querySelectorAll('#road-diff button').forEach(btn => {
         btn.classList.toggle('active', btn.dataset.diff === id);
     });
@@ -9414,7 +9541,7 @@ function roadUpdateButtons() {
         // На время запроса/анимации кнопку НЕ выключаем: иначе тап просто
         // пропадает (disabled не получает кликов) и игрок думает, что «не
         // шагает». Нажатие во время анимации встаёт в очередь.
-        stepBtn.disabled = !road.available || !active || step >= road.maxSteps;
+        stepBtn.disabled = !road.available || !active || step >= roadStepsFor();
         stepBtn.classList.toggle('is-waiting', busy && active);
         stepBtn.textContent = busy && active ? '…' : '→ Шаг';
     }
@@ -9425,6 +9552,26 @@ function roadUpdateButtons() {
     }
     const startBtn = document.getElementById('road-start');
     if (startBtn) startBtn.disabled = busy || !road.available;
+    roadRenderDebug();
+}
+
+// Задача 131: страховка от «серая кнопка навсегда». Любая ветка кода, которая
+// забыла снять busy или выключила кнопку и не вернула её, лечится этим сторожем:
+// раз в секунду, пока экран игры открыт, состояние кнопок пересобирается из
+// фактического state. Стоит один вызов в секунду — на телефоне незаметно.
+function roadStartButtonWatch() {
+    if (road.buttonTimer) return;
+    road.buttonTimer = setInterval(() => {
+        if (!roadScreenActive()) { roadStopButtonWatch(); return; }
+        if (document.visibilityState === 'hidden') return;
+        try { roadUpdateButtons(); } catch (e) { /* вёрстка ещё не готова */ }
+    }, 1000);
+}
+
+function roadStopButtonWatch() {
+    if (!road.buttonTimer) return;
+    clearInterval(road.buttonTimer);
+    road.buttonTimer = 0;
 }
 
 function roadBadge(text, lose) {
@@ -9572,10 +9719,16 @@ async function roadStartRound(silent) {
         // Сервер списал ставку, но раунд не отдал (RLS / service key / миграция).
         // Раньше здесь рисовалась панель раунда с «Забрать 0» — и игра казалась
         // сломанной. Теперь честно говорим и перечитываем состояние.
+        // Задача 131: ЗДЕСЬ ЖЕ клиент запирал кнопки. busy выставили выше, а
+        // этот return уходил мимо finally — и «Начать игру» оставалась серой
+        // навсегда (roadIsBusy() снимает флаг только когда его кто-то вызовет,
+        // а перерисовки кнопок больше не было). Именно это заказчик и видел.
         // eslint-disable-next-line no-console
         console.warn('[road] старт без раунда в ответе', data);
+        roadSetBusy(false);
         roadShowBetPanel();
         roadRenderField();
+        roadLastError('Старт без раунда: сервер не прочитал раунд (RLS / service key / миграция)');
         roadAlert('Раунд не открылся на сервере — обновляю…');
         setTimeout(() => { roadSyncRound(); }, 60);
         return false;
@@ -9636,7 +9789,7 @@ function roadFlushQueuedStep() {
     road.queuedStep = false;
     if (road.auto.running) return;
     if (!road.round || road.round.status !== 'active') return;
-    if (roadNumber(road.round.step) >= road.maxSteps) return;
+    if (roadNumber(road.round.step) >= roadStepsFor()) return;
     roadStep();
 }
 
@@ -9670,7 +9823,7 @@ async function roadStep() {
         roadSyncRound();
         return false;
     }
-    if (roadNumber(road.round.step) >= road.maxSteps) {
+    if (roadNumber(road.round.step) >= roadStepsFor()) {
         roadAlert('Это последняя полоса — забери выигрыш');
         return false;
     }
@@ -9933,13 +10086,18 @@ function roadAutoRounds(count, el) {
 async function roadRunAuto() {
     if (road.auto.running || roadIsBusy()) return;
     if (!road.available) { roadAlert(roadSoonText()); return; }
+    // Задача 131: у каждого запуска свой номер. Раньше после «Остановить авто»
+    // уже начатый цикл доживал до конца и через полторы секунды обнулял
+    // road.round — то есть закрывал раунд, который игрок только что начал
+    // вручную. Теперь старый цикл выходит, ничего не трогая.
+    const myRun = ++road.auto.runId;
     road.auto.running = true;
     road.auto.played = 0;
     road.auto.done = 0;
     roadAutoCaption();
     roadShowAutoPanel();
     let empty = 0;
-    while (road.auto.running && road.auto.done < road.auto.rounds) {
+    while (road.auto.running && road.auto.runId === myRun && road.auto.done < road.auto.rounds) {
         road.auto.played += 1;
         roadAutoCaption();
         let started = false;
@@ -9948,6 +10106,7 @@ async function roadRunAuto() {
         } catch (e) {
             started = false;
         }
+        if (road.auto.runId !== myRun) break;   // авто остановили во время запроса
         if (!started) {
             // Если раунд всё-таки есть (ACTIVE_ROUND) — не сдаёмся, а играем его.
             if (road.round && road.round.status === 'active') {
@@ -9972,8 +10131,10 @@ async function roadRunAuto() {
         }
         if (alive && road.round && road.round.status === 'active') {
             await roadSleep(300);
+            if (road.auto.runId !== myRun) break;
             try { await roadCashout(true); } catch (e) { /* покажем тост внутри */ }
         }
+        if (road.auto.runId !== myRun) break;
         road.auto.done += 1;
         roadAutoCaption();
         // Нехватка баланса — единственное, что останавливает авто само.
@@ -9983,7 +10144,9 @@ async function roadRunAuto() {
         roadHeroReset();
         roadRenderField();
     }
-    roadStopAuto();
+    // Останавливаем панель только если это всё ещё наш запуск: иначе новый
+    // авто уже стартовал, и сбрасывать его нельзя.
+    if (road.auto.runId === myRun) roadStopAuto();
 }
 
 function roadAutoCaption() {
@@ -9995,6 +10158,8 @@ function roadAutoCaption() {
 }
 
 function roadStopAuto() {
+    // Новый номер запуска: все «хвосты» прежнего цикла после этого молчат.
+    road.auto.runId += 1;
     road.auto.running = false;
     road.auto.played = 0;
     road.auto.done = 0;

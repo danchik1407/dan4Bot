@@ -67,8 +67,11 @@ def main() -> int:
 
     # На дороге рисуются ровно те машины, что перечислены в ROAD_IMG.cars.
     app = open(os.path.join(ROOT, "miniapp", "app.js"), encoding="utf-8").read()
-    start = app.index("const ROAD_IMG = {")
-    block = app[start:app.index("};", start)]
+    # Задача 131: ROAD_IMG собирается функцией (добавились версии ?v=131),
+    # поэтому ищем не «const ROAD_IMG = {», а блок целиком до закрывающей «})();».
+    marker = "const ROAD_IMG = (() => {"
+    start = app.index(marker if marker in app else "const ROAD_IMG = {")
+    block = app[start:app.index("})();" if marker in app else "};", start)]
     listed = [name for name in ("gray", "black", "blue", "red") if f"road/{name}.webp" in block]
     check("все четыре машины перечислены в ROAD_IMG", len(listed) == 4, listed)
     check("герой на месте", "road/hero.webp" in block)
