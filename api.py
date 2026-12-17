@@ -91,7 +91,7 @@ async def _http_json(url, method: str = "GET", params=None, payload=None, timeou
 
 
 # Номер сборки: по нему из /api/health видно, что на сервисе НЕ старый код.
-API_BUILD = "2026-12-17-task137-preview-polish-pocket-withdraw"
+API_BUILD = "2026-12-17-task138-snowflakes-sync-case-anim"
 
 # Момент старта процесса. По нему видно, что сервис только что «проснулся»:
 # Render на бесплатном тарифе усыпляет Web Service через 15 минут без входящих
@@ -1260,12 +1260,44 @@ _SNOW_CACHE: dict = {}           # user_id -> (value, at)
 SNOW_CACHE_TTL = 20.0
 
 
-def snowflakes_count(user_id, fresh: bool = False) -> int:
-    """Сколько снежинок у игрока. Ошибка базы — 0, игра не должна падать.
+def _inv_snow_extract(inv) -> int:
+    """Извлечь счётчик снежинок из токенов `snow:<N>` в users.inventory."""
+    best = 0
+    for entry in (inv or []):
+        if isinstance(entry, str) and entry.startswith("snow:"):
+            val = _safe_int(entry[5:], 0)
+            if val > best:
+                best = val
+    return best
 
-    fresh=True — читать базу, минуя кэш. Нужно при начислении: кэш на 20 секунд
-    отдавал устаревшее число, и запись затирала накопленное (задача 96).
-    """
+
+def _inv_snow_read(uid: int) -> int:
+    try:
+        row = _db_user(str(uid))
+        if row:
+            return _inv_snow_extract(parse_inventory(row.get("inventory")))
+    except Exception:  # noqa: BLE001
+        pass
+    return 0
+
+
+def _inv_snow_write(uid: int, total: int) -> bool:
+    """Зеркалим счётчик снежинок в users.inventory (`snow:<N>`), чтобы бот и аппка
+    всегда видели одно число даже при ограничениях RLS на таблице snowflakes."""
+    try:
+        row = _db_user(str(uid))
+        if not row:
+            return False
+        inv = parse_inventory(row.get("inventory"))
+        cleaned = [e for e in inv if not (isinstance(e, str) and e.startswith("snow:"))]
+        cleaned.append(f"snow:{max(0, int(total))}")
+        return bool(_db_update_user(str(uid), inventory=json.dumps(cleaned, ensure_ascii=False)))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def snowflakes_count(user_id, fresh: bool = False) -> int:
+    """Сколько снежинок у игрока (читаем и таблицу snowflakes, и зеркало в users.inventory)."""
     uid = _safe_int(user_id, None)
     if uid is None:
         return 0
@@ -1273,32 +1305,22 @@ def snowflakes_count(user_id, fresh: bool = False) -> int:
     cached = _SNOW_CACHE.get(int(uid))
     if not fresh and cached and (now - cached[1]) < SNOW_CACHE_TTL:
         return int(cached[0])
-    value = int(cached[0]) if cached else 0
+    table_val = 0
     try:
         rows = (supabase.table(SNOWFLAKES_TABLE).select("count")
                 .eq("user_id", int(uid)).limit(1).execute().data) or []
         if rows:
-            value = _safe_int(rows[0].get("count"), 0)
-    except Exception:  # noqa: BLE001 — таблицы нет: просто ноль
+            table_val = _safe_int(rows[0].get("count"), 0)
+    except Exception:  # noqa: BLE001 — таблицы нет или RLS
         pass
+    inv_val = _inv_snow_read(int(uid))
+    value = max(table_val, inv_val, int(cached[0]) if (cached and not fresh) else 0)
     _SNOW_CACHE[int(uid)] = (value, now)
     return value
 
 
 def snowflakes_add(user_id, amount) -> dict:
-    """Прибавить пойманные снежинки.
-
-    Возвращает {"count": итог у игрока, "saved": записалось ли в базу,
-    "added": сколько приняли, "stored": сколько РЕАЛЬНО в базе}.
-
-    Задача 96 — «перезагружаю, баланс обнуляется». Причина была в том, что
-    итог считался от КЭША (`current = snowflakes_count(uid)`, кэш на 20 с):
-    если в базе уже 40, а кэш помнил 0, то 0 + 5 = 5 — и запись ЗАТИРАЛА
-    накопленное, а не прибавляла. Теперь число берём атомарно из базы через
-    RPC `snowflakes_add` (count = count + p_amount) и читаем обратно реальное
-    `stored`. Если функции нет (миграция не применена) — старый путь, но с
-    чтением актуального значения и без доверия кэшу.
-    """
+    """Прибавить пойманные снежинки (пишем в таблицу snowflakes И зеркалим в users.inventory)."""
     uid = _safe_int(user_id, None)
     if uid is None:
         return {"count": 0, "saved": False, "added": 0, "stored": 0}
@@ -1307,36 +1329,57 @@ def snowflakes_add(user_id, amount) -> dict:
         value = snowflakes_count(uid, fresh=True)
         return {"count": value, "saved": True, "added": 0, "stored": value}
 
-    # 1) Атомарное прибавление в базе (нет гонок и нет «затирания» кэшем).
+    table_saved = False
+    table_total = None
+
+    # 1) Атомарное прибавление в базе через RPC (если миграция применена).
     try:
         rows = supabase.rpc(SNOWFLAKES_ADD_RPC, {
             "p_user_id": int(uid), "p_amount": int(add)}).execute().data or []
         if rows:
-            value = _safe_int(rows[0].get("count") if isinstance(rows[0], dict)
-                              else rows[0], None)
-        else:
-            value = None
-        if value is not None:
-            _SNOW_CACHE[int(uid)] = (int(value), time.time())
-            return {"count": int(value), "saved": True, "added": add,
-                    "stored": int(value)}
-    except Exception:  # noqa: BLE001 — функции нет: работаем по-старому
+            val = _safe_int(rows[0].get("count") if isinstance(rows[0], dict)
+                            else rows[0], None)
+            if val is not None:
+                table_saved = True
+                table_total = int(val)
+    except Exception:  # noqa: BLE001
         logger.debug("снежинки: RPC %s недоступна (user_id=%s)",
                      SNOWFLAKES_ADD_RPC, uid, exc_info=True)
 
-    # 2) Запасной путь без RPC: читаем актуальное ЗНАЧЕНИЕ ИЗ БАЗЫ (не из кэша)
-    #    и пишем сумму. Кэш здесь не источник истины — именно он и обнулял.
-    current = snowflakes_count(uid, fresh=True)
-    total = current + add
-    try:
-        supabase.table(SNOWFLAKES_TABLE).upsert(
-            {"user_id": int(uid), "count": int(total),
-             "updated_at": _now_iso()}, on_conflict="user_id").execute()
-        _SNOW_CACHE[int(uid)] = (total, time.time())
-    except Exception:  # noqa: BLE001 — нет миграции: не ломаем игру
-        logger.debug("снежинки не записались (user_id=%s)", uid, exc_info=True)
-        return {"count": current, "saved": False, "added": 0, "stored": current}
-    return {"count": total, "saved": True, "added": add, "stored": total}
+    # 2) Запасной путь через таблицу snowflakes, если RPC недоступна.
+    inv_before = _inv_snow_read(int(uid))
+    if not table_saved:
+        cur = max(snowflakes_count(uid, fresh=True), inv_before)
+        cand = cur + add
+        try:
+            supabase.table(SNOWFLAKES_TABLE).upsert(
+                {"user_id": int(uid), "count": int(cand),
+                 "updated_at": _now_iso()}, on_conflict="user_id").execute()
+            table_saved = True
+            table_total = cand
+        except Exception:  # noqa: BLE001
+            logger.debug("снежинки: таблица недоступна, сохраняем в users.inventory (user_id=%s)", uid)
+
+    total = max(
+        int(table_total) if table_total is not None else 0,
+        inv_before + add,
+    )
+    inv_saved = _inv_snow_write(int(uid), total)
+    # Если таблица отставала от зеркала в inventory — подтягиваем и её.
+    if table_saved and table_total is not None and total > table_total:
+        try:
+            supabase.table(SNOWFLAKES_TABLE).upsert(
+                {"user_id": int(uid), "count": int(total),
+                 "updated_at": _now_iso()}, on_conflict="user_id").execute()
+        except Exception:
+            pass
+
+    saved = bool(table_saved or inv_saved)
+    if saved:
+        _SNOW_CACHE[int(uid)] = (int(total), time.time())
+        return {"count": int(total), "saved": True, "added": add, "stored": int(total)}
+    cur = snowflakes_count(uid, fresh=True)
+    return {"count": cur, "saved": False, "added": 0, "stored": cur}
 
 
 def _username_by_id(user_id) -> str:
@@ -1545,21 +1588,41 @@ def board_players_meta(uids) -> dict:
 
 
 def snowflakes_top(limit: int = 10) -> list:
-    """Топ по собранным снежинкам — «потом показывать, кто сколько насобирал»."""
+    """Топ по собранным снежинкам (объединяем таблицу snowflakes и зеркало в users.inventory)."""
+    by_uid: dict[int, int] = {}
+    names: dict[int, str] = {}
     try:
         rows = (supabase.table(SNOWFLAKES_TABLE).select("user_id, count")
-                .order("count", desc=True).limit(max(1, int(limit))).execute().data) or []
+                .order("count", desc=True).limit(max(50, int(limit) * 3)).execute().data) or []
+        for row in rows:
+            uid = _safe_int(row.get("user_id"), 0)
+            if not uid or uid in ADMIN_IDS:
+                continue
+            by_uid[uid] = max(by_uid.get(uid, 0), _safe_int(row.get("count"), 0))
     except Exception:  # noqa: BLE001
-        return []
+        pass
+    try:
+        urows = (supabase.table("users").select("user_id, username, inventory")
+                 .limit(2000).execute().data) or []
+        for row in urows:
+            uid = _safe_int(row.get("user_id"), 0)
+            if not uid or uid in ADMIN_IDS:
+                continue
+            cnt = _inv_snow_extract(parse_inventory(row.get("inventory")))
+            if cnt > 0:
+                by_uid[uid] = max(by_uid.get(uid, 0), cnt)
+                if row.get("username"):
+                    names[uid] = str(row.get("username"))
+    except Exception:  # noqa: BLE001
+        pass
+    ranked = sorted(((uid, cnt) for uid, cnt in by_uid.items() if cnt > 0),
+                    key=lambda item: item[1], reverse=True)[:max(1, int(limit))]
     out = []
-    for place, row in enumerate(rows, start=1):
-        uid = _safe_int(row.get("user_id"), 0)
-        if not uid or uid in ADMIN_IDS:
-            continue
+    for place, (uid, cnt) in enumerate(ranked, start=1):
         out.append({"place": place, "user_id": uid,
-                    "username": _username_by_id(uid),
-                    "count": _safe_int(row.get("count"), 0)})
-    return out[:limit]
+                    "username": names.get(uid) or _username_by_id(uid),
+                    "count": cnt})
+    return out
 
 
 # Задача 89: новогоднее оформление аппки. Админ включает его кнопкой в

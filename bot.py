@@ -2321,7 +2321,7 @@ async def cmd_pocket(message: Message):
     if love_line: text += love_line
     # Задача 93: снежинки видны и в кармане бота — та же коллекция, что в аппке.
     # Это декор: передавать/покупать/обменивать нельзя, поэтому просто число.
-    snow = await asyncio.to_thread(_snowflakes_count_sync, target.id)
+    snow = await asyncio.to_thread(_snowflakes_count_sync, target.id, inv)
     if snow > 0 or is_snow_decor_enabled():
         text += f"❄️ Снежинки: <b>{snow}</b>\n"
     inventory_lines = []
@@ -2339,27 +2339,45 @@ async def cmd_pocket(message: Message):
 SNOWFLAKES_TABLE = "snowflakes"
 
 
-def _snowflakes_count_sync(user_id) -> int:
-    """Сколько снежинок у игрока (та же таблица, что пишет api.py).
+def _snowflakes_from_inv(inv) -> int:
+    best = 0
+    for entry in (inv or []):
+        if isinstance(entry, str) and entry.startswith("snow:"):
+            try:
+                val = int(entry[5:])
+                if val > best:
+                    best = val
+            except (TypeError, ValueError):
+                pass
+    return best
 
-    Задача 93: заказчик просил показывать коллекцию и в кармане бота. Ошибка
-    базы/нет миграции — 0: карман должен открываться всегда.
-    """
+
+def _snowflakes_count_sync(user_id, inv=None) -> int:
+    """Сколько снежинок у игрока (читаем и таблицу snowflakes, и зеркало snow:<N> в users.inventory)."""
     try:
         uid = int(user_id)
     except (TypeError, ValueError):
         return 0
+    table_val = 0
     try:
         rows = (supabase.table(SNOWFLAKES_TABLE).select("count")
                 .eq("user_id", uid).limit(1).execute().data) or []
-    except Exception:  # noqa: BLE001 — нет таблицы: просто ноль
-        return 0
-    if not rows:
-        return 0
-    try:
-        return max(0, int(rows[0].get("count") or 0))
-    except (TypeError, ValueError):
-        return 0
+        if rows:
+            table_val = max(0, int(rows[0].get("count") or 0))
+    except Exception:  # noqa: BLE001 — нет таблицы или RLS
+        pass
+    inv_val = _snowflakes_from_inv(inv) if inv is not None else 0
+    if inv is None:
+        try:
+            urows = (supabase.table("users").select("inventory")
+                     .eq("user_id", uid).execute().data) or []
+            for r in urows:
+                v = _snowflakes_from_inv(parse_inventory(r.get("inventory")))
+                if v > inv_val:
+                    inv_val = v
+        except Exception:  # noqa: BLE001
+            pass
+    return max(table_val, inv_val)
 
 
 def is_snow_decor_enabled() -> bool:
@@ -6196,7 +6214,7 @@ def _aura_profile_sync(uid: int) -> dict:
     except Exception:  # noqa: BLE001 — таблицы может не быть
         pass
     try:
-        data["snowflakes"] = _snowflakes_count_sync(int(uid))
+        data["snowflakes"] = _snowflakes_count_sync(int(uid), data.get("inventory"))
     except Exception:  # noqa: BLE001
         data["snowflakes"] = 0
     try:

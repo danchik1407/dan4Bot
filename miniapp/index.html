@@ -12,7 +12,7 @@
     <meta http-equiv="Pragma" content="no-cache">
     <meta http-equiv="Expires" content="0">
     <title>AURA GAME</title>
-    <link rel="stylesheet" href="style.css?v=aura-137">
+    <link rel="stylesheet" href="style.css?v=aura-138">
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
 </head>
 <body>
@@ -469,11 +469,11 @@
             </div>
         </section>
 
-        <!-- Открытие кейса AG: возвращена анимация (тряска → лучи/вспышка/волна/осколки),
-             после чего сразу показывается ОДИН крупный приз (капсула или монета,
-             при пустом исходе — монета с нулём). Внутри окна только кнопка «Забрать». -->
-        <div class="case-modal" id="case-modal" aria-hidden="true">
-            <div class="case-modal-card">
+        <!-- Открытие кейса AG: анимация (тряска → лучи/вспышка/волна/осколки),
+             после чего сразу показывается ОДИН крупный приз и через 2 секунды
+             автоматически начисляется и закрывается (без кнопки «Забрать»). -->
+        <div class="case-modal" id="case-modal" aria-hidden="true" onclick="if (event.target === this && !caseOpening) closeCaseModal()">
+            <div class="case-modal-card" id="case-modal-card">
                 <div class="case-stage" id="case-stage">
                     <div class="case-glow"></div>
                     <div class="case-rays" aria-hidden="true"></div>
@@ -483,9 +483,6 @@
                     <div class="case-shards" id="case-shards" aria-hidden="true"></div>
                 </div>
                 <div class="case-result" id="case-result"></div>
-                <div class="case-modal-actions">
-                    <button class="ghost-btn" id="case-close-btn" onclick="closeCaseModal()">Забрать</button>
-                </div>
             </div>
         </div>
 
@@ -1413,6 +1410,6 @@
          маленькой кнопкой ⚙️ рядом с ником в шапке (см. #admin-gear). -->
     </nav>
 
-    <script src="app.js?v=aura-137" defer></script>
+    <script src="app.js?v=aura-138" defer></script>
 </body>
 </html>

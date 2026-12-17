@@ -3751,7 +3751,7 @@ function caseSpawnShards() {
     if (!box) return;
     const icons = ['💊', 'coin', '💎', '♦️', '⚱️', '🌌'];
     box.innerHTML = '';
-    for (let i = 0; i < 14; i++) {
+    for (let i = 0; i < 16; i++) {
         const el = document.createElement('span');
         const icon = icons[i % icons.length];
         if (icon === 'coin') {
@@ -3763,9 +3763,12 @@ function caseSpawnShards() {
         } else {
             el.textContent = icon;
         }
-        el.style.setProperty('--x', `${(Math.random() * 2 - 1) * 120}px`);
-        el.style.setProperty('--r', `${(Math.random() * 2 - 1) * 360}deg`);
-        el.style.setProperty('--d', `${Math.random() * 0.25}s`);
+        const angle = (Math.PI * 2 * i) / 16 + (Math.random() - 0.5) * 0.35;
+        const dist = 75 + Math.random() * 65;
+        el.style.setProperty('--x', `${Math.round(Math.cos(angle) * dist)}px`);
+        el.style.setProperty('--y', `${Math.round(Math.sin(angle) * dist + 28)}px`);
+        el.style.setProperty('--r', `${Math.round((Math.random() * 2 - 1) * 320)}deg`);
+        el.style.setProperty('--d', `${(Math.random() * 0.14).toFixed(2)}s`);
         box.appendChild(el);
     }
 }
@@ -3809,16 +3812,41 @@ async function loadCaseInfo(force) {
     return caseInfo;
 }
 
+let caseAutoCloseTimer = 0;
+let casePendingReward = null;
+
+function caseApplyPendingReward() {
+    if (!casePendingReward) return;
+    const pending = casePendingReward;
+    casePendingReward = null;
+    if (Number.isFinite(pending.newBalance)) {
+        balance = pending.newBalance;
+        balanceKnown = true;
+    }
+    if (Array.isArray(pending.inventory)) {
+        inventory = pending.inventory;
+    }
+    updateUI();
+}
+
 function closeCaseModal() {
+    if (caseAutoCloseTimer) {
+        clearTimeout(caseAutoCloseTimer);
+        caseAutoCloseTimer = 0;
+    }
+    caseApplyPendingReward();
     const modal = document.getElementById('case-modal');
+    const card = document.getElementById('case-modal-card');
     const stage = document.getElementById('case-stage');
     const result = document.getElementById('case-result');
     const shards = document.getElementById('case-shards');
     if (modal) { modal.classList.remove('show'); modal.setAttribute('aria-hidden', 'true'); }
+    if (card) card.classList.remove('is-revealed');
     if (stage) stage.classList.remove('is-shaking', 'is-burst');
     if (shards) shards.innerHTML = '';
     if (result) { result.classList.remove('show'); result.innerHTML = ''; }
     caseOpening = false;
+    caseSetOpenBusy(false);
 }
 
 // Блокируем кнопку «Открыть» на время запроса: двойной тап не должен улетать
@@ -3836,13 +3864,27 @@ async function openAgCase() {
     if (balanceKnown && balance < price) {
         return tg.showAlert(`Кейс стоит ${price} коинов, у вас ${balance}. Не хватает ${price - balance}`);
     }
+    if (caseAutoCloseTimer) {
+        clearTimeout(caseAutoCloseTimer);
+        caseAutoCloseTimer = 0;
+    }
+    caseApplyPendingReward();
+
     const modal = document.getElementById('case-modal');
+    const card = document.getElementById('case-modal-card');
     const stage = document.getElementById('case-stage');
     const result = document.getElementById('case-result');
+    const shards = document.getElementById('case-shards');
     caseOpening = true;
     caseSetOpenBusy(true);
+    if (card) card.classList.remove('is-revealed');
+    if (shards) shards.innerHTML = '';
     if (result) { result.classList.remove('show'); result.innerHTML = ''; }
-    if (stage) { stage.classList.remove('is-burst'); stage.classList.add('is-shaking'); }
+    if (stage) {
+        stage.classList.remove('is-burst', 'is-shaking');
+        void stage.offsetWidth;
+        stage.classList.add('is-shaking');
+    }
     if (modal) { modal.classList.add('show'); modal.setAttribute('aria-hidden', 'false'); }
     playSound('click');
 
@@ -3861,12 +3903,13 @@ async function openAgCase() {
         errorText = 'Ошибка соединения';
     }
 
-    // Возвращённая анимация открытия: тряска кейса → вспышка/лучи/волна + осколки → показ 1 приза.
-    await caseWait(820 - (Date.now() - started));
+    // Фаза 1: заряд и тряска кейса (~880 мс) → Фаза 2: вспышка/лучи/волна + разлёт осколков (~520 мс).
+    await caseWait(880 - (Date.now() - started));
     if (stage) { stage.classList.remove('is-shaking'); stage.classList.add('is-burst'); }
 
     if (errorText) {
         if (stage) stage.classList.remove('is-burst');
+        if (card) card.classList.add('is-revealed');
         if (result) {
             result.innerHTML = `<div class="case-result-title">Не вышло</div>`
                 + `<div class="case-error">${errorText}</div>`;
@@ -3874,27 +3917,33 @@ async function openAgCase() {
         }
         caseOpening = false;
         caseSetOpenBusy(false);
+        caseAutoCloseTimer = setTimeout(() => { closeCaseModal(); }, 2200);
         return;
     }
 
     caseSpawnShards();
-    await caseWait(300);
+    await caseWait(520);
 
-    // Приз уже начислен сервером в момент открытия — «Забрать» ничего не
-    // начисляет, оно только закрывает окно.
+    // Фаза 3: плавно схлопываем пустую сцену и показываем выпавший приз;
+    // через 2 секунды автоматически обновляем баланс/инвентарь и закрываем окно.
     const newBalance = Number(data && data.new_balance);
-    if (Number.isFinite(newBalance)) { balance = newBalance; balanceKnown = true; }
-    if (data && Array.isArray(data.inventory)) inventory = data.inventory;
-    updateUI();
+    casePendingReward = {
+        newBalance: Number.isFinite(newBalance) ? newBalance : NaN,
+        inventory: (data && Array.isArray(data.inventory)) ? data.inventory : null
+    };
     playSound('win');
 
+    if (card) card.classList.add('is-revealed');
     if (result) {
         result.innerHTML = `<div class="case-result-title">Выпало</div>`
-            + caseOnePrizeHtml(data);
+            + caseOnePrizeHtml(data)
+            + `<div class="case-auto-bar" aria-hidden="true"><i></i></div>`;
         result.classList.add('show');
     }
     caseOpening = false;
-    caseSetOpenBusy(false);
+    caseAutoCloseTimer = setTimeout(() => {
+        closeCaseModal();
+    }, 2000);
 }
 
 

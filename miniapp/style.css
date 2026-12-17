@@ -254,62 +254,88 @@ main { padding: 0 16px; }
 
 /* ---------- Оверлей открытия кейса ---------- */
 .case-modal { position: fixed; inset: 0; z-index: 1200; display: none; align-items: center; justify-content: center;
-    padding: 18px; background: rgba(3, 7, 14, 0.84); }
+    padding: 18px; background: rgba(3, 7, 14, 0.84); backdrop-filter: blur(4px); }
 .case-modal.show { display: flex; }
-.case-modal-card { width: 100%; max-width: 360px; padding: 14px; border-radius: 22px; text-align: center;
-    border: 1px solid rgba(90, 170, 255, 0.42); background: linear-gradient(180deg, #111c31, #070c16);
-    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6); }
-.case-stage { position: relative; height: 188px; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+.case-modal-card { width: 100%; max-width: 340px; padding: 18px 16px; border-radius: 22px; text-align: center;
+    border: 1px solid rgba(90, 170, 255, 0.45); background: linear-gradient(180deg, #111c31, #070c16);
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65), 0 0 32px rgba(59, 130, 246, 0.16);
+    transition: padding 0.28s ease; }
+.case-stage { position: relative; height: 204px; display: flex; align-items: center; justify-content: center;
+    overflow: hidden; transition: height 0.32s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.25s ease; }
+.case-modal-card.is-revealed .case-stage { height: 0; opacity: 0; pointer-events: none; }
 .case-glow { position: absolute; inset: 8% 10%; border-radius: 50%; opacity: 0.55;
-    background: radial-gradient(circle, rgba(86, 176, 255, 0.75), rgba(86, 176, 255, 0) 68%); }
-.case-stage-art { position: relative; width: 74%; max-width: 250px; filter: drop-shadow(0 14px 26px rgba(0, 0, 0, 0.55)); }
-.case-flash { position: absolute; inset: 0; background: #fff; opacity: 0; pointer-events: none; }
-.case-rays { position: absolute; inset: -30%; border-radius: 50%; opacity: 0; pointer-events: none;
+    background: radial-gradient(circle, rgba(86, 176, 255, 0.8), rgba(86, 176, 255, 0) 68%);
+    transition: opacity 0.25s ease, transform 0.25s ease; }
+.case-stage-art { position: relative; width: 74%; max-width: 240px; will-change: transform, filter;
+    filter: drop-shadow(0 14px 26px rgba(0, 0, 0, 0.55)); }
+.case-flash { position: absolute; inset: 0; background: radial-gradient(circle, #ffffff 10%, rgba(160, 220, 255, 0.85) 65%, transparent 100%);
+    opacity: 0; pointer-events: none; }
+.case-rays { position: absolute; inset: -34%; border-radius: 50%; opacity: 0; pointer-events: none;
     background: repeating-conic-gradient(from 0deg,
-        rgba(140, 205, 255, 0.55) 0deg 4deg, rgba(140, 205, 255, 0) 4deg 30deg);
-    -webkit-mask-image: radial-gradient(circle, #000 20%, transparent 72%);
-    mask-image: radial-gradient(circle, #000 20%, transparent 72%); }
+        rgba(140, 205, 255, 0.62) 0deg 5deg, rgba(140, 205, 255, 0) 5deg 30deg);
+    -webkit-mask-image: radial-gradient(circle, #000 18%, transparent 72%);
+    mask-image: radial-gradient(circle, #000 18%, transparent 72%); }
 .case-wave { position: absolute; left: 50%; top: 50%; width: 64px; height: 64px; margin: -32px 0 0 -32px;
-    border-radius: 50%; border: 2px solid rgba(160, 215, 255, 0.9); opacity: 0; pointer-events: none; }
+    border-radius: 50%; border: 2.5px solid rgba(160, 220, 255, 0.95); opacity: 0; pointer-events: none;
+    box-shadow: 0 0 18px rgba(100, 190, 255, 0.8); }
 .case-shards { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
-.case-shards span { position: absolute; left: 50%; top: 42%; font-size: 18px; opacity: 0;
-    animation: caseFall 1.15s ease-out forwards; animation-delay: var(--d, 0s); }
+.case-shards span { position: absolute; left: 50%; top: 44%; font-size: 18px; opacity: 0;
+    animation: caseFall 1.05s ease-out forwards; animation-delay: var(--d, 0s); }
 
 @keyframes caseShake {
-    0%, 100% { transform: rotate(0) scale(1); }
-    12% { transform: rotate(-3.5deg) scale(1.03); }
-    26% { transform: rotate(3.5deg) scale(1.04); }
-    40% { transform: rotate(-4.5deg) scale(1.06); }
-    55% { transform: rotate(4.5deg) scale(1.08); }
-    70% { transform: rotate(-3deg) scale(1.11); }
-    85% { transform: rotate(3deg) scale(1.14); }
+    0% { transform: rotate(0) scale(1); filter: drop-shadow(0 14px 26px rgba(0, 0, 0, 0.55)); }
+    12% { transform: rotate(-5deg) scale(1.03); }
+    24% { transform: rotate(5deg) scale(1.05); }
+    36% { transform: rotate(-6.5deg) scale(1.07); }
+    50% { transform: rotate(6.5deg) scale(1.1); filter: drop-shadow(0 0 22px rgba(96, 185, 255, 0.75)); }
+    64% { transform: rotate(-7.5deg) scale(1.13); }
+    78% { transform: rotate(7.5deg) scale(1.16); filter: drop-shadow(0 0 30px rgba(160, 220, 255, 0.95)); }
+    90% { transform: rotate(-4deg) scale(1.19); }
+    100% { transform: rotate(0) scale(1.22); filter: drop-shadow(0 0 34px rgba(255, 255, 255, 0.95)); }
 }
-@keyframes caseBurst { 0% { opacity: 0; } 25% { opacity: 0.95; } 100% { opacity: 0; } }
-@keyframes caseOpenOut { from { transform: scale(1.14); opacity: 1; } to { transform: scale(0.55); opacity: 0; } }
+@keyframes caseChargeGlow {
+    0% { opacity: 0.45; transform: scale(0.86); }
+    65% { opacity: 0.85; transform: scale(1.08); }
+    100% { opacity: 1; transform: scale(1.22); }
+}
+@keyframes caseChargeRays {
+    0% { opacity: 0; transform: scale(0.6) rotate(0deg); }
+    40% { opacity: 0.45; }
+    100% { opacity: 0.78; transform: scale(1.04) rotate(55deg); }
+}
+@keyframes caseBurst { 0% { opacity: 0; } 22% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes caseOpenOut {
+    0% { transform: scale(1.22); opacity: 1; filter: brightness(1.4); }
+    35% { transform: scale(1.36); opacity: 0.95; filter: brightness(2.1); }
+    100% { transform: scale(0.45); opacity: 0; filter: brightness(1); }
+}
 @keyframes caseFall {
-    0% { transform: translate(0, 0) scale(0.5); opacity: 0; }
-    20% { opacity: 1; }
-    100% { transform: translate(var(--x, 0px), 130px) rotate(var(--r, 140deg)) scale(1.05); opacity: 0; }
+    0% { transform: translate(0, 0) scale(0.45); opacity: 0; }
+    18% { opacity: 1; }
+    100% { transform: translate(var(--x, 0px), var(--y, 120px)) rotate(var(--r, 140deg)) scale(1.05); opacity: 0; }
 }
-@keyframes caseResultIn { from { opacity: 0; transform: translateY(14px) scale(0.92); } to { opacity: 1; transform: none; } }
+@keyframes caseResultIn { from { opacity: 0; transform: translateY(16px) scale(0.86); } to { opacity: 1; transform: none; } }
 @keyframes caseRaysIn {
-    0% { opacity: 0; transform: scale(0.55) rotate(0deg); }
-    25% { opacity: 0.9; }
-    100% { opacity: 0; transform: scale(1.3) rotate(75deg); }
+    0% { opacity: 0.55; transform: scale(0.75) rotate(0deg); }
+    25% { opacity: 1; }
+    100% { opacity: 0; transform: scale(1.38) rotate(85deg); }
 }
 @keyframes caseWaveOut {
-    0% { opacity: 0.95; transform: scale(0.3); }
-    100% { opacity: 0; transform: scale(3.6); }
+    0% { opacity: 0.98; transform: scale(0.25); }
+    100% { opacity: 0; transform: scale(3.9); }
 }
+@keyframes caseAutoBar { from { transform: scaleX(1); } to { transform: scaleX(0); } }
 
-.case-stage.is-shaking .case-stage-art { animation: caseShake 0.8s ease-in-out; }
-.case-stage.is-burst .case-stage-art { animation: caseOpenOut 0.45s ease-in forwards; }
-.case-stage.is-burst .case-flash { animation: caseBurst 0.4s ease-out; }
-.case-stage.is-burst .case-rays { animation: caseRaysIn 0.8s ease-out; }
-.case-stage.is-burst .case-wave { animation: caseWaveOut 0.7s ease-out; }
-.case-result { min-height: 62px; }
-.case-result.show { display: block; animation: caseResultIn 0.4s ease-out; }
-.case-result-title { font-size: 11px; letter-spacing: 1.4px; text-transform: uppercase; color: var(--text-muted); margin-bottom: 8px; }
+.case-stage.is-shaking .case-stage-art { animation: caseShake 0.88s cubic-bezier(0.35, 0, 0.25, 1) forwards; }
+.case-stage.is-shaking .case-glow { animation: caseChargeGlow 0.88s ease-in forwards; }
+.case-stage.is-shaking .case-rays { animation: caseChargeRays 0.88s linear forwards; }
+.case-stage.is-burst .case-stage-art { animation: caseOpenOut 0.48s ease-in forwards; }
+.case-stage.is-burst .case-flash { animation: caseBurst 0.45s ease-out forwards; }
+.case-stage.is-burst .case-rays { animation: caseRaysIn 0.72s ease-out forwards; }
+.case-stage.is-burst .case-wave { animation: caseWaveOut 0.65s ease-out forwards; }
+.case-result { display: none; padding: 6px 0 4px; }
+.case-result.show { display: block; animation: caseResultIn 0.38s cubic-bezier(0.22, 1, 0.36, 1); }
+.case-result-title { font-size: 11px; font-weight: 800; letter-spacing: 1.5px; text-transform: uppercase; color: #8fb4e8; margin-bottom: 10px; }
 .case-result-items { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
 .case-win { min-width: 84px; padding: 8px 10px; border-radius: 14px; background: rgba(255, 255, 255, 0.06);
     border: 1px solid rgba(120, 170, 255, 0.22); }
@@ -321,16 +347,22 @@ main { padding: 0 16px; }
     background: linear-gradient(180deg, rgba(255, 200, 60, 0.16), rgba(255, 255, 255, 0.04));
     box-shadow: 0 0 14px rgba(255, 200, 60, 0.16); }
 .case-prize--jackpot .case-prize-name { color: #ffe07d; font-weight: 800; }
-/* Один приз — крупная карточка по центру. */
-.case-win--single { min-width: 168px; padding: 14px 18px; }
-.case-win--single img { width: 64px; height: 64px; margin-bottom: 8px; }
-.case-win--single .case-win-coin { width: 64px; height: 64px; }
-.case-win--single b { font-size: 20px; font-weight: 900; }
-.case-win--single .case-win-sub { display: block; margin-top: 3px; font-size: 10px;
-    letter-spacing: 0.6px; text-transform: uppercase; color: var(--text-muted); }
-.case-modal-actions { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
-.case-modal-actions .ghost-btn { background: rgba(255, 255, 255, 0.08); color: var(--text); border: 1px solid rgba(120, 170, 255, 0.28);
-    border-radius: 12px; padding: 11px; font-weight: 700; font-size: 13px; }
+/* Один приз — крупная карточка по центру + полоска авто-начисления 2 с. */
+.case-win--single { min-width: 190px; padding: 18px 22px 16px; border-radius: 18px;
+    background: radial-gradient(circle at 50% 24%, rgba(86, 176, 255, 0.22), rgba(14, 24, 44, 0.92) 72%);
+    border: 1px solid rgba(110, 185, 255, 0.42);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.12); }
+.case-win--single img { width: 72px; height: 72px; margin-bottom: 10px;
+    filter: drop-shadow(0 8px 18px rgba(59, 130, 246, 0.4)); }
+.case-win--single .case-win-coin { width: 72px; height: 72px; }
+.case-win--single b { font-size: 24px; font-weight: 900; color: #ffffff; }
+.case-win--single .case-win-sub { display: block; margin-top: 4px; font-size: 10px;
+    letter-spacing: 0.7px; text-transform: uppercase; color: #9ec0f0; }
+.case-auto-bar { margin: 12px auto 0; width: 140px; height: 3px; border-radius: 999px;
+    background: rgba(120, 170, 255, 0.18); overflow: hidden; }
+.case-auto-bar > i { display: block; width: 100%; height: 100%; border-radius: 999px;
+    background: linear-gradient(90deg, #3b82f6, #60efff);
+    transform-origin: left center; animation: caseAutoBar 2s linear forwards; }
 @media (prefers-reduced-motion: reduce) {
     .case-stage.is-shaking .case-stage-art, .case-stage.is-burst .case-stage-art,
     .case-stage.is-burst .case-flash, .case-shards span { animation-duration: 0.01s !important; }
