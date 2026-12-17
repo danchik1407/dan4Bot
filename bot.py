@@ -815,6 +815,106 @@ async def process_random_coin_drop(message: Message):
         pass
 
 
+# ================= ВВОД ПРИПИСКИ ДЛЯ ВЫВОДА ПОДАРКА (ПРИОРИТЕТНЫЙ ПЕРЕХВАТ) =================
+GIFT_CAPTION_PREFIX = "Подарок от Aura Game"
+GIFT_CAPTION_MAX_LEN = 128
+_GIFT_WD_AWAITING_TEXT: dict[tuple[int, int], dict] = {}
+_GIFT_WD_AWAIT_TTL = 900.0  # 15 минут на ввод приписки
+
+
+def _compose_gift_caption(custom_text: str | None) -> tuple[str, str | None]:
+    """Собрать итоговую приписку к подарку: `Подарок от Aura Game` + текст админа (до 128 симв.)."""
+    cleaned = str(custom_text or "").strip()
+    if not cleaned:
+        return GIFT_CAPTION_PREFIX, None
+    if cleaned.lower().startswith(GIFT_CAPTION_PREFIX.lower()):
+        full = cleaned
+    else:
+        full = f"{GIFT_CAPTION_PREFIX}\n{cleaned}"
+    if len(full) > GIFT_CAPTION_MAX_LEN:
+        max_custom = GIFT_CAPTION_MAX_LEN - len(GIFT_CAPTION_PREFIX) - 1
+        return "", (
+            f"⚠️ Текст слишком длинный для подарка Telegram ({len(full)}/{GIFT_CAPTION_MAX_LEN} симв.).\n"
+            f"Напиши короче (до <b>{max_custom}</b> символов после «{GIFT_CAPTION_PREFIX}») "
+            f"или нажми <b>«⏭ Пропустить»</b>."
+        )
+    return full, None
+
+
+def _gift_wd_clear_await(chat_id: int | None = None, admin_id: int | None = None, req_id: str | None = None) -> None:
+    now = time.time()
+    for k in list(_GIFT_WD_AWAITING_TEXT.keys()):
+        st = _GIFT_WD_AWAITING_TEXT.get(k) or {}
+        expired = (now - float(st.get("created_at") or 0)) > _GIFT_WD_AWAIT_TTL
+        match_pair = (chat_id is not None and admin_id is not None and k == (int(chat_id), int(admin_id)))
+        match_req = (req_id is not None and str(st.get("req_id") or "") == str(req_id))
+        if expired or match_pair or match_req:
+            _GIFT_WD_AWAITING_TEXT.pop(k, None)
+
+
+def _is_awaiting_gift_caption(message: Message) -> bool:
+    if not message.from_user or not message.chat:
+        return False
+    key = (int(message.chat.id), int(message.from_user.id))
+    st = _GIFT_WD_AWAITING_TEXT.get(key)
+    if not st:
+        return False
+    if (time.time() - float(st.get("created_at") or 0)) > _GIFT_WD_AWAIT_TTL:
+        _GIFT_WD_AWAITING_TEXT.pop(key, None)
+        return False
+    return True
+
+
+@dp.message(F.text, _is_awaiting_gift_caption)
+async def handle_gift_withdraw_caption_input(message: Message):
+    """Принять от админа текст приписки к подарку и показать финальное подтверждение."""
+    if not message.from_user or not message.chat:
+        return
+    chat_id = int(message.chat.id)
+    admin_id = int(message.from_user.id)
+    key = (chat_id, admin_id)
+    st = _GIFT_WD_AWAITING_TEXT.get(key)
+    if not st:
+        return
+    req_id = str(st.get("req_id") or "")
+    raw_text = str(message.text or "").strip()
+
+    if raw_text.lower() in ("/cancel", "отмена", "!отмена"):
+        _GIFT_WD_AWAITING_TEXT.pop(key, None)
+        await message.reply(
+            f"✖️ Ввод приписки отменён. Заявка <code>#{req_id}</code> осталась открытой.",
+            parse_mode="HTML",
+        )
+        return
+
+    full_caption, err = _compose_gift_caption(raw_text)
+    if err:
+        await message.reply(
+            err,
+            parse_mode="HTML",
+            reply_markup=_gift_wd_caption_prompt_kb(req_id),
+        )
+        return
+
+    async with _gift_wd_lock(req_id):
+        rec = await asyncio.to_thread(_gift_wd_read_sync, req_id)
+        if not rec or str(rec.get("status") or "pending") != "pending":
+            _GIFT_WD_AWAITING_TEXT.pop(key, None)
+            await message.reply(
+                f"ℹ️ Заявка <code>#{req_id}</code> уже закрыта или не найдена.",
+                parse_mode="HTML",
+            )
+            return
+        rec["draft_text"] = full_caption
+        await asyncio.to_thread(_gift_wd_save_sync, req_id, rec)
+        _GIFT_WD_AWAITING_TEXT.pop(key, None)
+        await message.reply(
+            _gift_wd_confirm_text(rec, full_caption),
+            parse_mode="HTML",
+            reply_markup=_gift_wd_confirm_kb(req_id),
+        )
+
+
 # ================= АДМИН ПОМОЩЬ =================
 @dp.message(F.text.func(lambda t: strip_prefix(t).lower().startswith("адм помощь")))
 async def cmd_admin_help(message: Message):
@@ -7015,18 +7115,75 @@ def _find_telegram_gift_id_sync(item_id: str) -> tuple[str | None, str]:
     return (gid, "") if gid else (None, "Пустой gift_id")
 
 
-def _send_star_gift_sync(target_uid: int, item_id: str) -> tuple[bool, str]:
+def _send_star_gift_sync(target_uid: int, item_id: str, text: str | None = None) -> tuple[bool, str]:
     gift_id, err = _find_telegram_gift_id_sync(item_id)
     if not gift_id:
         return False, err
+    caption = str(text or GIFT_CAPTION_PREFIX).strip() or GIFT_CAPTION_PREFIX
     ok, res = _bot_tg_call_sync("sendGift", payload={
         "user_id": int(target_uid),
         "gift_id": gift_id,
-        "text": "🎁 Подарок от AuraGame! Спасибо за игру ✨",
+        "text": caption[:GIFT_CAPTION_MAX_LEN],
     }, timeout=15.0)
     if ok:
         return True, ""
     return False, str(res or "Не удалось отправить подарок")
+
+
+def _gift_wd_recipient_html(rec: dict) -> str:
+    uid = int(rec.get("user_id") or 0)
+    uname = str(rec.get("username") or "").strip().lstrip("@")
+    fname = str(rec.get("first_name") or uname or f"Игрок {uid}").strip()
+    link = f'<a href="tg://user?id={uid}">{safe_text(fname)}</a>'
+    tag = f" (@{safe_text(uname)})" if uname else ""
+    return f"{link}{tag} · ID <code>{uid}</code>"
+
+
+def _gift_wd_caption_prompt_kb(req_id: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="⏭ Пропустить", callback_data=f"gwd|skip|{req_id}"),
+        InlineKeyboardButton(text="✖️ Отмена", callback_data=f"gwd|cancel|{req_id}"),
+    ]])
+
+
+def _gift_wd_confirm_kb(req_id: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="✅ Подтвердить и отправить", callback_data=f"gwd|send|{req_id}")],
+        [
+            InlineKeyboardButton(text="✏️ Изменить текст", callback_data=f"gwd|edit|{req_id}"),
+            InlineKeyboardButton(text="✖️ Отмена", callback_data=f"gwd|cancel|{req_id}"),
+        ],
+    ])
+
+
+def _gift_wd_caption_prompt_text(rec: dict) -> str:
+    req_id = str(rec.get("id") or "")
+    item_emoji = str(rec.get("item_emoji") or "🎁")
+    item_title = safe_text(str(rec.get("item_title") or "Подарок"))
+    stars_cost = int(rec.get("stars_cost") or 15)
+    return (
+        f"✍️ <b>Выберите текст, который будет в сообщении подарка</b>\n\n"
+        f"Заявка <code>#{req_id}</code> · <b>{item_emoji} {item_title} ({stars_cost} ⭐)</b>\n"
+        f"👤 Получатель: {_gift_wd_recipient_html(rec)}\n\n"
+        f"В начале автоматически будет: <code>{GIFT_CAPTION_PREFIX}</code>\n"
+        f"Напиши свой текст следующим сообщением — он добавится сразу после этой строки.\n"
+        f"Или нажми <b>«⏭ Пропустить»</b>, чтобы отправить просто «{GIFT_CAPTION_PREFIX}» без приписки."
+    )
+
+
+def _gift_wd_confirm_text(rec: dict, caption_text: str) -> str:
+    req_id = str(rec.get("id") or "")
+    item_emoji = str(rec.get("item_emoji") or "🎁")
+    item_title = safe_text(str(rec.get("item_title") or "Подарок"))
+    stars_cost = int(rec.get("stars_cost") or 15)
+    return (
+        f"📦 <b>Подтверждение отправки подарка</b>  <code>#{req_id}</code>\n\n"
+        f"Будет отправлен подарок <b>{item_emoji} {item_title} за {stars_cost} ⭐</b>\n"
+        f"👤 Пользователю: {_gift_wd_recipient_html(rec)}\n\n"
+        f"💬 <b>Текст в подарке:</b>\n"
+        f"<blockquote>{safe_text(caption_text)}</blockquote>\n\n"
+        f"Если всё правильно — нажмите <b>«✅ Подтвердить и отправить»</b>."
+    )
 
 
 def _gift_wd_read_sync(req_id: str) -> dict | None:
@@ -7103,12 +7260,12 @@ async def cmd_set_withdraw_chat(message: Message):
 
 @dp.callback_query(F.data.startswith("gwd|"))
 async def cb_gift_withdraw_action(callback: CallbackQuery):
-    """Обработка кнопок «✅ Принять» и «❌ Отклонить» на заявке вывода подарка."""
+    """Обработка кнопок заявки вывода подарка: Принять → выбор приписки / Пропустить → Подтвердить / Отклонить."""
     parts = (callback.data or "").split("|")
     if len(parts) != 3:
         return await callback.answer("Некорректные данные заявки", show_alert=True)
     _, action, req_id = parts
-    if action not in ("ok", "no") or not req_id:
+    if action not in ("ok", "no", "skip", "edit", "cancel", "send") or not req_id:
         return await callback.answer("Неизвестное действие", show_alert=True)
 
     actor = callback.from_user
@@ -7119,12 +7276,27 @@ async def cb_gift_withdraw_action(callback: CallbackQuery):
     if not allowed:
         return await callback.answer("❌ Только администраторы могут обрабатывать заявки.", show_alert=True)
 
+    if action == "cancel":
+        _gift_wd_clear_await(chat_id=chat_id, admin_id=actor.id)
+        if callback.message:
+            try:
+                await callback.message.edit_text(
+                    f"✖️ Ввод приписки отменён. Заявка <code>#{req_id}</code> осталась открытой.",
+                    parse_mode="HTML",
+                    reply_markup=None,
+                )
+            except Exception:  # noqa: BLE001
+                pass
+        return await callback.answer("Отменено", show_alert=False)
+
     async with _gift_wd_lock(req_id):
         rec = await asyncio.to_thread(_gift_wd_read_sync, req_id)
         if not rec:
+            _gift_wd_clear_await(chat_id=chat_id, admin_id=actor.id, req_id=req_id)
             return await callback.answer("Заявка не найдена или устарела.", show_alert=True)
         status = str(rec.get("status") or "pending")
         if status != "pending":
+            _gift_wd_clear_await(req_id=req_id)
             label = "уже одобрена" if status == "approved" else "уже отклонена"
             try:
                 if callback.message:
@@ -7137,11 +7309,13 @@ async def cb_gift_withdraw_action(callback: CallbackQuery):
         item_id = str(rec.get("item_id") or "")
         item_emoji = str(rec.get("item_emoji") or "🎁")
         item_title = str(rec.get("item_title") or "Подарок")
+        stars_cost = int(rec.get("stars_cost") or 15)
         reviewer = f"@{safe_text(actor.username)}" if actor.username else safe_text(actor.first_name or str(actor.id))
         base_html = (callback.message.html_text if (callback.message and hasattr(callback.message, "html_text"))
                      else (callback.message.text or "")) if callback.message else ""
 
         if action == "no":
+            _gift_wd_clear_await(req_id=req_id)
             # Возвращаем подарок обратно в Карман игрока.
             user_row = await get_user(target_uid, rec.get("username"))
             inv = parse_inventory(user_row.get("inventory"))
@@ -7172,9 +7346,70 @@ async def cb_gift_withdraw_action(callback: CallbackQuery):
                 pass
             return await callback.answer("❌ Заявка отклонена, подарок возвращён игроку.", show_alert=False)
 
-        # action == "ok": отправляем реальный Telegram-подарок со звёздного баланса бота!
+        if action == "ok":
+            # Сохраняем исходную карточку заявки, чтобы убрать кнопки после финальной отправки.
+            if callback.message:
+                rec["orig_chat_id"] = int(callback.message.chat.id)
+                rec["orig_msg_id"] = int(callback.message.message_id)
+                rec["orig_html"] = base_html
+                await asyncio.to_thread(_gift_wd_save_sync, req_id, rec)
+            target_chat = chat_id or int(actor.id)
+            prompt_msg = await bot.send_message(
+                target_chat,
+                _gift_wd_caption_prompt_text(rec),
+                parse_mode="HTML",
+                reply_to_message_id=callback.message.message_id if callback.message else None,
+                reply_markup=_gift_wd_caption_prompt_kb(req_id),
+            )
+            _GIFT_WD_AWAITING_TEXT[(target_chat, int(actor.id))] = {
+                "req_id": req_id,
+                "chat_id": target_chat,
+                "admin_id": int(actor.id),
+                "prompt_msg_id": int(prompt_msg.message_id),
+                "created_at": time.time(),
+            }
+            return await callback.answer("✍️ Напиши приписку в чат или нажми «Пропустить»", show_alert=False)
+
+        if action == "edit":
+            target_chat = chat_id or int(actor.id)
+            _GIFT_WD_AWAITING_TEXT[(target_chat, int(actor.id))] = {
+                "req_id": req_id,
+                "chat_id": target_chat,
+                "admin_id": int(actor.id),
+                "prompt_msg_id": int(callback.message.message_id) if callback.message else 0,
+                "created_at": time.time(),
+            }
+            if callback.message:
+                try:
+                    await callback.message.edit_text(
+                        _gift_wd_caption_prompt_text(rec),
+                        parse_mode="HTML",
+                        reply_markup=_gift_wd_caption_prompt_kb(req_id),
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+            return await callback.answer("✍️ Введи новый текст в чат", show_alert=False)
+
+        if action == "skip":
+            _gift_wd_clear_await(chat_id=chat_id, admin_id=actor.id)
+            rec["draft_text"] = GIFT_CAPTION_PREFIX
+            await asyncio.to_thread(_gift_wd_save_sync, req_id, rec)
+            if callback.message:
+                try:
+                    await callback.message.edit_text(
+                        _gift_wd_confirm_text(rec, GIFT_CAPTION_PREFIX),
+                        parse_mode="HTML",
+                        reply_markup=_gift_wd_confirm_kb(req_id),
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+            return await callback.answer("Пропущено · подтверди отправку", show_alert=False)
+
+        # action == "send": финальное подтверждение → отправляем реальный Telegram-подарок с выбранной припиской!
+        _gift_wd_clear_await(req_id=req_id)
+        final_caption = str(rec.get("draft_text") or GIFT_CAPTION_PREFIX).strip() or GIFT_CAPTION_PREFIX
         await callback.answer("⏳ Отправляем подарок через Telegram Stars…", show_alert=False)
-        ok_send, err_send = await asyncio.to_thread(_send_star_gift_sync, target_uid, item_id)
+        ok_send, err_send = await asyncio.to_thread(_send_star_gift_sync, target_uid, item_id, final_caption)
         if not ok_send:
             try:
                 await bot.send_message(
@@ -7189,6 +7424,7 @@ async def cb_gift_withdraw_action(callback: CallbackQuery):
             return
 
         rec["status"] = "approved"
+        rec["gift_text"] = final_caption
         rec["handled_by"] = int(actor.id)
         rec["handled_at"] = int(time.time())
         await asyncio.to_thread(_gift_wd_save_sync, req_id, rec)
@@ -7199,12 +7435,40 @@ async def cb_gift_withdraw_action(callback: CallbackQuery):
         if callback.message:
             try:
                 await callback.message.edit_text(
-                    f"{base_html}\n\n✅ <b>Принято и отправлено!</b> · {reviewer}{bal_tail}",
+                    f"✅ <b>Подарок отправлен!</b>  <code>#{req_id}</code>\n\n"
+                    f"🎁 <b>{item_emoji} {safe_text(item_title)} ({stars_cost} ⭐)</b>\n"
+                    f"👤 Получатель: {_gift_wd_recipient_html(rec)}\n"
+                    f"💬 Приписка:\n<blockquote>{safe_text(final_caption)}</blockquote>\n"
+                    f"👮 Одобрил: {reviewer}{bal_tail}",
                     parse_mode="HTML",
                     reply_markup=None,
                 )
             except Exception:  # noqa: BLE001
                 pass
+
+        # Убираем кнопки с исходной карточки заявки, чтобы её нельзя было нажать повторно.
+        orig_cid = rec.get("orig_chat_id")
+        orig_mid = rec.get("orig_msg_id")
+        orig_html = rec.get("orig_html")
+        if orig_cid and orig_mid and (not callback.message or int(orig_mid) != int(callback.message.message_id)):
+            try:
+                if orig_html:
+                    await bot.edit_message_text(
+                        chat_id=int(orig_cid),
+                        message_id=int(orig_mid),
+                        text=f"{orig_html}\n\n✅ <b>Принято и отправлено!</b> · {reviewer}{bal_tail}",
+                        parse_mode="HTML",
+                        reply_markup=None,
+                    )
+                else:
+                    await bot.edit_message_reply_markup(
+                        chat_id=int(orig_cid),
+                        message_id=int(orig_mid),
+                        reply_markup=None,
+                    )
+            except Exception:  # noqa: BLE001
+                pass
+
         try:
             await bot.send_message(
                 target_uid,
