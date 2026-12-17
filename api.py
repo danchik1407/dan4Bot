@@ -11,7 +11,7 @@ import threading, os, hashlib, hmac, json, time, random, secrets, uvicorn, datet
 from urllib.parse import parse_qsl
 from dotenv import load_dotenv
 from supabase import create_client, Client
-from typing import Optional, Union
+from typing import Any, Optional, Union
 from db_schema import audit as db_schema_audit
 from shop_catalog import SHOP_ITEMS, ShopPurchaseError, is_admin_id, parse_inventory, purchase_shop_item, \
     serialize_inventory_items, serialize_shop_items, missing_stock_rows, shop_stock_snapshot, stock_diagnostics, \
@@ -92,7 +92,7 @@ async def _http_json(url, method: str = "GET", params=None, payload=None, timeou
 
 
 # Номер сборки: по нему из /api/health видно, что на сервисе НЕ старый код.
-API_BUILD = "2026-12-17-task143-wheel-polish"
+API_BUILD = "2026-12-17-task144-road-fast-fixes"
 
 # Момент старта процесса. По нему видно, что сервис только что «проснулся»:
 # Render на бесплатном тарифе усыпляет Web Service через 15 минут без входящих
@@ -4204,19 +4204,36 @@ def verify_telegram_data(init_data: str):
         return None
 
 
+_BAN_CACHE: dict[str, tuple[float, bool]] = {}
+_BAN_CACHE_TTL = 30.0
+
+
 def check_ban(user_id: str):
     """Забанен ли игрок. Недоступность таблицы bans не должна давать 500.
 
-    Задача 57: проверка идёт ДО гейта «только админы», и если Supabase в этот
-    момент не отвечает, игрок получал 500 вместо понятного 403/503. Теперь
-    сбой базы логируется, а решение о доступе принимает гейт.
+    Кэшируем результат на 30 сек в памяти, чтобы быстрые шаги в играх (Road, Mines)
+    не делали лишний HTTP-запрос к Supabase на каждый клик.
     """
+    uid = str(user_id)
+    now = time.time()
+    cached = _BAN_CACHE.get(uid)
+    if cached and (now - cached[0]) < _BAN_CACHE_TTL:
+        if cached[1]:
+            raise HTTPException(status_code=403, detail="Вы забанены за нарушение правил.")
+        return
     try:
-        res = supabase.table("bans").select("*").eq("user_id", user_id).execute()
+        res = supabase.table("bans").select("user_id").eq("user_id", uid).limit(1).execute()
     except Exception as exc:  # noqa: BLE001
         logger.warning("bans недоступна (проверка бана пропущена): %s", exc)
         return
-    if res.data: raise HTTPException(status_code=403, detail="Вы забанены за нарушение правил.")
+    banned = bool(res.data)
+    _BAN_CACHE[uid] = (now, banned)
+    if len(_BAN_CACHE) > 5000:
+        cutoff = now - _BAN_CACHE_TTL * 2
+        for k in [k for k, v in _BAN_CACHE.items() if v[0] < cutoff]:
+            _BAN_CACHE.pop(k, None)
+    if banned:
+        raise HTTPException(status_code=403, detail="Вы забанены за нарушение правил.")
 
 
 def _crash_reset_waiting(now):
@@ -5193,7 +5210,7 @@ ROAD_OPEN_ALL = _env_flag("ROAD_OPEN_ALL", True)
 ROAD_ADMIN_ONLY = not ROAD_OPEN_ALL
 logger.info("road: игра %s", "открыта всем" if ROAD_OPEN_ALL else "только для админов")
 ROAD_SOON_TEXT = "Игра скоро откроется для всех"
-ROAD_RATE_LIMIT = 0.2           # секунд между действиями одного игрока
+ROAD_RATE_LIMIT = 0.06          # секунд между действиями одного игрока (мгновенный отклик)
 _ROAD_LAST_ACTION = {}
 
 
@@ -5307,9 +5324,13 @@ def _road_is_missing_rpc(exc: Exception) -> bool:
             or "does not exist" in txt or "42p01" in txt or "pgrst205" in txt)
 
 
-def _road_row(round_id, user_id):
+def _road_row(round_id, user_id, prefer_mem: bool = False):
     rid = str(round_id or "")
     uid = int(user_id)
+    if prefer_mem:
+        mem = _road_mem_get(rid, uid)
+        if mem:
+            return mem
     # 1) Прямой SELECT (работает с service_role или после фикса RLS).
     try:
         res = (supabase.table(ROAD_TABLE).select("*")
@@ -5452,8 +5473,22 @@ def _road_state_payload(user_id, is_admin: bool, round_payload=None) -> dict:
     }
 
 
+def _road_bg_note(fn, *args, **kwargs):
+    """Записать статистику/лидерборд в фоне, чтобы не тормозить игровой шаг."""
+    def _run():
+        try:
+            fn(*args, **kwargs)
+        except Exception:  # noqa: BLE001
+            pass
+    threading.Thread(target=_run, daemon=True).start()
+
+
 def _road_apply_step(row, user_id, action_id=None) -> dict:
-    """Один шаг: бросок на сидах, затем запись результата через RPC (или mem-fallback)."""
+    """Один шаг: бросок на сидах, запись результата в 1 запрос RPC (или mem-fallback).
+
+    Если игрок выжил на ПОСЛЕДНЕМ шаге сложности (`step >= limit`) — сразу
+    автоматически начисляем заработанный выигрыш и закрываем раунд (`completed=True`).
+    """
     difficulty = str(row.get("difficulty") or "easy")
     step = _safe_int(row.get("step"), 0) + 1
     bet = _safe_int(row.get("bet"), 0)
@@ -5495,8 +5530,6 @@ def _road_apply_step(row, user_id, action_id=None) -> dict:
         updated_local["status"] = str(rpc_data.get("status") or ("active" if safe else "lost"))
         updated_local["mult"] = float(rpc_data.get("mult") if rpc_data.get("mult") is not None else new_mult)
         _road_mem_put(updated_local)
-        fresh = _road_row_retry(row.get("id"), user_id, tries=1)
-        round_payload = _road_round_payload(fresh or updated_local, reveal=not safe)
     else:
         # Fallback в памяти (если SQL-функция road_step не установлена).
         updated_local = dict(row)
@@ -5505,31 +5538,79 @@ def _road_apply_step(row, user_id, action_id=None) -> dict:
         updated_local["status"] = "active" if safe else "lost"
         updated_local["_mem_only"] = True
         _road_mem_put(updated_local)
-        round_payload = _road_round_payload(updated_local, reveal=not safe)
+
+    completed = False
+    payout_amount = 0
+    balance_out = None
+
+    # Финиш пути: игрок прошёл последний шаг и выжил — сразу начисляем выигрыш и завершаем раунд.
+    if safe and step >= limit:
+        if not used_mem:
+            try:
+                cres = supabase.rpc("road_cashout", {
+                    "p_user_id": int(user_id),
+                    "p_action_id": f"{aid}-finish",
+                    "p_round_id": str(updated_local.get("id")),
+                    "p_max_payout": road.MAX_PAYOUT,
+                }).execute()
+                cdata = (cres.data or [{}])[0] if cres.data else {}
+                if cdata.get("ok"):
+                    payout_amount = _safe_int(cdata.get("payout"), road.payout(bet, new_mult))
+                    balance_out = _safe_int(cdata.get("coins"), _road_balance(user_id))
+                    new_mult = float(cdata.get("mult") or new_mult)
+                    updated_local["status"] = "won"
+                    updated_local["payout"] = payout_amount
+                    updated_local["mult"] = new_mult
+                    _road_mem_put(updated_local)
+                    completed = True
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("road auto-finish cashout rpc error: %s", exc)
+        else:
+            payout_amount = road.payout(bet, new_mult)
+            urow = _db_user(str(user_id))
+            cur_coins = _safe_int((urow or {}).get("coins"), 0)
+            balance_out = cur_coins + payout_amount
+            if _db_update_user(str(user_id), coins=balance_out):
+                updated_local["status"] = "won"
+                updated_local["payout"] = payout_amount
+                updated_local["mult"] = new_mult
+                _road_mem_put(updated_local)
+                completed = True
+
+        if completed and payout_amount > 0:
+            _road_bg_note(stats_note, user_id, coins_earned=payout_amount, games_won=1)
+            _road_bg_note(board_note_games, user_id, payout_amount, bet=bet, win=True)
+            _ROAD_LAST_ACTION.pop(str(user_id), None)
 
     if not safe:
-        stats_note(user_id, lost_games=bet)
+        _road_bg_note(stats_note, user_id, lost_games=bet)
         _ROAD_LAST_ACTION.pop(str(user_id), None)
+
+    round_payload = _road_round_payload(updated_local, reveal=(not safe or completed))
     return {
         "safe": safe,
+        "completed": completed,
+        "payout": payout_amount,
         "step": step,
         "mult": round(float(new_mult), 2),
         "next_mult": round(road.multiplier(difficulty, step + 1), 2)
-        if step < (road.steps_for(difficulty) or road.MAX_STEPS) else None,
-        "cashout": road.payout(bet, new_mult) if safe else 0,
+        if (safe and not completed and step < limit) else None,
+        "cashout": payout_amount if completed else (road.payout(bet, new_mult) if safe else 0),
         "round": round_payload,
-        "balance": _road_balance(user_id),
+        "balance": balance_out,
     }
 
 
 @app.post("/api/road_state")
 async def road_state(data: RoadState):
     """Состояние игры: конфиг, витрина множителей, баланс, активный раунд."""
-    _user, user_id, is_admin = _road_gate(data.initData, check_open=False,
-                                          require_admin=False)
-    active = _road_active(user_id)
-    return _road_state_payload(user_id, is_admin,
-                               _road_round_payload(active) if active else None)
+    def _work():
+        _user, user_id, is_admin = _road_gate(data.initData, check_open=False,
+                                              require_admin=False)
+        active = _road_active(user_id)
+        return _road_state_payload(user_id, is_admin,
+                                   _road_round_payload(active) if active else None)
+    return await asyncio.to_thread(_work)
 
 
 @app.post("/api/road_ready")
@@ -5577,230 +5658,236 @@ async def road_ready(data: RoadState):
 @app.post("/api/road_start")
 async def road_start(data: RoadStart):
     """Старт раунда: списание ставки + (по конфигу) сразу первый шаг."""
-    _user, user_id, is_admin = _road_gate(data.initData)
-    _road_rate_limit(user_id)
+    def _work():
+        _user, user_id, is_admin = _road_gate(data.initData)
+        _road_rate_limit(user_id)
 
-    difficulty = str(data.difficulty or "easy").strip().lower()
-    if not road.difficulty_or_none(difficulty):
-        raise HTTPException(status_code=400, detail="Неизвестная сложность")
-    try:
-        amount = int(data.amount)
-    except (TypeError, ValueError):
-        raise HTTPException(status_code=400, detail="Некорректная ставка")
-    if amount < road.MIN_BET:
-        raise HTTPException(status_code=400, detail=f"Минимальная ставка {road.MIN_BET}")
-    if amount > road.MAX_BET:
-        raise HTTPException(status_code=400, detail=f"Максимальная ставка {road.MAX_BET}")
-    _enforce_bet_limit(user_id, amount)
-
-    active = _road_active(user_id)
-    if active:
-        return {"ok": False, "code": "ACTIVE_ROUND",
-                "detail": "У вас есть незаконченный раунд — продолжите или заберите",
-                "round": _road_round_payload(active),
-                "balance": _road_balance(user_id)}
-
-    server_seed = road.new_server_seed()
-    client_seed = _road_client_seed(data.client_seed)
-    nonce = secrets.randbelow(2 ** 31)
-    seed_hash = road.seed_hash(server_seed)
-    aid = _road_action_id(data.action_id)
-
-    used_mem = False
-    result = {}
-    try:
-        res = supabase.rpc("road_start", {
-            "p_user_id": int(user_id),
-            "p_action_id": aid,
-            "p_bet": amount,
-            "p_difficulty": difficulty,
-            "p_client_seed": client_seed,
-            "p_server_seed": server_seed,
-            "p_server_seed_hash": seed_hash,
-            "p_nonce": nonce,
-        }).execute()
-        result = (res.data or [{}])[0] if res.data else {}
-    except Exception as exc:  # noqa: BLE001
-        if _road_is_missing_rpc(exc):
-            used_mem = True
-            logger.warning("road_start RPC missing, using direct users.coins fallback: %s", exc)
-        else:
-            logger.error("road_start: %s", exc)
-            raise HTTPException(status_code=503, detail=(
-                "Игра ещё не включена на сервере: примените миграцию "
-                "supabase/migrations/20261220000000_road_rounds.sql"))
-
-    if not used_mem:
-        if not result.get("ok"):
-            code = str(result.get("code") or "")
-            if code == "ACTIVE_ROUND":
-                active_now = _road_active(user_id)
-                if active_now:
-                    return {"ok": False, "code": "ACTIVE_ROUND",
-                            "detail": "У вас есть незаконченный раунд — продолжите или заберите",
-                            "round": _road_round_payload(active_now),
-                            "balance": _road_balance(user_id)}
-                # Старый зависший раунд под закрытым RLS: не отдаём round=None!
-                raise HTTPException(
-                    status_code=503,
-                    detail="В базе завис старый раунд из-за RLS — примените миграцию 20261222000000_road_rls_and_rpc_fix.sql",
-                )
-            detail = {
-                "NO_MONEY": "Недостаточно коинов",
-                "NO_USER": "Пользователь не найден",
-                "BAD_BET": "Некорректная ставка",
-            }.get(code, "Не удалось начать раунд")
-            raise HTTPException(status_code=400, detail=detail)
-
-        round_id = str(result.get("round_id") or uuid.uuid4())
-        new_balance = _safe_int(result.get("coins"), _road_balance(user_id))
-        # Даже если SELECT в road_rounds закрыт RLS (нет SUPABASE_SERVICE_KEY),
-        # мы УЖЕ знаем все поля созданного раунда и кэшируем их в _ROAD_MEM_BY_ID!
-        synthetic_row = {
-            "id": round_id,
-            "user_id": int(user_id),
-            "bet": amount,
-            "difficulty": difficulty,
-            "client_seed": client_seed,
-            "server_seed": server_seed,
-            "server_seed_hash": seed_hash,
-            "nonce": nonce,
-            "step": _safe_int(result.get("step"), 0),
-            "mult": 1.0,
-            "payout": 0,
-            "status": str(result.get("status") or "active"),
-            "created_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-        }
-        round_row = _road_row_retry(round_id, user_id, tries=1) or _road_mem_put(synthetic_row)
-    else:
-        # Прямой fallback через users.coins, если миграция road_rounds ещё не применялась.
-        urow = _db_user(str(user_id))
-        if not urow:
-            raise HTTPException(status_code=400, detail="Пользователь не найден")
-        cur_coins = _safe_int(urow.get("coins"), 0)
-        if cur_coins < amount:
-            raise HTTPException(status_code=400, detail="Недостаточно коинов")
-        new_balance = cur_coins - amount
-        if not _db_update_user(str(user_id), coins=new_balance):
-            raise HTTPException(status_code=500, detail="Не удалось списать ставку")
-        round_row = _road_mem_put({
-            "id": str(uuid.uuid4()),
-            "user_id": int(user_id),
-            "bet": amount,
-            "difficulty": difficulty,
-            "client_seed": client_seed,
-            "server_seed": server_seed,
-            "server_seed_hash": seed_hash,
-            "nonce": nonce,
-            "step": 0,
-            "mult": 1.0,
-            "payout": 0,
-            "status": "active",
-            "created_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-            "_mem_only": True,
-        })
-
-    stats_note(user_id, coins_spent=amount, games_played=1)
-    payload = {
-        "ok": True,
-        "balance": new_balance,
-        "round": _road_round_payload(round_row),
-        "first_step": None,
-    }
-    if road.AUTO_FIRST_STEP and round_row:
-        payload["first_step"] = _road_apply_step(
-            round_row, user_id,
-            action_id=f"{aid}-step1")
-        payload["round"] = payload["first_step"]["round"]
-        payload["balance"] = payload["first_step"]["balance"]
-    return payload
-
-
-@app.post("/api/road_step")
-async def road_step(data: RoadStep):
-    """Следующий шаг. Исход считается здесь, клиент только рисует ответ."""
-    _user, user_id, _is_admin = _road_gate(data.initData)
-    _road_rate_limit(user_id)
-    row = _road_row(data.round_id, user_id)
-    if not row:
-        raise HTTPException(status_code=404, detail="Раунд не найден")
-    if str(row.get("status")) != "active":
-        return {"ok": False, "code": "ROUND_CLOSED",
-                "detail": "Раунд уже завершён",
-                "round": _road_round_payload(row, reveal=True),
-                "balance": _road_balance(user_id)}
-    return _road_apply_step(row, user_id, action_id=data.action_id)
-
-
-@app.post("/api/road_cashout")
-async def road_cashout(data: RoadCashout):
-    """Забрать выигрыш. Сумму считает SQL из ставки и множителя раунда."""
-    _user, user_id, _is_admin = _road_gate(data.initData)
-    _road_rate_limit(user_id)
-    row = _road_row(data.round_id, user_id)
-    if not row:
-        raise HTTPException(status_code=404, detail="Раунд не найден")
-    bet = _safe_int(row.get("bet"), 0)
-    used_mem = bool(row.get("_mem_only"))
-    result = {}
-
-    if not used_mem:
+        difficulty = str(data.difficulty or "easy").strip().lower()
+        if not road.difficulty_or_none(difficulty):
+            raise HTTPException(status_code=400, detail="Неизвестная сложность")
         try:
-            res = supabase.rpc("road_cashout", {
+            amount = int(data.amount)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="Некорректная ставка")
+        if amount < road.MIN_BET:
+            raise HTTPException(status_code=400, detail=f"Минимальная ставка {road.MIN_BET}")
+        if amount > road.MAX_BET:
+            raise HTTPException(status_code=400, detail=f"Максимальная ставка {road.MAX_BET}")
+        _enforce_bet_limit(user_id, amount)
+
+        # Быстрая проверка активного раунда в памяти — road_start RPC сам страхует ACTIVE_ROUND в БД.
+        active = _road_mem_active(user_id)
+        if active:
+            return {"ok": False, "code": "ACTIVE_ROUND",
+                    "detail": "У вас есть незаконченный раунд — продолжите или заберите",
+                    "round": _road_round_payload(active),
+                    "balance": _road_balance(user_id)}
+
+        server_seed = road.new_server_seed()
+        client_seed = _road_client_seed(data.client_seed)
+        nonce = secrets.randbelow(2 ** 31)
+        seed_hash = road.seed_hash(server_seed)
+        aid = _road_action_id(data.action_id)
+
+        used_mem = False
+        result = {}
+        try:
+            res = supabase.rpc("road_start", {
                 "p_user_id": int(user_id),
-                "p_action_id": _road_action_id(data.action_id),
-                "p_round_id": str(row.get("id")),
-                "p_max_payout": road.MAX_PAYOUT,
+                "p_action_id": aid,
+                "p_bet": amount,
+                "p_difficulty": difficulty,
+                "p_client_seed": client_seed,
+                "p_server_seed": server_seed,
+                "p_server_seed_hash": seed_hash,
+                "p_nonce": nonce,
             }).execute()
             result = (res.data or [{}])[0] if res.data else {}
         except Exception as exc:  # noqa: BLE001
             if _road_is_missing_rpc(exc):
                 used_mem = True
+                logger.warning("road_start RPC missing, using direct users.coins fallback: %s", exc)
             else:
-                logger.error("road_cashout: %s", exc)
+                logger.error("road_start: %s", exc)
                 raise HTTPException(status_code=503, detail=(
-                    "Не удалось начислить выигрыш: примените миграцию "
+                    "Игра ещё не включена на сервере: примените миграцию "
                     "supabase/migrations/20261220000000_road_rounds.sql"))
 
-    if not used_mem:
-        if not result.get("ok"):
-            code = str(result.get("code") or "")
-            detail = {
-                "NOTHING_TO_TAKE": "Сначала сделайте шаг",
-                "ROUND_CLOSED": "Раунд уже завершён",
-                "NO_ROUND": "Раунд не найден",
-                "NO_USER": "Пользователь не найден",
-            }.get(code, "Не удалось забрать выигрыш")
-            raise HTTPException(status_code=400, detail=detail)
-        payout = _safe_int(result.get("payout"), 0)
-        new_balance = _safe_int(result.get("coins"), _road_balance(user_id))
-        final_mult = round(float(result.get("mult") or row.get("mult") or 1.0), 2)
-    else:
-        if str(row.get("status")) != "active":
-            raise HTTPException(status_code=400, detail="Раунд уже завершён")
-        if _safe_int(row.get("step"), 0) <= 0:
-            raise HTTPException(status_code=400, detail="Сначала сделайте шаг")
-        final_mult = round(float(row.get("mult") or 1.0), 2)
-        payout = road.payout(bet, final_mult)
-        urow = _db_user(str(user_id))
-        cur_coins = _safe_int((urow or {}).get("coins"), 0)
-        new_balance = cur_coins + payout
-        if not _db_update_user(str(user_id), coins=new_balance):
-            raise HTTPException(status_code=500, detail="Не удалось начислить выигрыш")
+        if not used_mem:
+            if not result.get("ok"):
+                code = str(result.get("code") or "")
+                if code == "ACTIVE_ROUND":
+                    active_now = _road_active(user_id)
+                    if active_now:
+                        return {"ok": False, "code": "ACTIVE_ROUND",
+                                "detail": "У вас есть незаконченный раунд — продолжите или заберите",
+                                "round": _road_round_payload(active_now),
+                                "balance": _road_balance(user_id)}
+                    raise HTTPException(
+                        status_code=503,
+                        detail="В базе завис старый раунд из-за RLS — примените миграцию 20261222000000_road_rls_and_rpc_fix.sql",
+                    )
+                detail = {
+                    "NO_MONEY": "Недостаточно коинов",
+                    "NO_USER": "Пользователь не найден",
+                    "BAD_BET": "Некорректная ставка",
+                }.get(code, "Не удалось начать раунд")
+                raise HTTPException(status_code=400, detail=detail)
 
-    closed_local = _road_mem_put(dict(row, status="won", payout=payout, mult=final_mult))
-    fresh = None if used_mem else _road_row_retry(row.get("id"), user_id, tries=1)
-    if payout > 0:
-        stats_note(user_id, coins_earned=payout, games_won=1)
-        board_note_games(user_id, payout, bet=bet, win=True)
-    _ROAD_LAST_ACTION.pop(str(user_id), None)
-    return {
-        "ok": True,
-        "payout": payout,
-        "balance": new_balance,
-        "mult": final_mult,
-        "round": _road_round_payload(fresh or closed_local, reveal=True),
-    }
+            round_id = str(result.get("round_id") or uuid.uuid4())
+            new_balance = _safe_int(result.get("coins"), _road_balance(user_id))
+            synthetic_row = {
+                "id": round_id,
+                "user_id": int(user_id),
+                "bet": amount,
+                "difficulty": difficulty,
+                "client_seed": client_seed,
+                "server_seed": server_seed,
+                "server_seed_hash": seed_hash,
+                "nonce": nonce,
+                "step": _safe_int(result.get("step"), 0),
+                "mult": 1.0,
+                "payout": 0,
+                "status": str(result.get("status") or "active"),
+                "created_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            }
+            round_row = _road_mem_put(synthetic_row)
+        else:
+            urow = _db_user(str(user_id))
+            if not urow:
+                raise HTTPException(status_code=400, detail="Пользователь не найден")
+            cur_coins = _safe_int(urow.get("coins"), 0)
+            if cur_coins < amount:
+                raise HTTPException(status_code=400, detail="Недостаточно коинов")
+            new_balance = cur_coins - amount
+            if not _db_update_user(str(user_id), coins=new_balance):
+                raise HTTPException(status_code=500, detail="Не удалось списать ставку")
+            round_row = _road_mem_put({
+                "id": str(uuid.uuid4()),
+                "user_id": int(user_id),
+                "bet": amount,
+                "difficulty": difficulty,
+                "client_seed": client_seed,
+                "server_seed": server_seed,
+                "server_seed_hash": seed_hash,
+                "nonce": nonce,
+                "step": 0,
+                "mult": 1.0,
+                "payout": 0,
+                "status": "active",
+                "created_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                "_mem_only": True,
+            })
+
+        _road_bg_note(stats_note, user_id, coins_spent=amount, games_played=1)
+        payload = {
+            "ok": True,
+            "balance": new_balance,
+            "round": _road_round_payload(round_row),
+            "first_step": None,
+        }
+        if road.AUTO_FIRST_STEP and round_row:
+            payload["first_step"] = _road_apply_step(
+                round_row, user_id,
+                action_id=f"{aid}-step1")
+            payload["round"] = payload["first_step"]["round"]
+            if payload["first_step"].get("balance") is not None:
+                payload["balance"] = payload["first_step"]["balance"]
+        return payload
+
+    return await asyncio.to_thread(_work)
+
+
+@app.post("/api/road_step")
+async def road_step(data: RoadStep):
+    """Следующий шаг. Исход считается здесь, клиент только рисует ответ."""
+    def _work():
+        _user, user_id, _is_admin = _road_gate(data.initData)
+        _road_rate_limit(user_id)
+        row = _road_row(data.round_id, user_id, prefer_mem=True)
+        if not row:
+            raise HTTPException(status_code=404, detail="Раунд не найден")
+        if str(row.get("status")) != "active":
+            return {"ok": False, "code": "ROUND_CLOSED",
+                    "detail": "Раунд уже завершён",
+                    "round": _road_round_payload(row, reveal=True),
+                    "balance": _road_balance(user_id)}
+        return _road_apply_step(row, user_id, action_id=data.action_id)
+
+    return await asyncio.to_thread(_work)
+
+
+@app.post("/api/road_cashout")
+async def road_cashout(data: RoadCashout):
+    """Забрать выигрыш. Сумму считает SQL из ставки и множителя раунда."""
+    def _work():
+        _user, user_id, _is_admin = _road_gate(data.initData)
+        _road_rate_limit(user_id)
+        row = _road_row(data.round_id, user_id, prefer_mem=True)
+        if not row:
+            raise HTTPException(status_code=404, detail="Раунд не найден")
+        bet = _safe_int(row.get("bet"), 0)
+        used_mem = bool(row.get("_mem_only"))
+        result = {}
+
+        if not used_mem:
+            try:
+                res = supabase.rpc("road_cashout", {
+                    "p_user_id": int(user_id),
+                    "p_action_id": _road_action_id(data.action_id),
+                    "p_round_id": str(row.get("id")),
+                    "p_max_payout": road.MAX_PAYOUT,
+                }).execute()
+                result = (res.data or [{}])[0] if res.data else {}
+            except Exception as exc:  # noqa: BLE001
+                if _road_is_missing_rpc(exc):
+                    used_mem = True
+                else:
+                    logger.error("road_cashout: %s", exc)
+                    raise HTTPException(status_code=503, detail=(
+                        "Не удалось начислить выигрыш: примените миграцию "
+                        "supabase/migrations/20261220000000_road_rounds.sql"))
+
+        if not used_mem:
+            if not result.get("ok"):
+                code = str(result.get("code") or "")
+                detail = {
+                    "NOTHING_TO_TAKE": "Сначала сделайте шаг",
+                    "ROUND_CLOSED": "Раунд уже завершён",
+                    "NO_ROUND": "Раунд не найден",
+                    "NO_USER": "Пользователь не найден",
+                }.get(code, "Не удалось забрать выигрыш")
+                raise HTTPException(status_code=400, detail=detail)
+            payout = _safe_int(result.get("payout"), 0)
+            new_balance = _safe_int(result.get("coins"), _road_balance(user_id))
+            final_mult = round(float(result.get("mult") or row.get("mult") or 1.0), 2)
+        else:
+            if str(row.get("status")) != "active":
+                raise HTTPException(status_code=400, detail="Раунд уже завершён")
+            if _safe_int(row.get("step"), 0) <= 0:
+                raise HTTPException(status_code=400, detail="Сначала сделайте шаг")
+            final_mult = round(float(row.get("mult") or 1.0), 2)
+            payout = road.payout(bet, final_mult)
+            urow = _db_user(str(user_id))
+            cur_coins = _safe_int((urow or {}).get("coins"), 0)
+            new_balance = cur_coins + payout
+            if not _db_update_user(str(user_id), coins=new_balance):
+                raise HTTPException(status_code=500, detail="Не удалось начислить выигрыш")
+
+        closed_local = _road_mem_put(dict(row, status="won", payout=payout, mult=final_mult))
+        if payout > 0:
+            _road_bg_note(stats_note, user_id, coins_earned=payout, games_won=1)
+            _road_bg_note(board_note_games, user_id, payout, bet=bet, win=True)
+        _ROAD_LAST_ACTION.pop(str(user_id), None)
+        return {
+            "ok": True,
+            "payout": payout,
+            "balance": new_balance,
+            "mult": final_mult,
+            "round": _road_round_payload(closed_local, reveal=True),
+        }
+
+    return await asyncio.to_thread(_work)
 
 
 # ==================== ЮЗЕР И ЭКОНОМИКА ====================
@@ -6321,10 +6408,11 @@ def _fetch_unclaimed_claims(user_id):
         rows = supabase.rpc("chest_claim_pending", {"p_user_id": str(user_id)}).execute().data
         return list(rows or [])
     except Exception as exc:  # noqa: BLE001
-        if not _rpc_missing(exc):
+        err_l = str(exc).lower()
+        if not _rpc_missing(exc) and "pgrst203" not in err_l and "candidate function" not in err_l:
             _log_chest_error("chest_claim_pending", exc, user_id)
             raise ChestUnavailable(f"{type(exc).__name__}: {exc}") from exc
-        logger.warning("RPC chest_claim_pending недоступна (%s) — читаем таблицу", exc)
+        logger.debug("RPC chest_claim_pending fallback (%s) — читаем таблицу", exc)
 
     try:
         # SELECT * — чтобы получить и колонки капсулы (reward_item*), если миграция
@@ -10132,12 +10220,13 @@ async def snowflakes_leaderboard(limit: int = 10):
 # ==================== НОВОГОДНИЙ ЛИДЕРБОРД: ЭНДПОИНТЫ (задача 93) ====================
 def _board_row_player(row: dict, place: int) -> dict:
     """Строка таблицы → то, что рисует экран. place уже пересчитан после
-    фильтрации админов (нумерация до фильтра сдвигала все места и призы)."""
+    фильтрации админов (нумерация до фильтра сдвигала все места и призы).
+    Ник подгружается одним batch-запросом через board_players_meta() — без N+1!"""
     uid = _safe_int(row.get("user_id"), 0)
     return {
         "place": place,
         "user_id": uid,
-        "username": _username_by_id(uid),
+        "username": "",
         "earned": _safe_int(row.get("earned"), 0),
         "earned_games": _safe_int(row.get("earned_games"), 0),
         "earned_passive": _safe_int(row.get("earned_passive"), 0),

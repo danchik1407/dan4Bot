@@ -4130,6 +4130,14 @@ body.road-open #ny-catch-layer { display: none !important; }
 /* Текущая полоса: монета со свечением, плашка подсвечена. */
 /* Следующая полоса: единственная, куда можно шагнуть. Тап по ней и по её
    монете = «Шаг» (задача 129). */
+.road-lane,
+.road-lane .rd-coin,
+.road-act,
+.road-start,
+#screen-road button {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+}
 .road-lane.is-next { cursor: pointer; }
 .road-lane.is-next .rd-coin {
     border-color: rgba(130, 205, 255, 0.9);
@@ -4137,6 +4145,24 @@ body.road-open #ny-catch-layer { display: none !important; }
     animation: roadNextPulse 1.9s ease-in-out infinite;
 }
 .road-lane.is-next .rd-hatch { box-shadow: 0 0 0 3px rgba(130, 205, 255, 0.12); }
+/* Опасные полосы (последние 3 шага Средней, 5+ шаги Тяжёлой/Хардкора):
+   предупреждающая красно-янтарная подсветка и внезапные быстрые машины. */
+.road-lane.is-danger:not(.is-done) {
+    background: linear-gradient(
+        180deg,
+        rgba(239, 68, 68, 0.16) 0%,
+        rgba(245, 158, 11, 0.08) 50%,
+        rgba(239, 68, 68, 0.16) 100%
+    );
+}
+.road-lane.is-danger:not(.is-done) .rd-coin {
+    border-color: rgba(248, 113, 113, 0.8);
+    box-shadow: 0 0 12px rgba(239, 68, 68, 0.34);
+}
+.road-lane.is-danger.is-next .rd-coin {
+    border-color: #fca5a5;
+    box-shadow: 0 0 0 3px rgba(248, 113, 113, 0.32), 0 0 18px rgba(239, 68, 68, 0.55);
+}
 @keyframes roadNextPulse {
     0%, 100% { transform: translate(-50%, -50%) scale(1); }
     50% { transform: translate(-50%, -50%) scale(1.08); }

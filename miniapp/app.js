@@ -9978,11 +9978,26 @@ function roadMultiplierAt(lane) {
     return Number(value) || 1;
 }
 
+const ROAD_DANGER_FALLBACK = {
+    easy: [],
+    medium: [10, 11, 12],
+    heavy: [5, 6, 7, 8, 9, 10],
+    hardcore: [5, 6, 7, 8, 9, 10],
+};
+
+function roadIsDangerLane(lane) {
+    const cfg = roadDifficultyConfig(road.difficulty);
+    const list = (cfg && Array.isArray(cfg.danger_steps))
+        ? cfg.danger_steps
+        : (ROAD_DANGER_FALLBACK[road.difficulty] || []);
+    return list.includes(Number(lane));
+}
+
 function roadRenderField(force) {
     const bet = roadNumber(road.bet) || 0;
     const step = road.round && road.round.status === 'active' ? roadNumber(road.round.step) : 0;
     const dead = road.round && road.round.status === 'lost' ? roadNumber(road.round.step) : 0;
-    // Задача 123: на каждом шаге перерисовываем 20 полос, но если ничего не
+    // Задача 123: на каждом шаге перерисовываем полосы, но если ничего не
     // изменилось (частые вызовы из resize/камеры) — не трогаем DOM вообще.
     const stamp = [bet, step, dead, road.difficulty].join('|');
     if (!force && stamp === road.renderedStamp) return;
@@ -9998,9 +10013,9 @@ function roadRenderField(force) {
         laneEl.classList.toggle('is-done', index <= step);
         laneEl.classList.toggle('is-current', index === step && !dead);
         laneEl.classList.toggle('is-dead', index === dead && dead > 0);
+        laneEl.classList.toggle('is-danger', roadIsDangerLane(index));
         // Задача 129: подсвечиваем РОВНО следующую полосу — по её монете и по
-        // ней самой тап делает шаг. Раньше тап «мигал» без подсказки, что он
-        // вообще доступен.
+        // ней самой тап делает шаг.
         laneEl.classList.toggle('is-next',
             !dead && road.round && road.round.status === 'active'
             && index === step + 1 && step < roadStepsFor());
@@ -10128,7 +10143,8 @@ function roadSpawnCar(lane, customSpeed, startY, isCrash) {
     box.appendChild(el);
     const carW = laneW * 0.66;
     const x = roadLaneX(lane) - carW / 2;
-    const speed = customSpeed || (210 + Math.random() * 190);   // px/сек сверху вниз
+    const danger = roadIsDangerLane(lane);
+    const speed = customSpeed || (danger ? (470 + Math.random() * 240) : (210 + Math.random() * 190));
     const y = (startY !== undefined) ? startY : (-145 - Math.random() * 60);
     const car = { el, lane, x, y, speed, crash: Boolean(isCrash) };
     el.style.transform = `translate3d(${x}px, ${y}px, 0)`;
@@ -10163,19 +10179,30 @@ function roadTrafficTick(dt) {
     const firstVis = Math.max(1, passedLane + 1);
     const lastVis = Math.min(maxL, firstVis + 3);
     let aheadCount = 0;
+    let hasDangerAhead = false;
+    for (let l = firstVis; l <= lastVis; l += 1) {
+        if (roadIsDangerLane(l)) hasDangerAhead = true;
+    }
     for (let i = 0; i < road.traffic.length; i += 1) {
         const l = road.traffic[i].lane;
         if (l >= firstVis && l <= lastVis) aheadCount += 1;
     }
-    if (aheadCount < 3 && road.traffic.length < 6 && road.spawnAcc >= 380) {
+    const maxAhead = hasDangerAhead ? 4 : 3;
+    const spawnGap = hasDangerAhead ? 260 : 380;
+    if (aheadCount < maxAhead && road.traffic.length < 7 && road.spawnAcc >= spawnGap) {
         road.spawnAcc = 0;
         const candidates = [];
+        const dangerCandidates = [];
         for (let l = firstVis; l <= lastVis; l += 1) {
             const busyTop = road.traffic.some(c => c.lane === l && c.y < 140);
-            if (!busyTop) candidates.push(l);
+            if (!busyTop) {
+                candidates.push(l);
+                if (roadIsDangerLane(l)) dangerCandidates.push(l);
+            }
         }
-        if (candidates.length) {
-            const pick = candidates[Math.floor(Math.random() * candidates.length)];
+        const pool = (dangerCandidates.length && Math.random() < 0.65) ? dangerCandidates : candidates;
+        if (pool.length) {
+            const pick = pool[Math.floor(Math.random() * pool.length)];
             roadSpawnCar(pick, undefined, undefined, false);
         }
     }
@@ -10203,8 +10230,10 @@ function roadShowBetPanel() {
 function roadShowRoundPanel() {
     const bet = document.getElementById('road-panel-bet');
     const roundPanel = document.getElementById('road-panel-round');
+    const autoPanel = document.getElementById('road-panel-auto');
     if (bet) bet.hidden = true;
     if (roundPanel) roundPanel.hidden = false;
+    if (autoPanel) autoPanel.hidden = true;
     roadUpdateButtons();
 }
 
@@ -10521,12 +10550,13 @@ async function roadStep() {
         return false;
     }
     if (roadNumber(road.round.step) >= roadStepsFor()) {
-        roadAlert('Это последняя полоса — забери выигрыш');
-        return false;
+        // Финальная полоса уже пройдена — сразу завершаем и зачисляем выигрыш.
+        return await roadCashout(false);
     }
     if (roadIsBusy()) {
         const now = Date.now();
-        if (now - (road.stepTapAt || 0) > 450) road.queuedStep = true;
+        // Быстрая очередь следующего шага (110 мс анти-дабл-тап) — никаких «проглоченных» нажатий.
+        if (now - (road.stepTapAt || 0) > 110) road.queuedStep = true;
         road.stepTapAt = now;
         roadUpdateButtons();
         return false;
@@ -10547,6 +10577,7 @@ async function roadDoStep(silent, retried) {
     road.stepInFlight = true;
     roadSetBusy(true);
     roadUpdateButtons();
+    roadHaptic('light');
     const watchdog = setTimeout(() => {
         if (!road.busy) return;
         road.stepInFlight = false;
@@ -10566,7 +10597,7 @@ async function roadDoStep(silent, retried) {
         roadSetBusy(false);
         roadUpdateButtons();
         if (e && e.status === 429 && !retried) {
-            await roadSleep(260);
+            await roadSleep(100);
             return roadDoStep(silent, true);
         }
         if (roadBlockedByAccess(e)) {
@@ -10585,8 +10616,10 @@ async function roadDoStep(silent, retried) {
         clearTimeout(watchdog);
         road.stepInFlight = false;
         road.round = data.round;
-        road.balance = roadNumber(data.balance);
-        roadRenderBalance();
+        if (data.balance !== null && data.balance !== undefined) {
+            road.balance = roadNumber(data.balance);
+            roadRenderBalance();
+        }
         roadShowBetPanel();
         roadRenderField();
         roadSetBusy(false);
@@ -10595,13 +10628,16 @@ async function roadDoStep(silent, retried) {
     }
     const from = roadNumber(road.round.step);
     road.round = data.round || road.round;
-    road.balance = roadNumber(data.balance);
-    roadRenderBalance();
+    if (data.balance !== null && data.balance !== undefined) {
+        road.balance = roadNumber(data.balance);
+        roadRenderBalance();
+    }
     // При проигрыше (safe === false / status === 'lost') SQL сохраняет прошлый
     // step, а номер полосы ДТП приходит в data.step — это НЕ ошибка, нужно
     // проиграть прыжок на полосу и аварию!
     const died = data.safe === false || (data.round && data.round.status === 'lost');
-    if (!data.round || (!died && roadNumber(road.round && road.round.step) <= from)) {
+    const finishedWin = Boolean(data.completed || (data.round && data.round.status === 'won'));
+    if (!data.round || (!died && !finishedWin && roadNumber(road.round && road.round.step) <= from)) {
         // eslint-disable-next-line no-console
         console.warn('[road] шаг без сдвига', data);
         clearTimeout(watchdog);
@@ -10624,44 +10660,77 @@ async function roadDoStep(silent, retried) {
         roadUpdateButtons();
         roadFlushQueuedStep();
     }
-    return Boolean(data && data.safe);
+    return Boolean(data && data.safe && !finishedWin);
 }
 
 async function roadAnimateStep(data, fromLane, isFirst) {
     const safe = Boolean(data.safe);
     const lane = roadNumber(data.step);
-    // Прыжок героя на полосу — сразу, без долгой искусственной паузы.
+    const finishedWin = Boolean(safe && (data.completed || (data.round && data.round.status === 'won')));
+    // Прыжок героя на полосу — мгновенно, без задержки.
     roadPlaceHero(lane, true);
     const hero = document.getElementById('road-hero');
     if (hero) {
         hero.classList.add('is-jump');
-        const id = setTimeout(() => hero.classList.remove('is-jump'), 280);
+        const id = setTimeout(() => hero.classList.remove('is-jump'), 220);
         road.timers.push(id);
     }
     roadSound('step');
-    roadHaptic('light');
     if (safe) {
         roadClearPassedCars(lane);
         roadCamera(lane, true);
         roadRenderField();
-        await roadSleep(220);
+        if (finishedWin) {
+            // Игрок дошёл до конца дороги и выжил: деньги уже начислены сервером —
+            // празднуем, закрываем раунд и возвращаем героя к старту!
+            const payout = roadNumber(data.payout || data.cashout);
+            const winSeq = roadBumpSeq();
+            if (hero) {
+                hero.classList.add('is-win');
+                const id = setTimeout(() => hero.classList.remove('is-win'), 750);
+                road.timers.push(id);
+            }
+            roadSound('cashout');
+            roadHaptic('medium');
+            roadBadge(`${roadFmtMult(data.mult)}  +${formatCoins(payout)} AG`);
+            road.fairPayload = data.round && data.round.fair ? data.round.fair : null;
+            road.round = null;
+            road.queuedStep = false;
+            if (road.auto.running) roadShowAutoPanel(); else roadShowBetPanel();
+            roadRenderField();
+            await roadSleep(550);
+            if (!road.round && road.stateSeq === winSeq) {
+                roadHeroReset();
+                roadRenderField();
+            }
+            return true;
+        }
+        // Минимальная пауза 75 мс — следующий клик «Шаг»/«Вперёд» срабатывает сразу!
+        await roadSleep(75);
+        // Страховка: если дошли до последней полосы, но сервер не автозакрыл — забираем сразу.
+        if (lane >= roadStepsFor() && road.round && road.round.status === 'active') {
+            roadSetBusy(false);
+            await roadCashout(true);
+            return true;
+        }
     } else {
         // ДТП: быстрая машина врезается ровно на полосе героя.
-        roadSpawnCar(lane, 950, roadHatchY() - 220, true);
-        await roadSleep(180);
+        roadSpawnCar(lane, 980, roadHatchY() - 220, true);
+        await roadSleep(160);
         if (hero) hero.classList.add('is-hit');
         roadHaptic('heavy');
         roadSound('crash');
-        await roadSleep(460);
+        await roadSleep(400);
         if (hero) {
             hero.classList.remove('is-hit');
             hero.classList.add('is-squashed');
         }
         road.round = data.round || road.round;
         road.fairPayload = road.round && road.round.fair ? road.round.fair : null;
+        road.queuedStep = false;
         roadRenderField();
         roadShowDeadState();
-        await roadSleep(650);
+        await roadSleep(520);
         // В авто-режиме НЕ переключаемся обратно на панель ставок — остаёмся на панели «Авто»!
         if (road.auto.running) roadShowAutoPanel();
         else roadShowBetPanel();
@@ -10690,6 +10759,7 @@ async function roadCashout(silent) {
     if (roadIsBusy() || !road.round || road.round.status !== 'active') return false;
     if (roadNumber(road.round.step) <= 0) return false;
     const cashoutSeq = roadBumpSeq();
+    road.queuedStep = false;
     roadSetBusy(true);
     roadUpdateButtons();
     let data;
@@ -10716,7 +10786,7 @@ async function roadCashout(silent) {
     try {
         if (hero) {
             hero.classList.add('is-win');
-            const id = setTimeout(() => hero.classList.remove('is-win'), 950);
+            const id = setTimeout(() => hero.classList.remove('is-win'), 750);
             road.timers.push(id);
         }
         roadSound('cashout');
@@ -10730,7 +10800,7 @@ async function roadCashout(silent) {
     if (road.auto.running) roadShowAutoPanel(); else roadShowBetPanel();
     roadSetBusy(false);
     roadUpdateButtons();
-    await roadSleep(1100);
+    await roadSleep(520);
     // Если игрок уже успел нажать «Начать игру» — НЕ возвращаем героя на тротуар!
     if (!road.round && road.stateSeq === cashoutSeq) {
         roadHeroReset();
@@ -10743,9 +10813,7 @@ async function roadCashout(silent) {
 function roadSetAutoSwitch(on) {
     const btn = document.getElementById('road-auto-switch');
     if (btn) btn.classList.toggle('on', Boolean(on));
-    // Задача 129: панель настроек есть только при включённом АВТО. Выключили —
-    // панель скрыта и НЕ занимает места (hidden, а не opacity), герой при этом
-    // не двигается: его вертикаль задаёт CSS-переменная --hatch-y.
+    // Задача 129: панель настроек есть только при включённом АВТО.
     const box = document.getElementById('road-auto-box');
     if (box) {
         box.hidden = !on;
@@ -10780,10 +10848,6 @@ function roadAutoRounds(count, el) {
 async function roadRunAuto() {
     if (road.auto.running || roadIsBusy()) return;
     if (!road.available) { roadAlert(roadSoonText()); return; }
-    // Задача 131: у каждого запуска свой номер. Раньше после «Остановить авто»
-    // уже начатый цикл доживал до конца и через полторы секунды обнулял
-    // road.round — то есть закрывал раунд, который игрок только что начал
-    // вручную. Теперь старый цикл выходит, ничего не трогая.
     const myRun = ++road.auto.runId;
     road.auto.running = true;
     road.auto.played = 0;
@@ -10800,49 +10864,51 @@ async function roadRunAuto() {
         } catch (e) {
             started = false;
         }
-        if (road.auto.runId !== myRun) break;   // авто остановили во время запроса
+        if (!road.auto.running || road.auto.runId !== myRun) break;   // авто остановили во время запроса
         if (!started) {
-            // Если раунд всё-таки есть (ACTIVE_ROUND) — не сдаёмся, а играем его.
+            // Если раунд всё-таки есть (ACTIVE_ROUND) — продолжаем его.
             if (road.round && road.round.status === 'active') {
                 started = true;
             } else {
                 empty += 1;
                 if (empty >= 2) break;      // две неудачи подряд = сеть/баланс
-                await roadSleep(500);
+                await roadSleep(400);
                 continue;
             }
         }
         let alive = road.round && road.round.status === 'active';
         while (alive && road.auto.running && road.auto.runId === myRun
                && roadNumber(road.round && road.round.step) < road.auto.steps) {
-            await roadSleep(260);
+            await roadSleep(160);
             if (!road.auto.running || road.auto.runId !== myRun) break;
             try {
                 alive = await roadDoStep(true);
             } catch (e) {
                 alive = false;
             }
-            if (!road.round || road.round.status === 'lost') alive = false;
+            if (!road.round || road.round.status !== 'active') alive = false;
         }
+        // Если авто остановили посреди раунда (и игрок ещё жив) — НЕ забираем и НЕ закрываем раунд!
+        if (!road.auto.running || road.auto.runId !== myRun) break;
         if (alive && road.round && road.round.status === 'active'
             && roadNumber(road.round.step) > 0) {
-            await roadSleep(260);
-            if (road.auto.runId !== myRun) break;
+            await roadSleep(160);
+            if (!road.auto.running || road.auto.runId !== myRun) break;
             try { await roadCashout(true); } catch (e) { /* покажем тост внутри */ }
         }
-        if (road.auto.runId !== myRun) break;
+        if (!road.auto.running || road.auto.runId !== myRun) break;
         road.auto.done += 1;
         roadAutoCaption();
-        // Нехватка баланса — единственное, что останавливает авто само.
+        // Нехватка баланса — останавливаем авто.
         if (road.balance < roadReadBet()) break;
-        await roadSleep(450);
-        if (road.auto.runId !== myRun) break;
-        if (road.round) road.round = null;
-        roadHeroReset();
-        roadRenderField();
+        await roadSleep(320);
+        if (!road.auto.running || road.auto.runId !== myRun) break;
+        if (road.round && road.round.status !== 'active') road.round = null;
+        if (!road.round) {
+            roadHeroReset();
+            roadRenderField();
+        }
     }
-    // Останавливаем панель только если это всё ещё наш запуск: иначе новый
-    // авто уже стартовал, и сбрасывать его нельзя.
     if (road.auto.runId === myRun) roadStopAuto();
 }
 
@@ -10863,7 +10929,13 @@ function roadStopAuto() {
     road.auto.on = false;
     roadSetAutoSwitch(false);
     roadSetStartLabel();
-    roadShowBetPanel();
+    // Остановка авто НЕ завершает раунд, если игрок ещё жив и стоит на дороге:
+    // просто отдаём ему ручное управление («Шаг» / «Забрать»).
+    if (road.round && road.round.status === 'active') {
+        roadShowRoundPanel();
+    } else {
+        roadShowBetPanel();
+    }
     roadRenderField();
 }
 

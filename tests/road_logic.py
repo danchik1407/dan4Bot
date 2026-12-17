@@ -66,39 +66,50 @@ for key, target in TARGET.items():
     check(f"{key}: потолок выплаты в конфиге есть", item.get("max_payout") == road.MAX_PAYOUT,
           item.get("max_payout"))
 
-print("\n— вероятность шага: p_n = RTP·m_(n−1)/m_n (RTP один раз, на первом шаге) —")
+print("\n— вероятность шага: база RTP·m_(n−1)/m_n + зоны повышенного риска —")
 for key, target in TARGET.items():
     probs = road.survival_probs(key)
     check(f"{key}: вероятностей столько же, сколько шагов", len(probs) == len(target), len(probs))
     check(f"{key}: все вероятности в (0, 1)", all(0 < p < 1 for p in probs), probs[:3])
+    caps = road.DANGER_SURVIVAL_CAPS.get(key) or {}
     manual = []
     for n in range(1, len(target) + 1):
         prev = 1.0 if n == 1 else target[n - 2]
         value = prev / target[n - 1]
         if n == 1:
             value *= road.RTP
+        if n in caps:
+            value = min(value, float(caps[n]))
         manual.append(value)
     diff = max(abs(a - b) for a, b in zip(probs, manual))
     check(f"{key}: формула совпадает с ручным счётом", diff < 1e-9, diff)
-    # Строгое «p_n ≤ p_(n−1)» здесь не выполняется и не должно: множители в
-    # таблице округлены до сотых, а округление качает вероятность на 1–2 п.п.
-    # Требование заказчика — «рост не круче эталона», то есть риск на глубоких
-    # шагах не ниже, чем на первом (шаги не становятся безопаснее).
-    ## Округление таблицы до сотых качает вероятность на 1–2 п.п., поэтому
-    ## требуем мягко: шаг не безопаснее первого более чем на 2 п.п. и риск
-    ## остаётся в разумных пределах (не «халява» и не «смерть»).
     check(f"{key}: шаги не безопаснее первого (+2 п.п. на округление)",
           all(p_n <= probs[0] + 0.02 for p_n in probs), [round(x, 4) for x in probs])
-    check(f"{key}: риск в пределах 50–99 %",
-          all(0.50 <= p_n <= 0.99 for p_n in probs), [round(x, 4) for x in probs])
+    check(f"{key}: вероятности в проходимом диапазоне (0.10..0.99)",
+          all(0.10 <= p_n <= 0.99 for p_n in probs), [round(x, 4) for x in probs])
 
-print("\n— ожидание вывода на любом шаге = RTP (математика, без симуляции) —")
+print("\n— проверка ТЗ по сложностям (Лёгкая, Средняя финиш, Тяжёлая/Хардкор с 5 шага) —")
+check("easy: ни один шаг не изменён (danger_steps пуст)", road.danger_steps("easy") == [])
+check("medium: шаги 1..9 без изменений, последние 3 (10,11,12) усложнены",
+      road.danger_steps("medium") == [10, 11, 12]
+      and all(road.survival("medium", s) <= 0.50 for s in (10, 11, 12))
+      and all(road.survival("medium", s) >= 0.30 for s in (10, 11, 12)),
+      [round(road.survival("medium", s), 3) for s in (10, 11, 12)])
+check("heavy: с 5-го шага серьёзный риск (выживание <= 50%)",
+      road.danger_steps("heavy") == [5, 6, 7, 8, 9, 10]
+      and all(road.survival("heavy", s) <= 0.50 for s in range(5, 11)),
+      [round(road.survival("heavy", s), 3) for s in range(5, 11)])
+check("hardcore: с 5-го шага высокий риск (выживание <= 38%)",
+      road.danger_steps("hardcore") == [5, 6, 7, 8, 9, 10]
+      and all(road.survival("hardcore", s) <= 0.38 for s in range(5, 11)),
+      [round(road.survival("hardcore", s), 3) for s in range(5, 11)])
+
+print("\n— ожидание вывода на базовых шагах = RTP —")
 for key in TARGET:
-    evs = []
-    for n in range(1, len(road.multiplier_table(key)) + 1):
-        reach = road.reach_probability(key, n)
-        evs.append(reach * road.multiplier(key, n))
-    check(f"{key}: EV вывода на шагах 1…{len(evs)} = {road.RTP:.0%}",
+    base_steps = [n for n in range(1, len(road.multiplier_table(key)) + 1)
+                  if n not in (road.DANGER_SURVIVAL_CAPS.get(key) or {})]
+    evs = [road.reach_probability(key, n) * road.multiplier(key, n) for n in base_steps]
+    check(f"{key}: EV вывода на базовых шагах (1…{len(base_steps)}) = {road.RTP:.0%}",
           all(abs(ev - road.RTP) < 1e-9 for ev in evs), [round(x, 4) for x in evs[:4]])
 
 print("\n— длины и лимиты —")

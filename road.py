@@ -110,14 +110,53 @@ def difficulty_rtp(difficulty: str) -> float:
     return float(cfg["rtp"]) if cfg else RTP
 
 
+# Задача 144: зоны повышенного риска (серверные лимиты вероятности выжить).
+# * Лёгкая (easy): не меняется вообще.
+# * Средняя (medium, 12 шагов): шаги 1–9 не меняются, последние 3 шага (10, 11, 12)
+#   — очень опасный финальный участок (внезапные быстрые машины), но честно проходимый.
+# * Тяжёлая (heavy) и Хардкор (hardcore): с 5–6-го шага серьёзный риск погибнуть.
+DANGER_SURVIVAL_CAPS: dict[str, dict[int, float]] = {
+    "easy": {},
+    "medium": {
+        10: 0.50,
+        11: 0.42,
+        12: 0.36,
+    },
+    "heavy": {
+        5: 0.50,
+        6: 0.42,
+        7: 0.36,
+        8: 0.32,
+        9: 0.28,
+        10: 0.25,
+    },
+    "hardcore": {
+        5: 0.38,
+        6: 0.30,
+        7: 0.24,
+        8: 0.20,
+        9: 0.17,
+        10: 0.15,
+    },
+}
+
+
+def danger_steps(difficulty: str) -> list[int]:
+    """Номера полос с повышенной опасностью (внезапные быстрые машины) для данной сложности."""
+    caps = DANGER_SURVIVAL_CAPS.get(str(difficulty or "").strip().lower()) or {}
+    return sorted(caps.keys())
+
+
 def survival(difficulty: str, step: int = 1) -> float:
     """Вероятность пройти шаг `step`.
 
-    p_n = m_(n-1) / m_n, а на первом шаге ещё и коэффициент возврата:
-    p_1 = RTP / m_1. Значит вероятность дойти до шага n = RTP / m_n, и ожидание
-    вывода на любом шаге = RTP.
+    Базовая формула: p_n = m_(n-1) / m_n (и p_1 = RTP / m_1).
+    Для опасных участков (DANGER_SURVIVAL_CAPS) вероятность дополнительно
+    ограничена сверху, чтобы с 5–6 шага на Тяжёлой/Хардкоре и на последних
+    3 шагах Средней риск гибели был по-настоящему высоким, но проходимым.
     """
-    table = MULT_TABLES.get(str(difficulty or "").strip().lower())
+    key = str(difficulty or "").strip().lower()
+    table = MULT_TABLES.get(key)
     if not table:
         return 0.0
     step = max(1, min(int(step or 1), len(table)))
@@ -127,7 +166,10 @@ def survival(difficulty: str, step: int = 1) -> float:
         return 0.0
     p = prev / cur
     if step == 1:
-        p *= difficulty_rtp(difficulty)
+        p *= difficulty_rtp(key)
+    cap = (DANGER_SURVIVAL_CAPS.get(key) or {}).get(step)
+    if cap is not None:
+        p = min(p, float(cap))
     return max(0.0, min(1.0, p))
 
 
@@ -141,11 +183,15 @@ def reach_probability(difficulty: str, step: int) -> float:
     step = max(0, int(step or 0))
     if step <= 0:
         return 1.0
-    table = MULT_TABLES.get(str(difficulty or "").strip().lower())
+    key = str(difficulty or "").strip().lower()
+    table = MULT_TABLES.get(key)
     if not table:
         return 0.0
     step = min(step, len(table))
-    return difficulty_rtp(difficulty) / float(table[step - 1])
+    prob = 1.0
+    for n in range(1, step + 1):
+        prob *= survival(key, n)
+    return prob
 
 
 def table_payload() -> list[dict]:
@@ -154,7 +200,8 @@ def table_payload() -> list[dict]:
         {"id": key, "title": DIFFICULTIES[key]["title"],
          "steps": steps_for(key), "rtp": DIFFICULTIES[key]["rtp"],
          "max_payout": MAX_PAYOUT,
-         "multipliers": multiplier_table(key)}
+         "multipliers": multiplier_table(key),
+         "danger_steps": danger_steps(key)}
         for key in DIFFICULTY_IDS
     ]
 
