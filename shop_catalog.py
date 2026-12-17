@@ -2,6 +2,7 @@
 
 import json
 import logging
+import threading
 import time
 from typing import Any
 
@@ -665,24 +666,47 @@ class _RpcMissing:
 _RPC_MISSING = _RpcMissing()
 
 
-def _call_take_stock(supabase_client, item_id: str):
-    """Пробует все известные сигнатуры shop_take_stock.
+# Кэш рабочей сигнатуры shop_take_stock, чтобы не тратить 2-3 лишних HTTP-запроса на каждую покупку.
+_STOCK_TAKE_MODE: dict[str, Any] = {"mode": None, "at": 0.0}
+_STOCK_UNAVAIL_TTL = 180.0
 
-    В разных SQL-миграциях функция объявлена по-разному:
-      shop_take_stock(p_item_id text, p_amount integer)  — как просил игрок;
-      shop_take_stock(p_item_id text)                    — вариант из 20261102.
-    Поэтому перебираем параметры, а не падаем на первой же ошибке сигнатуры.
-    Возвращает (нашли_ли_функцию, ответ, какие_параметры_сработали).
-    """
+
+def _call_take_stock(supabase_client, item_id: str, quantity: int = 1):
+    """Пробует известные сигнатуры shop_take_stock с кэшированием рабочей сигнатуры."""
+    qty = max(1, int(quantity or 1))
+    now = time.time()
+    cached = _STOCK_TAKE_MODE.get("mode")
+    if cached == "missing" and (now - _STOCK_TAKE_MODE.get("at", 0.0)) < _STOCK_UNAVAIL_TTL:
+        return False, None, None
+
+    if qty > 1:
+        if cached in (1, 2):
+            return False, None, None
+        params = {"p_item_id": item_id, "p_amount": qty}
+        data = _rpc_call(supabase_client, STOCK_TAKE_RPC, params)
+        if data is not _RPC_MISSING:
+            _STOCK_TAKE_MODE.update({"mode": 0, "at": now})
+            return True, data, params
+        return False, None, None
+
     variants = (
         {"p_item_id": item_id, "p_amount": 1},
         {"p_item_id": item_id},
         {"item_id": item_id},
     )
-    for params in variants:
+    if isinstance(cached, int) and 0 <= cached < len(variants):
+        params = variants[cached]
         data = _rpc_call(supabase_client, STOCK_TAKE_RPC, params)
         if data is not _RPC_MISSING:
             return True, data, params
+        _STOCK_TAKE_MODE["mode"] = None
+
+    for idx, params in enumerate(variants):
+        data = _rpc_call(supabase_client, STOCK_TAKE_RPC, params)
+        if data is not _RPC_MISSING:
+            _STOCK_TAKE_MODE.update({"mode": idx, "at": now})
+            return True, data, params
+    _STOCK_TAKE_MODE.update({"mode": "missing", "at": now})
     return False, None, None
 
 
@@ -740,126 +764,95 @@ def _read_stock_remaining(supabase_client, item_id: str) -> int | None:
     return current if available else None
 
 
-def reserve_stock(supabase_client, item_id: str) -> int | None:
-    """Списывает одну единицу тиража. Возвращает остаток после списания.
+def reserve_stock(supabase_client, item_id: str, quantity: int = 1) -> int | None:
+    """Списывает quantity единиц тиража. Возвращает остаток после списания."""
+    qty = max(1, int(quantity or 1))
+    now = time.time()
+    if _STOCK_TAKE_MODE.get("mode") == "unavailable" and (now - _STOCK_TAKE_MODE.get("at", 0.0)) < _STOCK_UNAVAIL_TTL:
+        raise StockUnavailable("capsule_stock недоступна (кэш)")
 
-    StockSoldOut — распродано (400 «Товар распродан»),
-    StockUnavailable — списать не удалось (покупка идёт, но stock_ready=false).
-    """
     try:
-        found, data, params = _call_take_stock(supabase_client, item_id)
+        found, data, params = _call_take_stock(supabase_client, item_id, qty)
     except Exception as exc:  # noqa: BLE001
         logger.error("ОШИБКА СТОКА: списание %s через RPC: %s", item_id, _stock_error_text(exc))
         raise StockUnavailable(_stock_error_text(exc)) from exc
 
     if found:
         verdict, left = _interpret_take_result(data)
-        # Одна строка на покупку: видно и параметры вызова, и сырой ответ функции.
-        print(f"СТОК {item_id}: rpc {STOCK_TAKE_RPC}{params} → {data!r} ({verdict})", flush=True)
         if verdict == "no_table":
-            logger.error("ОШИБКА СТОКА: функция %s сообщила, что таблицы %s нет",
-                         STOCK_TAKE_RPC, STOCK_TABLE)
+            _STOCK_TAKE_MODE.update({"mode": "unavailable", "at": now})
             raise StockUnavailable("capsule_stock отсутствует")
         if verdict == "ok":
             if left is None:
                 left = _read_stock_remaining(supabase_client, item_id)
-            logger.info("Сток %s: списано → %s", item_id, left)
             return left
 
-        # verdict == "sold_out": -1/False бывает и когда строки в таблице нет
-        # (её не создали, удалили, RLS режет UPDATE) — а магазин показывал
-        # «Осталось: 1000 из 1000». Прежде чем говорить «распродан», читаем таблицу.
-        left = _read_stock_remaining(supabase_client, item_id)   # заодно создаёт строки
+        left = _read_stock_remaining(supabase_client, item_id)
         if left is None:
-            # Строки нет и создать не удалось (RLS/права). Это НЕ «распродано»:
-            # тираж не ведётся — продаём, но остаток не показываем.
-            print(f"ОШИБКА СТОКА: {item_id} нет строки в {STOCK_TABLE} — "
-                  f"примените supabase/migrations/20261106000000_stock_limits_on.sql", flush=True)
+            _STOCK_TAKE_MODE.update({"mode": "unavailable", "at": now})
             raise StockUnavailable(f"нет строки {item_id} в {STOCK_TABLE}")
 
-        if left <= 0:
-            print(f"СТОК {item_id}: распродан (в таблице 0) — «Товар распродан»", flush=True)
+        if left < qty:
             raise StockSoldOut(item_id)
 
-        # Остаток в таблице есть, а списание не прошло. Самая частая причина —
-        # строки только что создали (или PostgREST ещё греет кэш схемы): одна
-        # повторная попытка закрывает этот случай без ложного «распродан».
-        found_retry, data_retry, params_retry = _call_take_stock(supabase_client, item_id)
+        found_retry, data_retry, _params_retry = _call_take_stock(supabase_client, item_id, qty)
         if found_retry:
             verdict_retry, left_retry = _interpret_take_result(data_retry)
-            print(f"СТОК {item_id}: повтор {params_retry} → {data_retry!r} ({verdict_retry})",
-                  flush=True)
             if verdict_retry == "ok":
                 if left_retry is None:
                     left_retry = _read_stock_remaining(supabase_client, item_id)
                 return left_retry
             left = _read_stock_remaining(supabase_client, item_id) or left
 
-        # Так и не списали, хотя остаток есть: функция/RLS не применяет UPDATE.
-        # Покупку не отменяем, но и остаток не выдумываем (stock_ready=false).
-        print(f"ОШИБКА СТОКА: RPC вернула «распродано», но в таблице {item_id}: {left} — "
-              f"списание не применяется (нужны SECURITY DEFINER и политика RLS из "
-              f"20261106000000_stock_limits_on.sql)", flush=True)
-        logger.error("Сток %s: RPC сказала «распродано», а в таблице %s", item_id, left)
+        _STOCK_TAKE_MODE.update({"mode": "unavailable", "at": now})
         raise StockUnavailable(f"списание не применилось, в таблице {left}")
 
-    # Функции нет вообще (миграция не применена) — последний шанс: условный UPDATE.
-    logger.warning("RPC %s не найдена — списываем условным UPDATE (старая схема)",
-                   STOCK_TAKE_RPC)
     for _attempt in range(3):
         available, current = _read_stock_value(supabase_client, item_id)
         if not available:
+            _STOCK_TAKE_MODE.update({"mode": "unavailable", "at": now})
             raise StockUnavailable("capsule_stock недоступна")
-        if current <= 0:
-            print(f"СТОК {item_id}: распродан (0)", flush=True)
+        if current < qty:
             raise StockSoldOut(item_id)
         try:
             updated = (
                 supabase_client.table(STOCK_TABLE)
-                .update({"stock": current - 1})
+                .update({"stock": current - qty})
                 .eq("item_id", item_id)
                 .eq("stock", current)
                 .select("item_id")
                 .execute()
             )
         except Exception as exc:  # noqa: BLE001
-            logger.error("ОШИБКА СТОКА: списание %s: %s", item_id, _stock_error_text(exc))
+            _STOCK_TAKE_MODE.update({"mode": "unavailable", "at": now})
             raise StockUnavailable(_stock_error_text(exc)) from exc
         if updated.data:
-            print(f"СТОК {item_id}: списано 1, осталось {current - 1} (без RPC)", flush=True)
-            return current - 1
+            return current - qty
     raise StockUnavailable("не удалось атомарно списать тираж")
 
 
-def release_stock(supabase_client, item_id: str) -> None:
-    """Возвращает единицу тиража, если покупку не удалось записать в профиль."""
-    for params in ({"p_item_id": item_id, "p_amount": 1}, {"p_item_id": item_id}, {"item_id": item_id}):
+def release_stock(supabase_client, item_id: str, quantity: int = 1) -> None:
+    """Возвращает quantity единиц тиража, если покупку не удалось записать в профиль."""
+    qty = max(1, int(quantity or 1))
+    variants = ({"p_item_id": item_id, "p_amount": qty},) if qty > 1 else (
+        {"p_item_id": item_id, "p_amount": 1}, {"p_item_id": item_id}, {"item_id": item_id}
+    )
+    for params in variants:
         try:
             data = _rpc_call(supabase_client, STOCK_RETURN_RPC, params)
-        except Exception as exc:  # noqa: BLE001
-            logger.error("ОШИБКА СТОКА: возврат %s через RPC: %s", item_id, _stock_error_text(exc))
+        except Exception:  # noqa: BLE001
             data = _RPC_MISSING
         if data is _RPC_MISSING:
             continue
-        verdict, left = _interpret_take_result(data)
-        print(f"СТОК {item_id}: возврат 1{params} → {data!r} ({verdict}, осталось {left})", flush=True)
         return
 
     try:
         available, current = _read_stock_value(supabase_client, item_id)
         if not available:
             return
-        updated = (
-            supabase_client.table(STOCK_TABLE)
-            .update({"stock": current + 1})
-            .eq("item_id", item_id)
-            .eq("stock", current)
-            .execute()
-        )
-        if updated.data:
-            print(f"СТОК {item_id}: возврат 1, осталось {current + 1} (без RPC)", flush=True)
-    except Exception as exc:  # noqa: BLE001
-        logger.error("ОШИБКА СТОКА: возврат %s: %s", item_id, _stock_error_text(exc))
+        supabase_client.table(STOCK_TABLE).update({"stock": current + qty}).eq("item_id", item_id).eq("stock", current).execute()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 # ==================== ДИАГНОСТИКА ТИРАЖА ====================
@@ -914,20 +907,25 @@ def stock_diagnostics(supabase_client) -> dict:
     return result
 
 
-def record_purchase(supabase_client, user_id: int, item_id: str, price: int, source: str = "mini") -> bool:
+def record_purchase(supabase_client, user_id: int, item_id: str, price: int,
+                    source: str = "mini", quantity: int = 1) -> bool:
     """Записывает факт покупки для статистики («стата бота»). Никогда не ломает покупку.
 
-    Пишем отдельной строкой, а не счётчиком: из истории видно и когда, и откуда
-    (Mini App / бот), а агрегаты считает SQL-функция shop_purchase_stats().
-    Если таблицы ещё нет, в лог уходит одна понятная строка, а покупка проходит.
+    Пишем отдельной строкой на штуку (одним batch-insert при qty > 1): из истории
+    видно и когда, и откуда (Mini App / бот), а агрегаты считает SQL-функция
+    shop_purchase_stats(). Если таблицы ещё нет, в лог уходит одна понятная строка,
+    а покупка проходит.
     """
+    qty = max(1, min(50, int(quantity or 1)))
+    unit_price = int(price) // qty if qty > 1 else int(price)
+    rows = [{
+        "user_id": str(user_id),
+        "item_id": item_id,
+        "price": unit_price,
+        "source": source,
+    } for _ in range(qty)]
     try:
-        supabase_client.table(PURCHASES_TABLE).insert({
-            "user_id": str(user_id),
-            "item_id": item_id,
-            "price": int(price),
-            "source": source,
-        }).execute()
+        supabase_client.table(PURCHASES_TABLE).insert(rows if qty > 1 else rows[0]).execute()
         return True
     except Exception as exc:  # noqa: BLE001 — статистика не должна мешать продажам
         logger.warning("Не удалось записать покупку %s в %s: %s. "
@@ -1025,17 +1023,19 @@ def shop_stats_report(users: list[dict], stats: dict[str, dict] | None) -> str:
 
 
 def purchase_shop_item(supabase_client, user_id: int, item_id: str, admin_ids: list[int],
-                       source: str = "mini") -> dict:
-    """Validate and persist one purchase with optimistic protection against concurrent clicks."""
+                       source: str = "mini", quantity: int = 1) -> dict:
+    """Validate and persist one or batch purchase with optimistic protection against concurrent clicks."""
     numeric_user_id = int(user_id)
     is_admin = is_admin_id(numeric_user_id, admin_ids)
+    qty = max(1, min(50, int(quantity or 1)))
 
     item = SHOP_ITEMS.get(item_id)
     # Admin-only capsules must look non-existent to everyone else, so the store cannot be probed.
     if item is None or (item.get("admin_only") and not is_admin):
         raise ShopPurchaseError(UNKNOWN_ITEM_ERROR)
 
-    price = int(item["price"])
+    unit_price = int(item["price"])
+    total_price = unit_price * qty
     daily_limit = item["daily_limit"]
 
     # A conditional update on the previous balance/counters prevents simultaneous bot and
@@ -1068,30 +1068,29 @@ def purchase_shop_item(supabase_client, user_id: int, item_id: str, admin_ids: l
         daily_buys = _parse_daily_buys(raw_daily_buys) if last_reset == today else {}
 
         current_count = daily_buys.get(item_id, 0)
-        if DAILY_LIMITS_ENABLED and not is_admin and daily_limit is not None and current_count >= daily_limit:
+        if DAILY_LIMITS_ENABLED and not is_admin and daily_limit is not None and (current_count + qty) > daily_limit:
             raise ShopPurchaseError(DAILY_LIMIT_ERROR)
-        if current_coins < price:
+        if current_coins < total_price:
             raise ShopPurchaseError("Недостаточно коинов")
 
-        # 1) Тираж списывается ДО баланса. При выключенных лимитах (задача 17)
-        #    этого шага нет вообще: «Товар распродан» невозможно по построению.
+        # 1) Тираж списывается ДО баланса.
         stock_ready = True
-        stock_taken = False          # списали единицу тиража → её надо вернуть при сбое
+        stock_taken = False
         reserved_left = None
         if STOCK_LIMITS_ENABLED:
             try:
-                reserved_left = reserve_stock(supabase_client, item_id)
+                reserved_left = reserve_stock(supabase_client, item_id, qty)
                 stock_taken = True
             except StockSoldOut as exc:
                 raise ShopPurchaseError(SOLD_OUT_ERROR) from exc
             except StockUnavailable as exc:
-                logger.error("Покупка %s без списания тиража: %s", item_id, exc)
+                logger.debug("Покупка %s без списания тиража: %s", item_id, exc)
                 stock_ready = False
 
-        daily_buys[item_id] = current_count + 1
+        daily_buys[item_id] = current_count + qty
         inventory = parse_inventory(user.get("inventory"))
-        inventory.append(item_id)
-        new_coins = current_coins - price
+        inventory.extend([item_id] * qty)
+        new_coins = current_coins - total_price
         update_values = {
             "coins": new_coins,
             "inventory": json.dumps(inventory, ensure_ascii=False),
@@ -1112,16 +1111,20 @@ def purchase_shop_item(supabase_client, user_id: int, item_id: str, admin_ids: l
             )
         except Exception as exc:
             if stock_taken:
-                release_stock(supabase_client, item_id)
+                release_stock(supabase_client, item_id, qty)
             message = SCHEMA_ERROR if _schema_error(exc) else "Не удалось завершить покупку. Попробуйте ещё раз."
             raise ShopPurchaseError(message, 503) from exc
 
         if updated.data:
-            # Статистика покупок: пишем только после того, как баланс и инвентарь
-            # реально сохранились, иначе в отчёте были бы неоплаченные покупки.
-            record_purchase(supabase_client, numeric_user_id, item_id, price, source)
+            # Статистику пишем в фоне, чтобы покупка капсул не тормозила на лишний запрос к БД.
+            threading.Thread(
+                target=record_purchase,
+                args=(supabase_client, numeric_user_id, item_id, total_price, source, qty),
+                daemon=True,
+            ).start()
             return {
                 "success": True,
+                "quantity": qty,
                 "new_balance": new_coins,
                 "inventory": inventory,
                 "daily_buys": daily_buys,
@@ -1133,6 +1136,6 @@ def purchase_shop_item(supabase_client, user_id: int, item_id: str, admin_ids: l
 
         # 2) Списание с баланса не прошло (кнопку нажали дважды) — возвращаем тираж.
         if stock_taken:
-            release_stock(supabase_client, item_id)
+            release_stock(supabase_client, item_id, qty)
 
     raise ShopPurchaseError("Покупка обрабатывается. Обновите данные и попробуйте ещё раз.", 409)

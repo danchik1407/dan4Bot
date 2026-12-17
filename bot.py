@@ -8,6 +8,9 @@ import json
 import re
 import hashlib
 import hmac
+import urllib.error
+import urllib.parse
+import urllib.request
 from urllib.parse import quote, urlencode
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -685,6 +688,45 @@ async def _answer_admins_only(event) -> None:
         logger.warning("Не удалось ответить отказом на команду во время техработ")
 
 
+_WITHDRAW_CHAT_SETTING_KEY = "withdraw_chat_id"
+_WITHDRAW_CHAT_SAVED_ID: int | None = None
+
+
+def _extract_event_chat(event):
+    for attr in ("message", "edited_message", "my_chat_member", "chat_member", "callback_query"):
+        obj = getattr(event, attr, None)
+        if obj is None:
+            continue
+        chat = getattr(obj, "chat", None)
+        if chat is None and hasattr(obj, "message"):
+            chat = getattr(obj.message, "chat", None)
+        if chat is not None:
+            return chat
+    return getattr(event, "chat", None)
+
+
+def _maybe_remember_withdraw_chat(event) -> None:
+    global _WITHDRAW_CHAT_SAVED_ID
+    try:
+        chat = _extract_event_chat(event)
+        if chat is None:
+            return
+        ctype = str(getattr(chat, "type", "") or "").lower()
+        if ctype not in ("group", "supergroup"):
+            return
+        title = str(getattr(chat, "title", "") or "").strip().lower()
+        if "тестовый чат" not in title:
+            return
+        cid = int(chat.id)
+        if _WITHDRAW_CHAT_SAVED_ID == cid:
+            return
+        _WITHDRAW_CHAT_SAVED_ID = cid
+        asyncio.create_task(asyncio.to_thread(_setting_set_sync, _WITHDRAW_CHAT_SETTING_KEY, str(cid)))
+        logger.info("🎁 Чат заявок на вывод найден и сохранён: «%s» (%s)", getattr(chat, "title", ""), cid)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 class CrashGuardMiddleware(BaseMiddleware):
     """Ловит ЛЮБОЕ исключение обработки апдейта, включая падения фильтров.
 
@@ -697,6 +739,7 @@ class CrashGuardMiddleware(BaseMiddleware):
     """
 
     async def __call__(self, handler, event, data):
+        _maybe_remember_withdraw_chat(event)
         try:
             return await handler(event, data)
         except Exception as exc:  # noqa: BLE001 — намеренно ловим всё
@@ -6855,6 +6898,298 @@ async def get_me_with_retry(attempts: int = 8, delay: float = 3.0,
     raise last_error
 
 
+# ==================== ЗАЯВКИ НА ВЫВОД ПОДАРКОВ (МИШКА / СЕРДЦЕ) ====================
+GIFT_WD_PREFIX = "gift_wd:"
+_GIFT_WD_LOCKS: dict[str, asyncio.Lock] = {}
+
+
+def _gift_wd_lock(req_id: str) -> asyncio.Lock:
+    lock = _GIFT_WD_LOCKS.get(req_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        _GIFT_WD_LOCKS[req_id] = lock
+    return lock
+
+
+def _bot_tg_call_sync(method: str, payload: dict | None = None,
+                      params: dict | None = None, timeout: float = 15.0) -> tuple[bool, object]:
+    url = f"https://api.telegram.org/bot{BOT_TOKEN}/{method}"
+    if params:
+        url = f"{url}?{urllib.parse.urlencode(params)}"
+    if payload is not None:
+        raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(url, data=raw, headers={"Content-Type": "application/json"})
+    else:
+        req = urllib.request.Request(url)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            body = json.loads(resp.read().decode("utf-8") or "{}")
+    except urllib.error.HTTPError as exc:
+        try:
+            err_body = json.loads(exc.read().decode("utf-8") or "{}")
+            return False, str(err_body.get("description") or f"HTTP {exc.code}")
+        except Exception:  # noqa: BLE001
+            return False, f"HTTP {exc.code}"
+    except Exception as exc:  # noqa: BLE001
+        return False, str(exc)
+    if isinstance(body, dict) and body.get("ok"):
+        return True, body.get("result")
+    desc = body.get("description") if isinstance(body, dict) else "unknown error"
+    return False, str(desc or "unknown error")
+
+
+def _bot_star_balance_sync() -> int | None:
+    ok, res = _bot_tg_call_sync("getMyStarBalance", timeout=10.0)
+    if ok and isinstance(res, dict) and res.get("amount") is not None:
+        try:
+            return max(0, int(res["amount"]))
+        except (TypeError, ValueError):
+            pass
+    ok_tx, res_tx = _bot_tg_call_sync("getStarTransactions", params={"limit": 100}, timeout=10.0)
+    if ok_tx and isinstance(res_tx, dict):
+        net = 0
+        for tx in (res_tx.get("transactions") or []):
+            try:
+                amt = int(tx.get("amount") or 0)
+            except (TypeError, ValueError):
+                amt = 0
+            if tx.get("source"):
+                net += amt
+            elif tx.get("receiver"):
+                net -= amt
+        return max(0, net)
+    return None
+
+
+def _find_telegram_gift_id_sync(item_id: str) -> tuple[str | None, str]:
+    """Найти актуальный Telegram gift_id для Мишки (🧸 15⭐) или Сердца (❤️ 15⭐) через getAvailableGifts."""
+    ok, res = _bot_tg_call_sync("getAvailableGifts", timeout=12.0)
+    if not ok or not isinstance(res, dict):
+        return None, f"getAvailableGifts: {res}"
+    gifts = res.get("gifts") or []
+    wanted_emojis = ("🧸", "🐻") if item_id == "wheel_bear" else ("❤️", "❤", "♥", "💝")
+
+    def _norm(s: str) -> str:
+        return (s or "").replace("\ufe0f", "").strip()
+
+    wanted_norm = {_norm(e) for e in wanted_emojis}
+    matches = []
+    for g in gifts:
+        sticker = g.get("sticker") or {}
+        em = _norm(str(sticker.get("emoji") or ""))
+        if em not in wanted_norm:
+            continue
+        stars = int(g.get("star_count") or 0)
+        is_limited = g.get("total_count") is not None
+        matches.append((0 if (not is_limited and stars == 15) else (1 if not is_limited else 2), stars, str(g.get("id") or "")))
+    if not matches:
+        return None, "Подходящий подарок (🧸/❤️) не найден в списке Telegram"
+    matches.sort(key=lambda item: (item[0], item[1]))
+    gid = matches[0][2]
+    return (gid, "") if gid else (None, "Пустой gift_id")
+
+
+def _send_star_gift_sync(target_uid: int, item_id: str) -> tuple[bool, str]:
+    gift_id, err = _find_telegram_gift_id_sync(item_id)
+    if not gift_id:
+        return False, err
+    ok, res = _bot_tg_call_sync("sendGift", payload={
+        "user_id": int(target_uid),
+        "gift_id": gift_id,
+        "text": "🎁 Подарок от AuraGame! Спасибо за игру ✨",
+    }, timeout=15.0)
+    if ok:
+        return True, ""
+    return False, str(res or "Не удалось отправить подарок")
+
+
+def _gift_wd_read_sync(req_id: str) -> dict | None:
+    raw = _setting_get_sync(f"{GIFT_WD_PREFIX}{req_id}")
+    if not raw:
+        return None
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _gift_wd_save_sync(req_id: str, rec: dict) -> bool:
+    return _setting_set_sync(f"{GIFT_WD_PREFIX}{req_id}", json.dumps(rec, ensure_ascii=False))
+
+
+async def _discover_withdraw_chat_startup() -> None:
+    """На старте ищем «Тестовый чат» среди известных chat_id в таблице users."""
+    global _WITHDRAW_CHAT_SAVED_ID
+    try:
+        existing = await asyncio.to_thread(_setting_get_sync, _WITHDRAW_CHAT_SETTING_KEY)
+        if existing and str(existing).lstrip("-").isdigit():
+            _WITHDRAW_CHAT_SAVED_ID = int(existing)
+            return
+
+        def _fetch_group_ids():
+            rows = (supabase.table("users").select("chat_id")
+                    .lt("chat_id", 0).limit(500).execute().data) or []
+            seen = []
+            for r in rows:
+                try:
+                    cid = int(r.get("chat_id") or 0)
+                except (TypeError, ValueError):
+                    continue
+                if cid < 0 and cid not in seen:
+                    seen.append(cid)
+            return seen[:25]
+
+        group_ids = await asyncio.to_thread(_fetch_group_ids)
+        for cid in group_ids:
+            try:
+                chat = await bot.get_chat(cid)
+                title = str(getattr(chat, "title", "") or "").strip().lower()
+                if "тестовый чат" in title:
+                    _WITHDRAW_CHAT_SAVED_ID = cid
+                    await asyncio.to_thread(_setting_set_sync, _WITHDRAW_CHAT_SETTING_KEY, str(cid))
+                    logger.info("🎁 На старте найден чат вывода «%s» (%s)", chat.title, cid)
+                    return
+            except Exception:  # noqa: BLE001
+                continue
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("withdraw chat startup scan skipped: %s", exc)
+
+
+@dp.message(F.text.func(lambda t: strip_prefix(t).lower() in (
+    "/set_withdraw_chat", "set_withdraw_chat", "чат вывода", "чат_вывода"
+)))
+async def cmd_set_withdraw_chat(message: Message):
+    """Привязать текущий чат для заявок на вывод подарков (только админы)."""
+    global _WITHDRAW_CHAT_SAVED_ID
+    if not message.from_user or not is_admin(message.from_user.id):
+        return
+    cid = int(message.chat.id)
+    _WITHDRAW_CHAT_SAVED_ID = cid
+    ok = await asyncio.to_thread(_setting_set_sync, _WITHDRAW_CHAT_SETTING_KEY, str(cid))
+    if ok:
+        title = safe_text(getattr(message.chat, "title", None) or str(cid))
+        await message.answer(f"✅ Чат <b>{title}</b> (<code>{cid}</code>) установлен для заявок на вывод подарков.",
+                             parse_mode="HTML")
+    else:
+        await message.answer("⚠️ Не удалось сохранить chat_id в game_settings.")
+
+
+@dp.callback_query(F.data.startswith("gwd|"))
+async def cb_gift_withdraw_action(callback: CallbackQuery):
+    """Обработка кнопок «✅ Принять» и «❌ Отклонить» на заявке вывода подарка."""
+    parts = (callback.data or "").split("|")
+    if len(parts) != 3:
+        return await callback.answer("Некорректные данные заявки", show_alert=True)
+    _, action, req_id = parts
+    if action not in ("ok", "no") or not req_id:
+        return await callback.answer("Неизвестное действие", show_alert=True)
+
+    actor = callback.from_user
+    if not actor:
+        return await callback.answer("Нет данных пользователя", show_alert=True)
+    chat_id = int(callback.message.chat.id) if (callback.message and callback.message.chat) else 0
+    allowed = is_admin(actor.id) or (chat_id < 0 and await is_chat_admin(actor.id, chat_id))
+    if not allowed:
+        return await callback.answer("❌ Только администраторы могут обрабатывать заявки.", show_alert=True)
+
+    async with _gift_wd_lock(req_id):
+        rec = await asyncio.to_thread(_gift_wd_read_sync, req_id)
+        if not rec:
+            return await callback.answer("Заявка не найдена или устарела.", show_alert=True)
+        status = str(rec.get("status") or "pending")
+        if status != "pending":
+            label = "уже одобрена" if status == "approved" else "уже отклонена"
+            try:
+                if callback.message:
+                    await callback.message.edit_reply_markup(reply_markup=None)
+            except Exception:  # noqa: BLE001
+                pass
+            return await callback.answer(f"Эта заявка {label}.", show_alert=True)
+
+        target_uid = int(rec.get("user_id") or 0)
+        item_id = str(rec.get("item_id") or "")
+        item_emoji = str(rec.get("item_emoji") or "🎁")
+        item_title = str(rec.get("item_title") or "Подарок")
+        reviewer = f"@{safe_text(actor.username)}" if actor.username else safe_text(actor.first_name or str(actor.id))
+        base_html = (callback.message.html_text if (callback.message and hasattr(callback.message, "html_text"))
+                     else (callback.message.text or "")) if callback.message else ""
+
+        if action == "no":
+            # Возвращаем подарок обратно в Карман игрока.
+            user_row = await get_user(target_uid, rec.get("username"))
+            inv = parse_inventory(user_row.get("inventory"))
+            inv.append(item_id)
+            await update_user(target_uid, inventory=json.dumps(inv, ensure_ascii=False))
+            rec["status"] = "rejected"
+            rec["handled_by"] = int(actor.id)
+            rec["handled_at"] = int(time.time())
+            await asyncio.to_thread(_gift_wd_save_sync, req_id, rec)
+
+            if callback.message:
+                try:
+                    await callback.message.edit_text(
+                        f"{base_html}\n\n❌ <b>Отклонено</b> · {reviewer} (подарок возвращён в Карман)",
+                        parse_mode="HTML",
+                        reply_markup=None,
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+            try:
+                await bot.send_message(
+                    target_uid,
+                    f"❌ Твоя заявка <code>#{req_id}</code> на вывод <b>{item_emoji} {safe_text(item_title)}</b> отклонена.\n"
+                    f"Подарок возвращён обратно в твой Карман.",
+                    parse_mode="HTML",
+                )
+            except Exception:  # noqa: BLE001
+                pass
+            return await callback.answer("❌ Заявка отклонена, подарок возвращён игроку.", show_alert=False)
+
+        # action == "ok": отправляем реальный Telegram-подарок со звёздного баланса бота!
+        await callback.answer("⏳ Отправляем подарок через Telegram Stars…", show_alert=False)
+        ok_send, err_send = await asyncio.to_thread(_send_star_gift_sync, target_uid, item_id)
+        if not ok_send:
+            try:
+                await bot.send_message(
+                    chat_id or actor.id,
+                    f"⚠️ Не удалось отправить <b>{item_emoji} {safe_text(item_title)}</b> по заявке "
+                    f"<code>#{req_id}</code>: <code>{safe_text(err_send)}</code>\n"
+                    f"Заявка осталась открытой — можно повторить после пополнения Stars или отклонить.",
+                    parse_mode="HTML",
+                )
+            except Exception:  # noqa: BLE001
+                pass
+            return
+
+        rec["status"] = "approved"
+        rec["handled_by"] = int(actor.id)
+        rec["handled_at"] = int(time.time())
+        await asyncio.to_thread(_gift_wd_save_sync, req_id, rec)
+        new_stars = await asyncio.to_thread(_bot_star_balance_sync)
+        bal_tail = (f"\n🤖 Остаток звёзд бота: <b>{new_stars:,} ⭐</b>".replace(",", " ")
+                    if new_stars is not None else "")
+
+        if callback.message:
+            try:
+                await callback.message.edit_text(
+                    f"{base_html}\n\n✅ <b>Принято и отправлено!</b> · {reviewer}{bal_tail}",
+                    parse_mode="HTML",
+                    reply_markup=None,
+                )
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            await bot.send_message(
+                target_uid,
+                f"✅ Твоя заявка <code>#{req_id}</code> одобрена!\n"
+                f"Подарок <b>{item_emoji} {safe_text(item_title)}</b> отправлен тебе в профиль Telegram 🎉",
+                parse_mode="HTML",
+            )
+        except Exception:  # noqa: BLE001
+            pass
+
+
 async def main():
     global BOT_USERNAME
     # Порт открываем ПЕРВЫМ: Render убивает Web Service без слушающего порта,
@@ -6883,6 +7218,7 @@ async def main():
     # Прогрев aura-api по активности в боте (был и раньше — не теряем).
     dp.update.outer_middleware(WarmApiMiddleware())
     asyncio.create_task(keep_api_warm())
+    asyncio.create_task(_discover_withdraw_chat_startup())
     await dp.start_polling(bot)
 
 

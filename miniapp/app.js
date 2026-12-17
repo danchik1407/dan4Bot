@@ -792,16 +792,95 @@ function renderProfileGifts() {
     if (heartTile) heartTile.classList.toggle('has-items', heartCount > 0);
 }
 
+let giftWithdrawItemId = '';
+let giftWithdrawBusy = false;
+
 function profileGiftWithdraw(itemId) {
+    const id = String(itemId || '').trim();
+    if (id !== 'wheel_bear' && id !== 'wheel_heart') return;
     if (tg && tg.HapticFeedback) {
         try { tg.HapticFeedback.impactOccurred('light'); } catch (e) {}
     }
-    const label = itemId === 'wheel_heart' ? '❤️ Сердце' : '🐻 Мишка';
-    const msg = `${label}: вывод — скоро будет доступно!`;
-    if (tg && typeof tg.showAlert === 'function') {
-        tg.showAlert(msg);
-    } else {
-        fwheelShowToast(msg, 3000);
+    const owned = inventory.filter(x => x === id).length;
+    if (owned <= 0) {
+        return tg.showAlert('У тебя нет этого подарка в Кармане.');
+    }
+    giftWithdrawItemId = id;
+    const isHeart = id === 'wheel_heart';
+    const modal = document.getElementById('gift-withdraw-modal');
+    const art = document.getElementById('gift-wd-art');
+    const title = document.getElementById('gift-wd-title');
+    const stock = document.getElementById('gift-wd-stock');
+    const btn = document.getElementById('gift-wd-submit');
+    if (art) {
+        const src = miniappAsset(isHeart ? 'prize_heart.png' : 'prize_bear.png');
+        const cls = isHeart ? 'tg-heart-anim' : 'tg-bear-anim';
+        art.innerHTML = `<img class="${cls}" src="${src}" alt="">`;
+    }
+    if (title) title.textContent = isHeart ? 'Вывод: ❤️ Сердце' : 'Вывод: 🧸 Мишка';
+    if (stock) stock.textContent = `В наличии в Кармане: ×${formatCoins(owned)}`;
+    if (btn) {
+        btn.disabled = false;
+        btn.textContent = '📨 Создать заявку';
+    }
+    if (modal) {
+        modal.classList.add('show');
+        modal.setAttribute('aria-hidden', 'false');
+    }
+}
+
+function closeGiftWithdrawModal() {
+    if (giftWithdrawBusy) return;
+    const modal = document.getElementById('gift-withdraw-modal');
+    if (modal) {
+        modal.classList.remove('show');
+        modal.setAttribute('aria-hidden', 'true');
+    }
+    giftWithdrawItemId = '';
+}
+
+async function confirmGiftWithdraw() {
+    if (giftWithdrawBusy || !giftWithdrawItemId) return;
+    const itemId = giftWithdrawItemId;
+    giftWithdrawBusy = true;
+    const btn = document.getElementById('gift-wd-submit');
+    if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'Отправляем заявку…';
+    }
+    try {
+        const data = await apiPost('/api/gift/withdraw_request', {
+            item_id: itemId,
+            request_id: requestId(),
+        }, { fallback: 'Не удалось создать заявку на вывод' });
+        if (data && data.ok) {
+            playSound('win');
+            if (tg && tg.HapticFeedback) {
+                try { tg.HapticFeedback.notificationOccurred('success'); } catch (e) {}
+            }
+            if (Array.isArray(data.inventory)) inventory = data.inventory;
+            syncFwheelClaims(data.fwheel_claims, inventory);
+            updateUI();
+            giftWithdrawBusy = false;
+            closeGiftWithdrawModal();
+            const reqTag = data.request_id ? ` #${data.request_id}` : '';
+            if (typeof fwheelShowToast === 'function') {
+                fwheelShowToast(`✅ Заявка${reqTag} создана и отправлена на проверку!`, 3200);
+            } else if (tg && typeof tg.showAlert === 'function') {
+                tg.showAlert(`✅ Заявка${reqTag} создана! Ожидайте одобрения администратором.`);
+            }
+            return;
+        }
+    } catch (e) {
+        const msg = (e && e.message) || 'Не удалось создать заявку на вывод';
+        if (tg && typeof tg.showAlert === 'function') tg.showAlert(msg);
+        else if (typeof fwheelShowToast === 'function') fwheelShowToast(msg, 3000);
+    } finally {
+        giftWithdrawBusy = false;
+        if (btn) {
+            btn.disabled = false;
+            btn.textContent = '📨 Создать заявку';
+        }
     }
 }
 
@@ -4114,6 +4193,27 @@ function passiveIncomeLabel(itemId) {
     return `<small class="shop-income">приносит ${value} ${COIN_IMG}/час</small>`;
 }
 
+let shopBuyQty = 1;
+let shopLastBuyTapAt = 0;
+let shopBuyQueue = [];
+let shopBuyDraining = false;
+
+function setShopBuyQty(qty) {
+    const n = [1, 5, 10].includes(Number(qty)) ? Number(qty) : 1;
+    shopBuyQty = n;
+    document.querySelectorAll('#shop-qty-bar .shop-qty-btn').forEach(btn => {
+        btn.classList.toggle('active', Number(btn.dataset.qty) === n);
+    });
+    document.querySelectorAll('.shop-item[data-item]').forEach(card => {
+        const id = card.dataset.item;
+        const item = SHOP_ITEMS[id];
+        const btn = card.querySelector('.buy-btn');
+        if (btn && item) {
+            btn.textContent = n > 1 ? `Купить ×${n}` : 'Купить';
+        }
+    });
+}
+
 function renderShop() {
     const grid = document.getElementById('shop-grid');
     if (!grid) return;
@@ -4124,13 +4224,11 @@ function renderShop() {
         grid.innerHTML = `<div class="inv-empty">${emptyText}</div>`;
         return;
     }
+    const btnLabel = shopBuyQty > 1 ? `Купить ×${shopBuyQty}` : 'Купить';
     grid.innerHTML = ids.map(itemId => {
         const item = SHOP_ITEMS[itemId];
-        // «Осталось: X из Y» мелким шрифтом под капсулой; при нуле карточку не рисуем.
         const hasStock = item.stock != null && item.stockTotal != null && item.stockReady !== false;
         if (hasStock && item.stock <= 0) return '';
-        // Лимитов нет — про остаток не пишем ничего. Если лимиты вернут и остаток
-        // неизвестен, вместо фиктивного «1 000 из 1 000» будет честная подпись.
         const stockText = item.unlimited ? '' : (hasStock
             ? `<small class="shop-stock${item.stock <= Math.max(1, Math.round(item.stockTotal * 0.1)) ? ' low' : ''}">Осталось: ${formatCoins(item.stock)} из ${formatCoins(item.stockTotal)}</small>`
             : (item.stockTotal != null ? `<small class="shop-stock muted">Остаток уточняется</small>` : ''));
@@ -4145,26 +4243,20 @@ function renderShop() {
                 <p>${coinAmount(item.price)}</p>
                 ${passiveIncomeLabel(itemId)}
                 ${stockText}
-                <button class="buy-btn" onclick="buyItem('${itemId}')">Купить</button>
+                <button class="buy-btn" onclick="buyItem('${itemId}')">${btnLabel}</button>
             </article>
         `;
     }).join('');
-    // Если сервер прямо говорит, что тираж не ведётся, карточки не должны
-    // показывать «Осталось: 1 000 из 1 000» — это и было причиной ложного
-    // «Товар распродан» после успешной на вид покупки.
 }
 
-// Задача 127: «нажал — купил, и сразу можно следующую». Раньше после покупки
-// висело окно «✅ Успешно куплено!» (1.5 с), а потом шла ПОЛНАЯ перерисовка
-// магазина и запрос каталога заново — на телефоне это те самые 3–5 секунд.
-// Теперь цена и остаток меняются в момент нажатия, карточка обновляется точечно
-// (сетку не перерисовываем), а каталог перечитывается фоном.
 let shopRefreshTimer = null;
 function scheduleShopRefresh(delay) {
     if (shopRefreshTimer) clearTimeout(shopRefreshTimer);
     shopRefreshTimer = setTimeout(() => {
         shopRefreshTimer = null;
-        if (typeof loadShopItems === 'function') loadShopItems();
+        if (!shopBuyDraining && !shopBuyQueue.length && typeof loadShopItems === 'function') {
+            loadShopItems();
+        }
     }, delay || 1500);
 }
 
@@ -4186,67 +4278,99 @@ function patchShopCard(itemId) {
 }
 
 async function buyItem(itemId) {
-    if (isProcessing) return;
+    // Защита от случайного двойного тапа в пределах 140 мс, но без блокировки на 3–5 секунд!
+    const now = Date.now();
+    if (isProcessing && (now - shopLastBuyTapAt) < 140) return;
+    shopLastBuyTapAt = now;
     const item = SHOP_ITEMS[itemId];
     if (!item) return tg.showAlert("Неизвестный товар");
-    if (balance < item.price) return tg.showAlert("Недостаточно коинов!");
-    isProcessing = true;
-    const buyPrice = Number(item.price) || 0;
+    const qty = Math.max(1, Number(shopBuyQty) || 1);
+    const unitPrice = Number(item.price) || 0;
+    const buyPrice = unitPrice * qty;
+    if (balance < buyPrice) return tg.showAlert("Недостаточно коинов!");
     const stockBefore = (item.stock != null) ? item.stock : null;
+    if (stockBefore != null && item.stockReady !== false && stockBefore < qty) {
+        return tg.showAlert(`Осталось только ${stockBefore} шт.`);
+    }
     const balanceBefore = balance;
-    // Оптимистично: баланс и остаток меняются в момент нажатия, без ожидания сети.
+    // Оптимистично: баланс, инвентарь и остаток меняются мгновенно в момент клика.
     balance = balanceBefore - buyPrice;
     balanceKnown = true;
-    if (stockBefore != null && stockBefore > 0 && item.stockReady !== false) item.stock = stockBefore - 1;
+    for (let i = 0; i < qty; i += 1) inventory.push(itemId);
+    if (stockBefore != null && stockBefore >= qty && item.stockReady !== false) {
+        item.stock = stockBefore - qty;
+    }
     updateUI();
     patchShopCard(itemId);
     playSound('click');
+
+    // Ставим покупку в фоновую очередь: игрок может сразу жать «Купить» дальше без ожидания сети!
+    shopBuyQueue.push({ itemId, qty, buyPrice, balanceBefore, stockBefore, reqId: requestId() });
+    if (shopBuyDraining) return;
+    shopBuyDraining = true;
+    isProcessing = true;
     try {
-        const res = await fetch(`${API_URL}/api/buy_item`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ initData: tg.initData, item_id: itemId, request_id: requestId() })
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-            // Откат: сервер покупку не принял — возвращаем цену и остаток.
-            balance = balanceBefore;
-            if (stockBefore != null) item.stock = stockBefore;
-            updateUI();
-            patchShopCard(itemId);
-            tg.showAlert(data.detail || "Не удалось купить предмет");
-            if (res.status === 400 || res.status === 403) loadShopItems();
-            return;
+        while (shopBuyQueue.length) {
+            const job = shopBuyQueue.shift();
+            const curItem = SHOP_ITEMS[job.itemId];
+            try {
+                const res = await fetch(`${API_URL}/api/buy_item`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        initData: tg.initData,
+                        item_id: job.itemId,
+                        quantity: job.qty,
+                        request_id: job.reqId,
+                    })
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    // Откатываем сбойную покупку и очищаем оставшиеся из очереди, чтобы не плодить ошибки.
+                    shopBuyQueue = [];
+                    const balanceBefore = job.balanceBefore;
+                    balance = balanceBefore;
+                    if (curItem && job.stockBefore != null) curItem.stock = job.stockBefore;
+                    for (let i = 0; i < job.qty; i += 1) {
+                        const idx = inventory.lastIndexOf(job.itemId);
+                        if (idx !== -1) inventory.splice(idx, 1);
+                    }
+                    updateUI();
+                    patchShopCard(job.itemId);
+                    tg.showAlert(data.detail || "Не удалось купить предмет");
+                    if (res.status === 400 || res.status === 403) loadShopItems();
+                    break;
+                }
+                // Синхронизируемся с сервером только когда вся очередь завершена (чтобы не дёргать баланс назад).
+                if (!shopBuyQueue.length) {
+                    const shopBalance = Number(data.new_balance);
+                    if (Number.isFinite(shopBalance)) { balance = shopBalance; balanceKnown = true; }
+                    if (Array.isArray(data.inventory)) inventory = data.inventory;
+                }
+                if (curItem) {
+                    if (!data.unlimited) {
+                        if (data.stock_ready === false) shopStockUnreliable = true;
+                        else if (data.stock_ready === true) shopStockUnreliable = false;
+                    }
+                    if (!shopBuyQueue.length && data.stock != null) curItem.stock = Number(data.stock);
+                    curItem.stockReady = data.stock_ready !== false && !shopStockUnreliable;
+                }
+                updateUI();
+                patchShopCard(job.itemId);
+                scheduleShopRefresh(1500);
+            } catch (e) {
+                console.error("Ошибка покупки", e);
+                shopBuyQueue = [];
+                balance = job.balanceBefore;
+                if (curItem && job.stockBefore != null) curItem.stock = job.stockBefore;
+                updateUI();
+                patchShopCard(job.itemId);
+                tg.showAlert("Ошибка соединения");
+                break;
+            }
         }
-        // Задача 60: пустое поле в ответе раньше превращало баланс в undefined.
-        const shopBalance = Number(data.new_balance);
-        if (Number.isFinite(shopBalance)) { balance = shopBalance; balanceKnown = true; }
-        if (Array.isArray(data.inventory)) inventory = data.inventory;
-        updateUI();
-        // Тираж уменьшился — сначала ставим остаток из ответа сервера (видно сразу,
-        // даже если следующий запрос не дойдёт), потом перечитываем каталог целиком.
-        // Сервер не смог списать тираж → числам в этой сессии больше не верим:
-        // следующий каталог может прочитать старую строку и снова показать
-        // «1 000 из 1 000» после покупки.
-        if (!data.unlimited) {
-            if (data.stock_ready === false) shopStockUnreliable = true;
-            else if (data.stock_ready === true) shopStockUnreliable = false;
-        }
-        if (data.stock != null) item.stock = Number(data.stock);
-        item.stockReady = data.stock_ready !== false && !shopStockUnreliable;
-        updateUI();
-        patchShopCard(itemId);
-        if (data.stock_warning) console.warn('Магазин:', data.stock_warning);
-        // Каталог обновляем фоном и с задержкой: игрок уже может жать следующую.
-        scheduleShopRefresh(1500);
-    } catch(e) {
-        console.error("Ошибка покупки", e);
-        balance = balanceBefore;
-        if (stockBefore != null) item.stock = stockBefore;
-        updateUI();
-        patchShopCard(itemId);
-        tg.showAlert("Ошибка соединения");
     } finally {
+        shopBuyDraining = false;
         isProcessing = false;
     }
 }

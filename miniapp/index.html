@@ -12,7 +12,7 @@
     <meta http-equiv="Pragma" content="no-cache">
     <meta http-equiv="Expires" content="0">
     <title>AURA GAME</title>
-    <link rel="stylesheet" href="style.css?v=aura-140">
+    <link rel="stylesheet" href="style.css?v=aura-142">
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
 </head>
 <body>
@@ -488,6 +488,12 @@
 
         <section id="tab-shop" class="tab">
             <div class="page-header"><h2>🛒 Магазин</h2></div>
+            <div class="shop-qty-bar" id="shop-qty-bar" role="group" aria-label="Количество за клик">
+                <span class="shop-qty-label">За клик:</span>
+                <button type="button" class="shop-qty-btn active" data-qty="1" onclick="setShopBuyQty(1)">×1</button>
+                <button type="button" class="shop-qty-btn" data-qty="5" onclick="setShopBuyQty(5)">×5</button>
+                <button type="button" class="shop-qty-btn" data-qty="10" onclick="setShopBuyQty(10)">×10</button>
+            </div>
             <div class="shop-grid" id="shop-grid"><div class="inv-empty">Загрузка магазина…</div></div>
         </section>
 
@@ -534,6 +540,27 @@
                 <div class="pocket-claims-list" id="pocket-claims-list"></div>
             </div>
         </section>
+
+        <!-- Модалка создания заявки на вывод подарка (Мишка / Сердце) со звёздного баланса бота -->
+        <div class="gift-wd-modal" id="gift-withdraw-modal" aria-hidden="true"
+             onclick="if (event.target === this && !giftWithdrawBusy) closeGiftWithdrawModal()">
+            <div class="gift-wd-card">
+                <div class="gift-wd-art" id="gift-wd-art"></div>
+                <h3 class="gift-wd-title" id="gift-wd-title">Вывод подарка</h3>
+                <div class="gift-wd-badge" id="gift-wd-badge">15 ⭐ · в профиль Telegram</div>
+                <p class="gift-wd-desc" id="gift-wd-desc">
+                    После создания заявки подарок зарезервируется и заявка уйдёт администраторам.
+                    Если заявку отклонят — подарок сразу вернётся в Карман.
+                </p>
+                <div class="gift-wd-stock" id="gift-wd-stock"></div>
+                <div class="gift-wd-actions">
+                    <button type="button" class="gift-wd-submit" id="gift-wd-submit" onclick="confirmGiftWithdraw()">
+                        📨 Создать заявку
+                    </button>
+                    <button type="button" class="gift-wd-cancel" onclick="closeGiftWithdrawModal()">Отмена</button>
+                </div>
+            </div>
+        </div>
 
         <section id="tab-profile" class="tab">
             <div class="page-header"><h2>👤 Профиль</h2></div>
@@ -1474,6 +1501,6 @@
          маленькой кнопкой ⚙️ рядом с ником в шапке (см. #admin-gear). -->
     </nav>
 
-    <script src="app.js?v=aura-141" defer></script>
+    <script src="app.js?v=aura-142" defer></script>
 </body>
 </html>

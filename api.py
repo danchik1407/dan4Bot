@@ -4,6 +4,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 import asyncio
+import html
 import uuid
 import logging
 import threading, os, hashlib, hmac, json, time, random, secrets, uvicorn, datetime, math, urllib.request, urllib.parse
@@ -91,7 +92,7 @@ async def _http_json(url, method: str = "GET", params=None, payload=None, timeou
 
 
 # Номер сборки: по нему из /api/health видно, что на сервисе НЕ старый код.
-API_BUILD = "2026-12-17-task141-crash-smooth-mult"
+API_BUILD = "2026-12-17-task142-fast-shop-gift-withdraw"
 
 # Момент старта процесса. По нему видно, что сервис только что «проснулся»:
 # Render на бесплатном тарифе усыпляет Web Service через 15 минут без входящих
@@ -2936,9 +2937,19 @@ def _idempotency_key(user_id, request_id, endpoint: str) -> Optional[str]:
     return f"{endpoint}:{user_id}:{raw}"
 
 
-def idempotency_lookup(key: Optional[str]):
+_IDEM_MEM_CACHE: dict[str, tuple[float, dict]] = {}
+
+
+def idempotency_lookup(key: Optional[str], memory_only: bool = False):
     """Сохранённый ответ или None. Ошибка базы не должна ломать оплату."""
     if not key:
+        return None
+    mem = _IDEM_MEM_CACHE.get(key)
+    if mem is not None:
+        if (time.time() - mem[0]) <= IDEMPOTENCY_TTL:
+            return dict(mem[1])
+        _IDEM_MEM_CACHE.pop(key, None)
+    if memory_only:
         return None
     try:
         res = (supabase.table(IDEMPOTENCY_TABLE).select("response, created_at")
@@ -2949,8 +2960,6 @@ def idempotency_lookup(key: Optional[str]):
         return None
     row = res.data[0]
     created = row.get("created_at")
-    # Устаревший ключ считаем недействительным: иначе «через сутки» игрок
-    # получил бы старый ответ вместо новой покупки.
     stamp = _parse_timestamp(created)
     if stamp is not None and time.time() - stamp > IDEMPOTENCY_TTL:
         return None
@@ -2960,20 +2969,33 @@ def idempotency_lookup(key: Optional[str]):
             payload = json.loads(payload)
         except (TypeError, ValueError):
             return None
-    return payload if isinstance(payload, dict) else None
+    if isinstance(payload, dict):
+        _IDEM_MEM_CACHE[key] = (time.time(), dict(payload))
+        return payload
+    return None
 
 
-def idempotency_store(key: Optional[str], user_id, endpoint: str, payload: dict) -> None:
+def idempotency_store(key: Optional[str], user_id, endpoint: str, payload: dict, async_db: bool = False) -> None:
     if not key or not isinstance(payload, dict):
         return
-    try:
-        _insert_tolerant(IDEMPOTENCY_TABLE, {
-            "key": key, "user_id": int(user_id), "endpoint": endpoint,
-            "response": json.dumps(payload, ensure_ascii=False),
-            "created_at": _now_iso(),
-        }, upsert=True, on_conflict="key", logger_prefix="IDEMPOTENCY: ")
-    except Exception as exc:  # noqa: BLE001 — не роняем уже совершённую операцию
-        logger.warning("Не удалось сохранить idempotency-ключ %s: %s", key, exc)
+    if len(_IDEM_MEM_CACHE) > 4000:
+        _IDEM_MEM_CACHE.clear()
+    _IDEM_MEM_CACHE[key] = (time.time(), dict(payload))
+
+    def _write():
+        try:
+            _insert_tolerant(IDEMPOTENCY_TABLE, {
+                "key": key, "user_id": int(user_id), "endpoint": endpoint,
+                "response": json.dumps(payload, ensure_ascii=False),
+                "created_at": _now_iso(),
+            }, upsert=True, on_conflict="key", logger_prefix="IDEMPOTENCY: ")
+        except Exception as exc:  # noqa: BLE001 — не роняем уже совершённую операцию
+            logger.warning("Не удалось сохранить idempotency-ключ %s: %s", key, exc)
+
+    if async_db:
+        threading.Thread(target=_write, daemon=True).start()
+    else:
+        _write()
 
 
 def _enforce_bet_limit(user_id, total_bet):
@@ -4237,6 +4259,7 @@ class BuyItem(BaseModel):
     initData: str
     item_id: str
     price: Optional[int] = None
+    quantity: int = 1
     # Ключ идемпотентности: повторный запрос с тем же id вернёт сохранённый ответ.
     request_id: Optional[str] = None
 
@@ -6913,19 +6936,20 @@ async def buy_item(data: BuyItem):
     require_game_open("shop", user_id)     # задача 87: рубильник «Магазина»
     if data.item_id not in SHOP_ITEMS:
         raise HTTPException(status_code=400, detail="Неизвестный предмет магазина")
+    qty = max(1, min(50, int(data.quantity or 1)))
 
-    # Идемпотентность: двойной тап по «Купить» не должен списать коины дважды.
+    # Идемпотентность: быстрый in-memory кэш (0 мс) + фоновая запись в БД.
     idem_key = _idempotency_key(user_id, data.request_id, "buy_item")
-    cached = idempotency_lookup(idem_key)
+    cached = idempotency_lookup(idem_key, memory_only=True)
     if cached is not None:
         cached["idempotent_replay"] = True
         return cached
 
     try:
         result = await asyncio.to_thread(purchase_shop_item, supabase, user_id, data.item_id,
-                                         ADMIN_IDS, "mini")
+                                         ADMIN_IDS, "mini", qty)
     except ShopPurchaseError as exc:
-        print(f"МАГАЗИН: отказ user_id={user_id} item={data.item_id} "
+        print(f"МАГАЗИН: отказ user_id={user_id} item={data.item_id} x{qty} "
               f"[{exc.status_code}] {exc.message}", flush=True)
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
     except Exception as exc:  # noqa: BLE001 — любая поломка базы должна быть читаемой
@@ -6933,22 +6957,13 @@ async def buy_item(data: BuyItem):
                          user_id, data.item_id)
         raise HTTPException(status_code=503, detail=_db_error_detail(
             exc, "Не удалось завершить покупку, попробуйте ещё раз")) from exc
-    # Задача 74: расходы в магазине. Считаем по факту покупки: сервер уже
-    # списал цену из каталога, значит это ровно то, что ушло из кошелька.
-    _bought_price = int((SHOP_ITEMS.get(data.item_id) or {}).get("price") or 0)
+    _bought_price = int((SHOP_ITEMS.get(data.item_id) or {}).get("price") or 0) * qty
     if _bought_price > 0:
         stats_note(user_id, coins_spent=_bought_price, spent_shop=_bought_price)
     if STOCK_LIMITS_ENABLED and not result.get("stock_ready", True):
-        # Купили, но тираж не списан: говорим прямо, а не делаем вид, что всё хорошо.
-        print(f"МАГАЗИН: ВНИМАНИЕ тираж не списан (stock_ready=false) item={data.item_id} — "
-              f"примените supabase/migrations/20261104000000_shop_stock_fix.sql", flush=True)
         result["stock_warning"] = "Остаток тиража не обновился: база не дала списать"
-    # Одна строка на покупку: по ней видно и баланс, и остаток тиража.
-    print(f"МАГАЗИН: куплено user_id={user_id} item={data.item_id} "
-          f"баланс→{result.get('new_balance')} остаток→{result.get('stock')} "
-          f"stock_ready={result.get('stock_ready')}", flush=True)
     if isinstance(result, dict):
-        idempotency_store(idem_key, user_id, "buy_item", result)
+        idempotency_store(idem_key, user_id, "buy_item", result, async_db=True)
     return result
 
 # ==================== АПГРЕЙД (TONGRADER) ====================
@@ -11070,6 +11085,288 @@ async def fwheel_ref_bind(data: FWheelRefBindRequest):
     except Exception as exc:  # noqa: BLE001
         logger.warning("fwheel_grant_referral RPC failed: %s", exc)
     return {"ok": False, "granted": False, "already": False, "detail": "Не удалось начислить бонус"}
+
+
+# ==================== ВЫВОД ПОДАРКОВ (МИШКА / СЕРДЦЕ) ЗА ЗВЁЗДЫ БОТА ====================
+GIFT_WITHDRAW_CATALOG = {
+    "wheel_bear": {"title": "Мишка", "emoji": "🧸", "stars": 15},
+    "wheel_heart": {"title": "Сердце", "emoji": "❤️", "stars": 15},
+}
+WITHDRAW_CHAT_SETTING_KEY = "withdraw_chat_id"
+WITHDRAW_CHAT_TARGET_TITLE = "тестовый чат"
+GIFT_WD_PREFIX = "gift_wd:"
+
+
+def _fmt_space_int(val) -> str:
+    try:
+        return f"{int(val or 0):,}".replace(",", " ")
+    except (TypeError, ValueError):
+        return "0"
+
+
+def _tg_bot_call_sync(method: str, payload: Optional[dict] = None,
+                      params: Optional[dict] = None, timeout: float = 12.0) -> tuple[bool, Any]:
+    token = _telegram_bot_token()
+    if not token:
+        return False, "BOT_TOKEN не задан"
+    url = f"{TELEGRAM_API_BASE}/bot{token}/{method}"
+    if params:
+        url = f"{url}?{urllib.parse.urlencode(params)}"
+    if payload is not None:
+        raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(url, data=raw, headers={"Content-Type": "application/json"})
+    else:
+        req = urllib.request.Request(url)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            body = json.loads(resp.read().decode("utf-8") or "{}")
+    except urllib.error.HTTPError as exc:
+        try:
+            err_body = json.loads(exc.read().decode("utf-8") or "{}")
+            return False, str(err_body.get("description") or f"HTTP {exc.code}")
+        except Exception:  # noqa: BLE001
+            return False, f"HTTP {exc.code}"
+    except Exception as exc:  # noqa: BLE001
+        return False, str(exc)
+    if isinstance(body, dict) and body.get("ok"):
+        return True, body.get("result")
+    desc = body.get("description") if isinstance(body, dict) else "unknown error"
+    return False, str(desc or "unknown error")
+
+
+def _telegram_star_balance_sync() -> Optional[int]:
+    """Доступный звёздный баланс бота: getMyStarBalance → запасной расчёт по getStarTransactions."""
+    ok, res = _tg_bot_call_sync("getMyStarBalance", timeout=10.0)
+    if ok and isinstance(res, dict) and res.get("amount") is not None:
+        return max(0, _safe_int(res.get("amount"), 0))
+    try:
+        txs = _stars_transactions_sync()
+        net = 0
+        for tx in txs:
+            amt = _safe_int(tx.get("amount"), 0)
+            if tx.get("source"):
+                net += amt
+            elif tx.get("receiver"):
+                net -= amt
+        return max(0, net)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _resolve_withdraw_chat_id_sync() -> Optional[int]:
+    """Найти chat_id чата «Тестовый чат» (env → game_settings → автопоиск по users.chat_id)."""
+    env_raw = (os.getenv("WITHDRAW_CHAT_ID") or "").strip()
+    if env_raw:
+        cid = _safe_int(env_raw, None)
+        if cid is not None and cid != 0:
+            return cid
+    try:
+        rows = (supabase.table("game_settings").select("value")
+                .eq("key", WITHDRAW_CHAT_SETTING_KEY).limit(1).execute().data) or []
+        if rows and rows[0].get("value"):
+            cid = _safe_int(rows[0]["value"], None)
+            if cid is not None and cid != 0:
+                return cid
+    except Exception:  # noqa: BLE001
+        pass
+    # Автопоиск среди всех известных групповых чатов в таблице users (chat_id < 0).
+    try:
+        urows = (supabase.table("users").select("chat_id")
+                 .lt("chat_id", 0).limit(500).execute().data) or []
+        seen: list[int] = []
+        for r in urows:
+            cid = _safe_int(r.get("chat_id"), None)
+            if cid is not None and cid < 0 and cid not in seen:
+                seen.append(cid)
+        for cid in seen[:25]:
+            ok, chat_obj = _tg_bot_call_sync("getChat", params={"chat_id": cid}, timeout=6.0)
+            if not ok or not isinstance(chat_obj, dict):
+                continue
+            title = str(chat_obj.get("title") or "").strip().lower()
+            if title == WITHDRAW_CHAT_TARGET_TITLE or WITHDRAW_CHAT_TARGET_TITLE in title:
+                try:
+                    supabase.table("game_settings").upsert(
+                        {"key": WITHDRAW_CHAT_SETTING_KEY, "value": str(cid)},
+                        on_conflict="key",
+                    ).execute()
+                except Exception:  # noqa: BLE001
+                    pass
+                return cid
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _user_donated_stars_sync(uid: int) -> tuple[int, int]:
+    """Сколько звёзд и сколько раз игрок донатил (по таблице stars_payments)."""
+    total = 0
+    count = 0
+    try:
+        rows = (supabase.table(STARS_PAYMENTS_TABLE).select("stars")
+                .eq("user_id", int(uid)).limit(500).execute().data) or []
+        if not rows:
+            rows = (supabase.table(STARS_PAYMENTS_TABLE).select("stars")
+                    .eq("user_id", str(uid)).limit(500).execute().data) or []
+        count = len(rows)
+        total = sum(max(0, _safe_int(r.get("stars"), 0)) for r in rows)
+    except Exception:  # noqa: BLE001
+        pass
+    return total, count
+
+
+class GiftWithdrawRequest(BaseModel):
+    initData: str = ""
+    item_id: str = ""
+    request_id: Optional[str] = None
+
+
+@app.post("/api/gift/withdraw_request")
+async def gift_withdraw_request(data: GiftWithdrawRequest):
+    """Создать заявку на вывод подарка (Мишка/Сердце) в «Тестовый чат» на одобрение админов."""
+    user = verify_telegram_data(data.initData)
+    if not user:
+        raise HTTPException(status_code=401, detail="Invalid auth data")
+    uid = int(user["id"])
+    uid_str = str(uid)
+    check_ban(uid_str)
+
+    item_id = str(data.item_id or "").strip()
+    meta = GIFT_WITHDRAW_CATALOG.get(item_id)
+    if not meta:
+        raise HTTPException(status_code=400, detail="Этот подарок нельзя вывести")
+
+    idem_key = _idempotency_key(uid, data.request_id, "gift_withdraw")
+    cached = idempotency_lookup(idem_key, memory_only=True)
+    if cached is not None:
+        return cached
+
+    def _create_sync():
+        with _fwheel_user_lock(uid):
+            row = _db_user(uid_str)
+            if row is None:
+                return {"error": (404, "Профиль не найден")}
+            inv = parse_inventory(row.get("inventory"))
+            try:
+                pos = inv.index(item_id)
+            except ValueError:
+                return {"error": (400, f"У тебя нет подарка «{meta['title']}» в Кармане")}
+            next_inv = list(inv)
+            next_inv.pop(pos)
+            if not _db_update_user(uid_str, inventory=json.dumps(next_inv, ensure_ascii=False)):
+                return {"error": (500, "Не удалось зарезервировать подарок — попробуй ещё раз")}
+
+            req_id = uuid.uuid4().hex[:10]
+            uname = str(user.get("username") or row.get("username") or "").strip().lstrip("@")
+            fname = str(user.get("first_name") or uname or f"Игрок {uid}").strip()
+            donated_stars, donated_cnt = _user_donated_stars_sync(uid)
+            try:
+                st = player_stats.read_stats(supabase, uid) or {}
+                coins_spent = _safe_int(st.get("coins_spent"), 0)
+            except Exception:  # noqa: BLE001
+                coins_spent = 0
+            bot_stars = _telegram_star_balance_sync()
+
+            rec = {
+                "id": req_id,
+                "user_id": uid,
+                "username": uname,
+                "first_name": fname,
+                "item_id": item_id,
+                "item_title": meta["title"],
+                "item_emoji": meta["emoji"],
+                "stars_cost": int(meta["stars"]),
+                "donated_stars": donated_stars,
+                "donated_count": donated_cnt,
+                "coins_spent": coins_spent,
+                "status": "pending",
+                "created_at": int(time.time()),
+            }
+            try:
+                supabase.table("game_settings").upsert(
+                    {"key": f"{GIFT_WD_PREFIX}{req_id}", "value": json.dumps(rec, ensure_ascii=False)},
+                    on_conflict="key",
+                ).execute()
+            except Exception as exc:  # noqa: BLE001
+                # Откатываем резерв, если не смогли сохранить заявку.
+                _db_update_user(uid_str, inventory=json.dumps(inv, ensure_ascii=False))
+                return {"error": (500, f"Не удалось сохранить заявку: {exc}")}
+
+            safe_name = html.escape(fname)
+            user_link = f'<a href="tg://user?id={uid}">{safe_name}</a>'
+            tag_part = f" · @{html.escape(uname)}" if uname else ""
+            stars_bal_line = (
+                f"<b>{_fmt_space_int(bot_stars)} ⭐</b>"
+                if bot_stars is not None else "<i>не удалось получить</i>"
+            )
+            donate_line = (
+                f"<b>{_fmt_space_int(donated_stars)} ⭐</b> ({donated_cnt} поп.)"
+                if donated_stars > 0 else "<b>0 ⭐</b> (не донатил)"
+            )
+            msg_text = (
+                f"🎁 <b>Заявка на вывод подарка</b>  <code>#{req_id}</code>\n\n"
+                f"👤 Игрок: {user_link}{tag_part}\n"
+                f"🆔 ID: <code>{uid}</code>\n"
+                f"🎁 Подарок: <b>{meta['emoji']} {meta['title']} ({meta['stars']} ⭐)</b>\n"
+                f"⭐ Донатил: {donate_line}\n"
+                f"💸 Потрачено в аппке: <b>{_fmt_space_int(coins_spent)} коинов</b>\n"
+                f"🤖 Доступно на балансе бота: {stars_bal_line}"
+            )
+            kb = {
+                "inline_keyboard": [[
+                    {"text": "✅ Принять", "callback_data": f"gwd|ok|{req_id}"},
+                    {"text": "❌ Отклонить", "callback_data": f"gwd|no|{req_id}"},
+                ]]
+            }
+
+            target_chat = _resolve_withdraw_chat_id_sync()
+            sent_any = False
+            if target_chat is not None:
+                ok_send, err_send = _tg_bot_call_sync("sendMessage", payload={
+                    "chat_id": target_chat,
+                    "text": msg_text,
+                    "parse_mode": "HTML",
+                    "reply_markup": kb,
+                })
+                sent_any = ok_send
+                if not ok_send:
+                    logger.warning("gift_withdraw: sendMessage в чат %s не удался: %s", target_chat, err_send)
+            if not sent_any:
+                hint = ("\n\n<i>ℹ️ Чат «Тестовый чат» ещё не привязан: напишите там любое сообщение "
+                        "или команду /set_withdraw_chat.</i>")
+                for aid in ADMIN_IDS:
+                    ok_adm, _ = _tg_bot_call_sync("sendMessage", payload={
+                        "chat_id": int(aid),
+                        "text": msg_text + hint,
+                        "parse_mode": "HTML",
+                        "reply_markup": kb,
+                    })
+                    if ok_adm:
+                        sent_any = True
+
+            if not sent_any:
+                # Никуда не доставили — возвращаем подарок игроку и чистим заявку.
+                _db_update_user(uid_str, inventory=json.dumps(inv, ensure_ascii=False))
+                try:
+                    supabase.table("game_settings").delete().eq("key", f"{GIFT_WD_PREFIX}{req_id}").execute()
+                except Exception:  # noqa: BLE001
+                    pass
+                return {"error": (502, "Не удалось отправить заявку в чат проверки — попробуй позже")}
+
+            return {
+                "ok": True,
+                "request_id": req_id,
+                "item_id": item_id,
+                "inventory": next_inv,
+                "fwheel_claims": fortune_wheel.parse_coin_claims(next_inv),
+                "chat_id": target_chat,
+            }
+
+    res = await asyncio.to_thread(_create_sync)
+    if "error" in res:
+        code, detail = res["error"]
+        raise HTTPException(status_code=code, detail=detail)
+    idempotency_store(idem_key, uid, "gift_withdraw", res, async_db=True)
+    return res
 
 
 @app.get("/api/global_top")
