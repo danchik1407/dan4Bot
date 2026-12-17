@@ -816,19 +816,22 @@ async def process_random_coin_drop(message: Message):
 
 
 # ================= ВВОД ПРИПИСКИ ДЛЯ ВЫВОДА ПОДАРКА (ПРИОРИТЕТНЫЙ ПЕРЕХВАТ) =================
-GIFT_CAPTION_PREFIX = "Подарок от Aura Game"
+GIFT_CAPTION_PREFIX = "🎁 Подарок от Aura Game"
 GIFT_CAPTION_MAX_LEN = 128
 _GIFT_WD_AWAITING_TEXT: dict[tuple[int, int], dict] = {}
 _GIFT_WD_AWAIT_TTL = 900.0  # 15 минут на ввод приписки
 
 
 def _compose_gift_caption(custom_text: str | None) -> tuple[str, str | None]:
-    """Собрать итоговую приписку к подарку: `Подарок от Aura Game` + текст админа (до 128 симв.)."""
+    """Собрать итоговую приписку к подарку: `🎁 Подарок от Aura Game` + текст админа (до 128 симв.)."""
     cleaned = str(custom_text or "").strip()
     if not cleaned:
         return GIFT_CAPTION_PREFIX, None
-    if cleaned.lower().startswith(GIFT_CAPTION_PREFIX.lower()):
+    low = cleaned.lower()
+    if low.startswith(GIFT_CAPTION_PREFIX.lower()):
         full = cleaned
+    elif low.startswith("подарок от aura game"):
+        full = f"🎁 {cleaned}"
     else:
         full = f"{GIFT_CAPTION_PREFIX}\n{cleaned}"
     if len(full) > GIFT_CAPTION_MAX_LEN:
