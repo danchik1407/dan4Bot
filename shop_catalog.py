@@ -118,7 +118,7 @@ LEGACY_ITEMS = {
         "total_limit": None,
         "admin_only": False,
         "shop_image": "",
-        "inventory_image": "",
+        "inventory_image": "prize_bear.png",
     },
     "wheel_heart": {
         "name": "Сердце (Колесо Фортуны)",
@@ -129,7 +129,7 @@ LEGACY_ITEMS = {
         "total_limit": None,
         "admin_only": False,
         "shop_image": "",
-        "inventory_image": "",
+        "inventory_image": "prize_heart.png",
     },
 }
 

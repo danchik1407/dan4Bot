@@ -5259,3 +5259,175 @@ html.ny .ny-board-row.top-3 .ny-board-place { color: #ffd75e; }
     }
 }
 
+/* ==================== ROAD STAGE DEFAULTS (страховка до roadLayout) ==================== */
+.road-stage {
+    --hatch-y: 62%;
+    --hero-size: 70px;
+    --side: 108px;
+    --lane: 100px;
+}
+
+/* ==================== КАЗИНО-КАРТОЧКИ ИГР В ГЛАВНОМ МЕНЮ ==================== */
+.games-list.games-casino-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 11px;
+}
+.games-casino-grid .game-row {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+    min-height: 152px;
+    padding: 14px 13px 13px;
+    border-radius: 20px;
+    overflow: hidden;
+    border: 1.5px solid rgba(255, 255, 255, 0.12);
+    box-shadow:
+        0 12px 26px rgba(0, 0, 0, 0.45),
+        inset 0 1px 0 rgba(255, 255, 255, 0.14);
+    transition: transform 0.16s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+}
+.games-casino-grid .game-row::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(135deg, rgba(255, 255, 255, 0.12) 0%, transparent 44%, rgba(0, 0, 0, 0.25) 100%);
+    pointer-events: none;
+}
+.games-casino-grid .game-row::after {
+    content: "";
+    position: absolute;
+    top: -36px;
+    right: -36px;
+    width: 112px;
+    height: 112px;
+    border-radius: 50%;
+    opacity: 0.42;
+    filter: blur(18px);
+    pointer-events: none;
+}
+.games-casino-grid .game-row:active {
+    transform: scale(0.965);
+}
+.games-casino-grid .game-thumb {
+    position: relative;
+    z-index: 1;
+    width: 58px;
+    height: 58px;
+    border-radius: 16px;
+    box-shadow: 0 8px 18px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.2);
+}
+.games-casino-grid .game-text {
+    position: relative;
+    z-index: 1;
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
+.games-casino-grid .game-name {
+    font-size: 16px;
+    font-weight: 900;
+    letter-spacing: 0.2px;
+    color: #fff;
+    text-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+}
+.games-casino-grid .game-desc {
+    font-size: 11px;
+    line-height: 1.25;
+    color: rgba(226, 232, 240, 0.78);
+}
+.games-casino-grid .game-chevron {
+    position: absolute;
+    right: 12px;
+    bottom: 12px;
+    z-index: 1;
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(255, 255, 255, 0.1);
+    color: #fff;
+    font-size: 16px;
+    font-weight: 800;
+}
+
+/* Тематические палитры каждой казино-карточки */
+.games-casino-grid .game-row--mines {
+    background: radial-gradient(circle at 85% 15%, rgba(16, 185, 129, 0.34), transparent 60%),
+                linear-gradient(155deg, #0b2b26 0%, #0a1721 60%, #071018 100%);
+    border-color: rgba(52, 211, 153, 0.42);
+}
+.games-casino-grid .game-row--mines::after { background: #10b981; }
+
+.games-casino-grid .game-row--crash {
+    background: radial-gradient(circle at 85% 15%, rgba(168, 85, 247, 0.38), transparent 60%),
+                linear-gradient(155deg, #271247 0%, #140f2c 60%, #0a0b1a 100%);
+    border-color: rgba(192, 132, 252, 0.44);
+}
+.games-casino-grid .game-row--crash::after { background: #a855f7; }
+
+.games-casino-grid .game-row--arena {
+    background: radial-gradient(circle at 85% 15%, rgba(56, 189, 248, 0.36), transparent 60%),
+                linear-gradient(155deg, #0b2a4a 0%, #0c1b33 60%, #071122 100%);
+    border-color: rgba(56, 189, 248, 0.44);
+}
+.games-casino-grid .game-row--arena::after { background: #38bdf8; }
+
+.games-casino-grid .game-row--road {
+    background: radial-gradient(circle at 85% 15%, rgba(245, 158, 11, 0.36), transparent 60%),
+                linear-gradient(155deg, #3b220c 0%, #1b182e 60%, #0c1122 100%);
+    border-color: rgba(251, 191, 36, 0.48);
+}
+.games-casino-grid .game-row--road::after { background: #f59e0b; }
+
+.games-casino-grid .game-row--upgrade {
+    grid-column: 1 / -1;
+    flex-direction: row;
+    align-items: center;
+    min-height: 92px;
+    padding: 14px 44px 14px 14px;
+    background: radial-gradient(circle at 85% 50%, rgba(250, 204, 21, 0.3), transparent 60%),
+                linear-gradient(135deg, #2e2008 0%, #191522 55%, #0e111d 100%);
+    border-color: rgba(250, 204, 21, 0.48);
+}
+.games-casino-grid .game-row--upgrade::after { background: #facc15; }
+.games-casino-grid .game-row--upgrade .game-chevron {
+    top: 50%;
+    bottom: auto;
+    transform: translateY(-50%);
+}
+
+/* Плашки-бейджи в правом верхнем углу казино-карточек */
+.game-casino-badge {
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    z-index: 2;
+    padding: 3px 8px;
+    border-radius: 999px;
+    font-size: 9.5px;
+    font-weight: 900;
+    letter-spacing: 0.8px;
+    text-transform: uppercase;
+    box-shadow: 0 3px 10px rgba(0, 0, 0, 0.35);
+}
+.game-casino-badge--emerald { background: linear-gradient(90deg, #10b981, #34d399); color: #022c22; }
+.game-casino-badge--violet  { background: linear-gradient(90deg, #a855f7, #ec4899); color: #fff; }
+.game-casino-badge--live    { background: linear-gradient(90deg, #ef4444, #f97316); color: #fff; }
+.game-casino-badge--amber   { background: linear-gradient(90deg, #f59e0b, #fde047); color: #1c1002; }
+.game-casino-badge--gold    { background: linear-gradient(90deg, #fbbf24, #fef08a); color: #1c1002; }
+
+/* Иконка «Перейди дорогу» в казино-карточке */
+.games-casino-grid .game-row-road .game-thumb {
+    width: 58px;
+    height: 58px;
+    border-radius: 16px;
+}
+
+

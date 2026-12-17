@@ -159,6 +159,8 @@ const INV_IMAGE_FALLBACK = {
     ruby: 'inv_ruby.png',
     diamond: 'inv_diamond.png',
     galactic: 'inv_galactic.png',
+    wheel_bear: 'prize_bear.png',
+    wheel_heart: 'prize_heart.png',
 };
 
 function shopImageFor(itemId, item) {
@@ -8802,7 +8804,7 @@ if (document.readyState === 'loading') {
    ========================================================================== */
 // Версия клиента игры. Показывается в правилах: по скриншоту сразу видно,
 // какая сборка запущена (WebView любит держать старый app.js в кэше).
-const ROAD_BUILD = '131';
+const ROAD_BUILD = '133';
 
 // Задача 131: версия ассетов игры. Telegram WebView держит картинки в кэше
 // неделями, поэтому путь у них тоже с версией — поменяли спрайт, подняли
@@ -9128,8 +9130,6 @@ function roadEnterReady() {
     road.entered = true;
     roadBuildField();
     if (first) {
-        // Активный раунд (игрок вернулся в игру) показываем сразу, иначе —
-        // панель ставки. Без этого после заставки висела не та панель.
         if (road.round && road.round.status === 'active') {
             roadResumeRound();
         } else {
@@ -9140,8 +9140,13 @@ function roadEnterReady() {
     roadStartButtonWatch();
     roadWatchStage();
     roadHeroRestore();
+    // Считаем геометрию и ставим героя СРАЗУ (не дожидаясь предзагрузки картинок),
+    // и пересчитываем в следующем кадре после показа экрана.
+    roadLayout();
+    if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => { if (roadScreenActive()) roadLayout(); });
+    }
     roadPreload().then(() => {
-        // Игрок мог выйти, пока грузились картинки, — тогда поле не трогаем.
         if (!roadScreenActive()) return;
         roadLayout();
         roadStartTraffic();
@@ -9333,7 +9338,12 @@ function roadPreload() {
             return resolve({ url, ok: true });
         }
         const img = new Image();
+        let settled = false;
+        let timer = 0;
         const finish = ok => {
+            if (settled) return;
+            settled = true;
+            if (timer) clearTimeout(timer);
             if (ok) road.images[url] = img;
             else road.assets.failed.push(url);
             road.assets.done += 1;
@@ -9344,7 +9354,7 @@ function roadPreload() {
         img.onerror = () => finish(false);
         // Страховка от «зависшей» загрузки: WebView иногда не присылает ни
         // onload, ни onerror. Через 6 секунд считаем картинку не пришедшей.
-        setTimeout(() => finish(false), 6000);
+        timer = setTimeout(() => finish(false), 6000);
         img.src = url;
     }));
     road.assetsPromise = Promise.allSettled(jobs).then(results => {
@@ -9795,25 +9805,23 @@ async function roadStartRound(silent) {
         return false;
     }
     if (data && data.code === 'ACTIVE_ROUND') {
-        // Незаконченный раунд: не начинаем новый, а продолжаем старый.
-        road.round = data.round;
         road.balance = roadNumber(data.balance);
         roadRenderBalance();
         roadSetBusy(false);
-        roadResumeRound();
+        if (data.round && data.round.id) {
+            road.round = data.round;
+            roadResumeRound();
+        } else {
+            road.round = null;
+            roadShowBetPanel();
+            roadAlert((data && data.detail) || 'Не удалось восстановить прошлый раунд');
+        }
         return false;
     }
     road.balance = roadNumber(data.balance);
     road.round = data.round || null;
     roadRenderBalance();
     if (!road.round || !road.round.id) {
-        // Сервер списал ставку, но раунд не отдал (RLS / service key / миграция).
-        // Раньше здесь рисовалась панель раунда с «Забрать 0» — и игра казалась
-        // сломанной. Теперь честно говорим и перечитываем состояние.
-        // Задача 131: ЗДЕСЬ ЖЕ клиент запирал кнопки. busy выставили выше, а
-        // этот return уходил мимо finally — и «Начать игру» оставалась серой
-        // навсегда (roadIsBusy() снимает флаг только когда его кто-то вызовет,
-        // а перерисовки кнопок больше не было). Именно это заказчик и видел.
         // eslint-disable-next-line no-console
         console.warn('[road] старт без раунда в ответе', data);
         roadSetBusy(false);
@@ -9826,7 +9834,8 @@ async function roadStartRound(silent) {
     }
     try {
         roadHeroReset();
-        roadShowActivePanel();
+        if (road.auto.running) roadShowAutoPanel();
+        else roadShowRoundPanel();
         roadRenderField();
         roadCamera(0, false);
         roadPlaceHero(0, false);
@@ -9837,6 +9846,7 @@ async function roadStartRound(silent) {
             roadPlaceHero(0, false);
             roadRenderField();
         }
+        roadShowActivePanel();
     } catch (e) {
         // Визуал упал — раунд всё равно уже начат на сервере, не теряем его.
         if (!silent) roadAlert('Шаг не отрисовался — нажмите «Шаг» ещё раз');
@@ -9867,10 +9877,6 @@ function roadResumeRound() {
 }
 
 // -------------------------------------------------------------- шаг --------
-// Нажатие во время анимации не теряем: запоминаем и делаем шаг сразу после.
-// Задача 127: очередь ДОКРУЧИВАЕТСЯ сама. Раньше она проверялась только в конце
-// чужой операции: если busy остался висеть (сеть, исключение в эффектах),
-// отложенный тап пропадал навсегда — игрок видел «моргание» кнопки и ничего.
 function roadFlushQueuedStep() {
     if (!road.queuedStep) return;
     if (roadIsBusy() || road.stepInFlight) {
@@ -9884,8 +9890,6 @@ function roadFlushQueuedStep() {
     roadStep();
 }
 
-// Раунд на сервере есть, а клиент про него забыл (перезаход, сбой сети) —
-// перечитываем состояние, вместо того чтобы «молча не шагать».
 async function roadSyncRound() {
     if (road.syncing) return false;
     road.syncing = true;
@@ -9905,11 +9909,7 @@ async function roadSyncRound() {
 
 async function roadStep() {
     if (!road.available) { roadAlert(roadSoonText()); return false; }
-    // Один тап = один шаг. Двойной клик (touch + click) отсекает флаг
-    // stepInFlight: второй вызов просто встаёт в очередь, а не стирает первый.
     if (!road.round || road.round.status !== 'active') {
-        // Задача 127: раньше здесь был молчаливый return — игрок жал и не
-        // понимал, почему ничего не происходит.
         road.queuedStep = false;
         roadSyncRound();
         return false;
@@ -9919,9 +9919,6 @@ async function roadStep() {
         return false;
     }
     if (roadIsBusy()) {
-        // Идёт анимация или запрос. Тап «через полсекунды» (игрок не увидел
-        // реакции) ставим в очередь, а ДВОЙНОЙ тап (два события от одного
-        // нажатия) — нет: задача 129, «двойной тап не делает два шага».
         const now = Date.now();
         if (now - (road.stepTapAt || 0) > 450) road.queuedStep = true;
         road.stepTapAt = now;
@@ -9943,11 +9940,9 @@ async function roadDoStep(silent, retried) {
     road.stepInFlight = true;
     roadSetBusy(true);
     roadUpdateButtons();
-    // Задача 127: если сервер молчит (Render просыпается), кнопка не должна
-    // оставаться «занятой» дольше 9 секунд — иначе тапы уходят в очередь и
-    // выглядят как «шаг не работает».
     const watchdog = setTimeout(() => {
         if (!road.busy) return;
+        road.stepInFlight = false;
         roadSetBusy(false);
         roadUpdateButtons();
         roadToast('Сервер не ответил — нажмите «Шаг» ещё раз');
@@ -9964,8 +9959,6 @@ async function roadDoStep(silent, retried) {
         roadSetBusy(false);
         roadUpdateButtons();
         if (e && e.status === 429 && !retried) {
-            // Сервер просит не частить: повторяем ОДИН раз сами, игрок не
-            // должен думать, что кнопка «не шагает».
             await roadSleep(260);
             return roadDoStep(silent, true);
         }
@@ -9983,6 +9976,7 @@ async function roadDoStep(silent, retried) {
     }
     if (data && data.code === 'ROUND_CLOSED') {
         clearTimeout(watchdog);
+        road.stepInFlight = false;
         road.round = data.round;
         road.balance = roadNumber(data.balance);
         roadRenderBalance();
@@ -9996,10 +9990,11 @@ async function roadDoStep(silent, retried) {
     road.round = data.round || road.round;
     road.balance = roadNumber(data.balance);
     roadRenderBalance();
-    // Задача 129: 200 без сдвига шага — сервер не отдал новый раунд (обычно
-    // не читается таблица road_rounds: RLS/service key). Раньше герой прыгал
-    // на месте и это выглядело как «кнопка не работает».
-    if (!data.round || roadNumber(road.round && road.round.step) <= from) {
+    // При проигрыше (safe === false / status === 'lost') SQL сохраняет прошлый
+    // step, а номер полосы ДТП приходит в data.step — это НЕ ошибка, нужно
+    // проиграть прыжок на полосу и аварию!
+    const died = data.safe === false || (data.round && data.round.status === 'lost');
+    if (!data.round || (!died && roadNumber(road.round && road.round.step) <= from)) {
         // eslint-disable-next-line no-console
         console.warn('[road] шаг без сдвига', data);
         clearTimeout(watchdog);
@@ -10013,7 +10008,6 @@ async function roadDoStep(silent, retried) {
     try {
         await roadAnimateStep(data, from, false);
     } catch (e) {
-        // Анимация не должна «съедать» шаг: раунд на сервере уже сдвинут.
         roadRenderField();
         if (!silent) roadAlert('Шаг прошёл, но анимация сбилась');
     } finally {
@@ -10554,20 +10548,31 @@ function fwheelRenderSvg() {
         const d = `M${cx},${cy} L${x0.toFixed(2)},${y0.toFixed(2)} A${r},${r} 0 ${largeArc},1 ${x1.toFixed(2)},${y1.toFixed(2)} Z`;
 
         const midAngle = i * stepDeg;
-        const iconR = r * 0.78;
-        const textR = r * 0.56;
+        const iconR = r * 0.77;
+        const textR = r * 0.54;
         const ix = cx + iconR * Math.cos(toRad(midAngle));
         const iy = cy + iconR * Math.sin(toRad(midAngle));
         const tx = cx + textR * Math.cos(toRad(midAngle));
         const ty = cy + textR * Math.sin(toRad(midAngle));
         const strokeCol = s.tier === 'legendary' ? '#fde047' : 'rgba(148, 197, 255, 0.35)';
         const label = s.kind === 'gift' ? (s.short || s.label) : String(s.amount || s.label);
-        const icon = s.kind === 'gift' ? (s.emoji || '🎁') : '🪙';
+        let iconEl = '';
+        if (s.kind === 'gift' && (s.item_id === 'wheel_bear' || s.item_id === 'wheel_heart')) {
+            const imgHref = s.item_id === 'wheel_bear' ? miniappAsset('prize_bear.png') : miniappAsset('prize_heart.png');
+            const sz = 24;
+            iconEl = `<image href="${imgHref}" x="${(ix - sz / 2).toFixed(1)}" y="${(iy - sz / 2).toFixed(1)}" `
+                + `width="${sz}" height="${sz}" preserveAspectRatio="xMidYMid meet" `
+                + `transform="rotate(${midAngle.toFixed(2)} ${ix.toFixed(1)} ${iy.toFixed(1)})"/>`;
+        } else {
+            const sz = s.amount >= 150 ? 20 : 17;
+            iconEl = `<image href="${COIN_IMG_SRC}" x="${(ix - sz / 2).toFixed(1)}" y="${(iy - sz / 2).toFixed(1)}" `
+                + `width="${sz}" height="${sz}" preserveAspectRatio="xMidYMid meet" `
+                + `transform="rotate(${midAngle.toFixed(2)} ${ix.toFixed(1)} ${iy.toFixed(1)})"/>`;
+        }
 
         slicesHtml += `<g class="fw-sector-slice" data-sector="${i}">`
             + `<path d="${d}" fill="${s.color || '#1e3a5f'}" stroke="${strokeCol}" stroke-width="1.3"/>`
-            + `<text x="${ix.toFixed(1)}" y="${iy.toFixed(1)}" font-size="${s.kind === 'gift' ? 16 : 13}" `
-            + `text-anchor="middle" dominant-baseline="central" transform="rotate(${midAngle.toFixed(2)} ${ix.toFixed(1)} ${iy.toFixed(1)})">${icon}</text>`
+            + iconEl
             + `<text x="${tx.toFixed(1)}" y="${ty.toFixed(1)}" font-size="${s.kind === 'gift' ? 9.5 : 11.5}" font-weight="900" fill="#ffffff" `
             + `text-anchor="middle" dominant-baseline="central" transform="rotate(${midAngle.toFixed(2)} ${tx.toFixed(1)} ${ty.toFixed(1)})">${label}</text>`
             + `</g>`;
@@ -10649,14 +10654,19 @@ function fwheelRenderControls() {
     fwheelRenderBanner();
 }
 
+function fwheelDefaultNextResetTs() {
+    // 00:00 по UTC+3 (МСК) следующего дня, если сервер ещё не ответил.
+    const nowSec = Math.floor(Date.now() / 1000);
+    const mskSec = nowSec + 3 * 3600;
+    const nextMskDay = (Math.floor(mskSec / 86400) + 1) * 86400;
+    return nextMskDay - 3 * 3600;
+}
+
 function fwheelUpdateTimerTick() {
     const timerEl = document.getElementById('fwheel-timer');
     if (!timerEl) return;
-    if (!fwheel.nextResetTs) {
-        timerEl.textContent = 'До нового колеса: --:--:--';
-        return;
-    }
-    const left = Math.max(0, Math.floor(fwheel.nextResetTs - Date.now() / 1000));
+    const targetTs = fwheel.nextResetTs || fwheelDefaultNextResetTs();
+    const left = Math.max(0, Math.floor(targetTs - Date.now() / 1000));
     timerEl.textContent = `До нового колеса: ${fwheelFormatCountdown(left)}`;
     if (left === 0 && fwheel.open && !fwheel.spinning && !fwheel.dailyAvailable) {
         fwheelLoadState(true);
@@ -10830,7 +10840,11 @@ function fwheelShowWinModal(data) {
 
     if (badge) badge.textContent = data.source === 'gold' ? '🌟 ЗОЛОТАЯ ПРОКРУТКА' : (isBig ? '🔥 КРУПНЫЙ ПРИЗ' : '🎉 ВЫИГРЫШ');
     if (icon) {
-        if (isGift) {
+        if (isGift && data.prize_item === 'wheel_bear') {
+            icon.innerHTML = `<img src="${miniappAsset('prize_bear.png')}" alt="Мишка">`;
+        } else if (isGift && data.prize_item === 'wheel_heart') {
+            icon.innerHTML = `<img src="${miniappAsset('prize_heart.png')}" alt="Сердце">`;
+        } else if (isGift) {
             icon.innerHTML = escapeHtml((data.sector && data.sector.emoji) || '🎁');
         } else {
             icon.innerHTML = `<img src="${COIN_IMG_SRC}" alt="коин">`;
