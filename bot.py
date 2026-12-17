@@ -9,7 +9,7 @@ import re
 import hashlib
 import hmac
 from urllib.parse import quote, urlencode
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from dotenv import load_dotenv
 from aiogram import BaseMiddleware, Bot, Dispatcher, F, Router
@@ -74,6 +74,7 @@ from love import _coins_fmt, _coin_rows as coin_rows, \
     _main_coin_row as main_coin_row
 import player_stats
 import game_flags
+import fortune_wheel
 from db_schema import audit as db_schema_audit, format_report as db_schema_report
 from shop_catalog import (
     PASSIVE_INCOME_RATES as PASSIVE_INCOME_RATES_SHARED,
@@ -265,7 +266,6 @@ def coin_amount(amount) -> str:
     return f"{number} {word}"
 
 
-active_summons: dict[int, bool] = {}
 active_challenges: dict[str, dict] = {}
 
 
@@ -792,14 +792,11 @@ async def cmd_admin_help(message: Message):
         "• <code>+пополнить карман @user 500</code> — выдать коины\n"
         "• <code>забрать @user 100</code> — списать коины\n"
         "• <code>выдать ключ @user 5</code> — выдать ключи\n\n"
-        "🎟️ <b>Промокоды:</b>\n"
+        "🎟️ <b>Промокоды и билеты Колеса Фортуны:</b>\n"
         "• <code>!создать промокод</code> — пошагово: тип награды, количество, активации\n"
         "• <code>+промокод ЛЕТО 100 500</code> — быстро на коины (100 активаций, 500 коинов)\n"
-        "• <code>-удалить промокод ЛЕТО</code> — удалить\n\n"
-        "📢 <b>Созывы:</b>\n"
-        "• <code>all Текст</code> — пингануть всех в чате\n"
-        "• <code>админы</code> — пингануть админов чата\n"
-        "• <code>стоп</code> — остановить созыв\n\n"
+        "• <code>-удалить промокод ЛЕТО</code> — удалить\n"
+        "• <code>/plus_bilet 1 @user</code> (или <code>+билет 1 @user [gold] [24h]</code>) — создать билет на прокрутку Колеса Фортуны\n\n"
         "💗 <b>Отношения (кулдаун — 5 часов, общий для всех РП):</b>\n"
         "• после действия бот пишет, сколько ждать\n"
         "• КД один на игрока: использовал «обнять» — остальные команды ждут те же 5 часов\n"
@@ -2229,7 +2226,10 @@ async def cmd_promo(message: Message):
         return supabase.table("promocodes").select("*").eq("code", code).execute()
 
     res = await asyncio.to_thread(_fetch)
-    if not res.data: return await message.answer("❌ Промокод не найден.")
+    if not res.data:
+        if await _try_activate_fwheel_ticket(message, code):
+            return
+        return await message.answer("❌ Промокод не найден.")
     promo = res.data[0]
     if int(promo.get("uses") or 0) <= 0: return await message.answer("❌ Этот промокод уже закончился.")
     user_id = str(message.from_user.id)
@@ -5689,6 +5689,287 @@ async def cmd_app_link(message: Message):
     raise last_error or RuntimeError("!апка: сообщение не отправлено")
 
 
+def fwheel_keyboard(query: str = "fwheel=1") -> InlineKeyboardMarkup:
+    """Кнопка открытия Колеса Фортуны напрямую."""
+    url = miniapp_webapp_url()
+    if not url:
+        return InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="🎡 Открыть Колесо Фортуны", url=miniapp_direct_url()),
+        ]])
+    sep = "&" if "?" in url else "?"
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="🎡 Открыть Колесо Фортуны", web_app=WebAppInfo(url=f"{url}{sep}{query}")),
+    ]])
+
+
+async def _mark_bot_started(user_id: int, username: str = "", first_name: str = "") -> None:
+    """Фиксирует нажатие /start в личке: бот «живой», Колесо Фортуны открывается."""
+    uid = int(user_id)
+    now_iso = datetime.now(timezone.utc).isoformat()
+    try:
+        await get_user(uid, username or None)
+        await asyncio.to_thread(
+            lambda: supabase.table("users").update({"bot_started_at": now_iso}).eq("user_id", uid).execute()
+        )
+    except Exception as exc:  # noqa: BLE001 — не мешаем /start до применения миграции
+        logger.debug("bot_started_at DB update skipped: %s", exc)
+    if API_URL and BOT_TOKEN:
+        init_data = _referral_start_init_data(uid, username, first_name)
+        if init_data:
+            async def _ping():
+                try:
+                    timeout = aiohttp.ClientTimeout(total=6)
+                    async with aiohttp.ClientSession(timeout=timeout) as session:
+                        await session.post(f"{API_URL.rstrip('/')}/api/fwheel/mark_started",
+                                           json={"initData": init_data})
+                except Exception:
+                    pass
+            asyncio.create_task(_ping())
+
+
+async def handle_fwheel_start(message: Message, raw_arg: str) -> bool:
+    """Обработка deep-link Колеса Фортуны (`fwheel_<referrer_id>` или `fwheel_open`)."""
+    arg = str(raw_arg or "").strip()
+    if not arg:
+        return False
+    low = arg.lower()
+    if low == "fwheel_open" or low.endswith("=fwheel_open"):
+        await message.answer(
+            "🎡 <b>Колесо Фортуны открыто!</b>\n\n"
+            "Бот активирован — жми кнопку ниже, чтобы сразу перейти к колесу и забрать свой приз.",
+            parse_mode="HTML",
+            reply_markup=fwheel_keyboard("fwheel=1"),
+        )
+        return True
+
+    referrer_id = fortune_wheel.parse_fwheel_ref_code(arg)
+    if not referrer_id:
+        return False
+    actor = message_actor(message)
+    if actor is None:
+        return False
+    uid = int(actor.id)
+
+    granted = False
+    already = False
+    ref_normal_spins = 0
+    if referrer_id != uid:
+        def _grant():
+            return supabase.rpc("fwheel_grant_referral", {
+                "p_referred_id": uid,
+                "p_referrer_id": referrer_id,
+            }).execute()
+
+        try:
+            res = await asyncio.to_thread(_grant)
+            rows = res.data if isinstance(res.data, list) else ([res.data] if res.data else [])
+            if rows:
+                row = rows[0]
+                granted = bool(row.get("ok"))
+                already = (row.get("code") == "ALREADY_REFERRED")
+                ref_normal_spins = int(row.get("normal_spins") or 1)
+        except Exception as exc:  # noqa: BLE001 — fallback через API
+            logger.warning("fwheel_grant_referral DB RPC failed: %s", exc)
+            init_data = _referral_start_init_data(uid, getattr(actor, "username", "") or "",
+                                                  getattr(actor, "first_name", "") or "")
+            if init_data and API_URL:
+                try:
+                    timeout = aiohttp.ClientTimeout(total=8)
+                    async with aiohttp.ClientSession(timeout=timeout) as session:
+                        async with session.post(f"{API_URL.rstrip('/')}/api/fwheel/ref_bind",
+                                                json={"initData": init_data, "ref_code": f"fwheel_{referrer_id}"}) as resp:
+                            r = await resp.json(content_type=None)
+                            granted = bool(r.get("granted"))
+                            already = bool(r.get("already"))
+                except Exception:
+                    pass
+
+        if granted:
+            try:
+                await bot.send_message(
+                    referrer_id,
+                    "🎡 <b>Новая прокрутка Колеса Фортуны!</b>\n\n"
+                    "Друг перешёл по твоей ссылке — тебе мгновенно открылась "
+                    "<b>+1 доп. прокрутка</b>.\n"
+                    f"Бонусных прокруток на счёте: <b>{ref_normal_spins}</b>.",
+                    parse_mode="HTML",
+                    reply_markup=fwheel_keyboard("fwheel=1"),
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Не удалось уведомить реферера %s: %s", referrer_id, exc)
+
+    note = ("🎁 По ссылке друга у тебя сразу открыто Колесо Фортуны — другу начислена +1 доп. прокрутка!"
+            if granted else
+            "🎡 Колесо Фортуны ждёт тебя! Жми кнопку ниже, чтобы сразу открыть рулетку.")
+    if already:
+        note = "🎡 Ты уже переходил по приглашению — жми кнопку ниже, чтобы открыть Колесо Фортуны!"
+    await message.answer(
+        f"🎡 <b>Колесо Фортуны AURA GAME</b>\n\n{note}",
+        parse_mode="HTML",
+        reply_markup=fwheel_keyboard(f"fwheel=1&fwheel_ref={referrer_id}"),
+    )
+    return True
+
+
+async def _resolve_target_user(target: str) -> tuple[int | None, str]:
+    """Найти user_id по @username или числовому ID."""
+    if not target:
+        return None, ""
+    raw = target.strip()
+    if raw.isdigit():
+        return int(raw), ""
+    uname = raw.lstrip("@").strip()
+    if not uname:
+        return None, ""
+    try:
+        res = await asyncio.to_thread(
+            lambda: supabase.table("users").select("user_id, username").ilike("username", uname).limit(1).execute()
+        )
+        if res.data:
+            return int(res.data[0]["user_id"]), uname
+    except Exception:
+        pass
+    return None, uname
+
+
+@dp.message(Command("plus_bilet"))
+@dp.message(F.text.func(lambda t: strip_prefix(t).lower().replace("ё", "е").startswith("+билет")))
+async def cmd_admin_plus_bilet(message: Message):
+    """Админская команда создания билета Колеса Фортуны: /plus_bilet или +билет."""
+    if not is_admin(message.from_user.id):
+        return await message.answer("❌ Команда доступна только администраторам бота.")
+
+    raw = strip_prefix(message_text(message)).strip()
+    parts = raw.split(maxsplit=1)
+    arg_str = parts[1].strip() if len(parts) > 1 else ""
+    if not arg_str:
+        return await message.answer(
+            "🎟️ <b>Создание билета Колеса Фортуны</b>\n\n"
+            "Формат: <code>/plus_bilet [активаций] [@user|id] [gold] [24h|7d]</code>\n"
+            "Примеры:\n"
+            "• <code>/plus_bilet 1 @user</code> — 1 доп. прокрутка для @user\n"
+            "• <code>/plus_bilet 5</code> — открытый билет на 5 активаций\n"
+            "• <code>+билет 1 @user gold 24h</code> — золотой билет (крупный сектор) на 24 часа",
+            parse_mode="HTML",
+        )
+
+    parsed = fortune_wheel.parse_ticket_args(arg_str)
+    target_uid, target_uname = await _resolve_target_user(parsed["target"] or "")
+    ticket_code = fortune_wheel.generate_ticket_code()
+    expires_at = None
+    if parsed["ttl_seconds"]:
+        expires_at = (datetime.now(timezone.utc) + timedelta(seconds=parsed["ttl_seconds"])).isoformat()
+
+    row = {
+        "code": ticket_code,
+        "ticket_type": parsed["ticket_type"],
+        "max_uses": parsed["max_uses"],
+        "uses_left": parsed["max_uses"],
+        "target_user_id": target_uid,
+        "target_username": target_uname or None,
+        "created_by": int(message.from_user.id),
+        "expires_at": expires_at,
+    }
+    try:
+        await asyncio.to_thread(lambda: supabase.table("fwheel_tickets").insert(row).execute())
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("Не удалось создать билет Колеса Фортуны: %s", exc)
+        return await message.answer(
+            f"❌ Не удалось создать билет: <code>{safe_text(str(exc)[:180])}</code>\n"
+            "Проверь, что применена миграция <code>20261221000000_fortune_wheel.sql</code>.",
+            parse_mode="HTML",
+        )
+
+    kind_label = "🌟 Золотой (гарантированный крупный сектор)" if parsed["ticket_type"] == "gold" else "🎡 Обычная прокрутка"
+    if target_uid:
+        owner_label = f"@{safe_text(target_uname)} (<code>{target_uid}</code>)" if target_uname else f"<code>{target_uid}</code>"
+    elif target_uname:
+        owner_label = f"@{safe_text(target_uname)}"
+    else:
+        owner_label = "Открытый (для любого игрока)"
+    ttl_label = f"до {expires_at[:16].replace('T', ' ')} UTC" if expires_at else "бессрочный"
+
+    await message.answer(
+        "🎟️ <b>Билет Колеса Фортуны создан!</b>\n\n"
+        f"🔑 Код (ID): <code>{ticket_code}</code>\n"
+        f"🎯 Тип: <b>{kind_label}</b>\n"
+        f"🔢 Активаций: <b>{parsed['max_uses']}</b>\n"
+        f"👤 Кому: {owner_label}\n"
+        f"⏳ Срок: {ttl_label}\n\n"
+        f"Передай игроку команду:\n<code>билет {ticket_code}</code>",
+        parse_mode="HTML",
+    )
+
+
+async def _try_activate_fwheel_ticket(message: Message, raw_code: str, silent_not_found: bool = True) -> bool:
+    """Активировать билет Колеса Фортуны. Возвращает True если код обработан."""
+    code = str(raw_code or "").strip().upper()
+    if not code:
+        return False
+    uid = int(message.from_user.id)
+    uname = (message.from_user.username or "").lstrip("@")
+
+    def _run():
+        return supabase.rpc("fwheel_activate_ticket", {
+            "p_code": code,
+            "p_user_id": uid,
+            "p_username": uname,
+        }).execute()
+
+    try:
+        res = await asyncio.to_thread(_run)
+        rows = res.data if isinstance(res.data, list) else ([res.data] if res.data else [])
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("fwheel_activate_ticket RPC unavailable: %s", exc)
+        return False
+
+    if not rows:
+        return False
+    row = rows[0]
+    err = str(row.get("code") or "")
+    if not row.get("ok"):
+        if err == "NOT_FOUND":
+            if not silent_not_found:
+                await message.answer("❌ Билет с таким кодом не найден.")
+            return not silent_not_found
+        err_map = {
+            "EXPIRED": "⏳ Срок действия этого билета истёк.",
+            "USED_UP": "❌ У этого билета закончились активации.",
+            "WRONG_USER": "🚫 Этот билет выдан другому игроку.",
+            "ALREADY_USED": "⚠️ Ты уже активировал этот билет.",
+        }
+        await message.answer(err_map.get(err, f"❌ Не удалось активировать билет ({err})."))
+        return True
+
+    t_type = str(row.get("ticket_type") or "normal")
+    normal_left = int(row.get("normal_spins") or 0)
+    gold_left = int(row.get("gold_spins") or 0)
+    kind_text = "🌟 <b>золотая прокрутка</b> (крупный сектор!)" if t_type == "gold" else "🎡 <b>+1 доп. прокрутка</b>"
+    total_bonus = normal_left + gold_left
+
+    if message.chat.type == "private":
+        await _mark_bot_started(uid, uname, message.from_user.first_name or "")
+
+    await message.answer(
+        f"🎟️ <b>Билет <code>{safe_text(code)}</code> активирован!</b>\n\n"
+        f"Начислено: {kind_text}\n"
+        f"Таймер ожидания снят — можно крутить прямо сейчас!\n"
+        f"Всего доп. прокруток: <b>{total_bonus}</b>",
+        parse_mode="HTML",
+        reply_markup=fwheel_keyboard("fwheel=1") if message.chat.type == "private" else None,
+    )
+    return True
+
+
+@dp.message(Command("bilet"))
+@dp.message(F.text.func(lambda t: strip_prefix(t).lower().replace("ё", "е").startswith("билет ")))
+async def cmd_activate_bilet(message: Message):
+    parts = strip_prefix(message_text(message)).split()
+    if len(parts) < 2:
+        return await message.answer("❌ Формат: <code>билет FW-XXXXXX</code>", parse_mode="HTML")
+    await _try_activate_fwheel_ticket(message, parts[1], silent_not_found=False)
+
+
 @dp.message(CommandStart())
 async def cmd_start(message: Message):
     """`/start` — единственная точка входа, которая должна работать всегда.
@@ -5698,16 +5979,27 @@ async def cmd_start(message: Message):
     же miniapp_webapp_url(), что и кнопка меню — поэтому кнопка внутри
     сообщения не может вести на удалённый сервис.
     """
-    # Задача 60: deep-link `start=ref_<id>` — приглашение. Раньше параметр
-    # терялся, и ссылка `t.me/<бот>?start=ref_<id>` не давала ничего, пока
-    # приглашённый сам не откроет Mini App. В части клиентов команда приходит
-    # как «/start ref_123», в части — как «start ref_123».
+    actor = message_actor(message)
+    if actor is not None and message.chat.type == "private":
+        await _mark_bot_started(
+            int(actor.id),
+            getattr(actor, "username", "") or "",
+            getattr(actor, "first_name", "") or "",
+        )
+
     text = message_text(message).strip()
     parts = text.split(maxsplit=1)
-    code = _referral_code_from_args(parts[1]) if len(parts) > 1 else ""
+    raw_arg = parts[1].strip() if len(parts) > 1 else ""
+
+    # Deep-link Колеса Фортуны: `/start fwheel_<referrer_id>` или `fwheel_open`.
+    if raw_arg and await handle_fwheel_start(message, raw_arg):
+        return
+
+    # Задача 60: deep-link `start=ref_<id>` — обычное приглашение.
+    code = _referral_code_from_args(raw_arg) if raw_arg else ""
     if code and await handle_referral_start(message, code):
         return
-    actor = message_actor(message)
+
     name = safe_text(getattr(actor, "first_name", None) or "друг")
     await message.answer(
         f"👋 <b>Привет, {name}!</b>\n\n"
@@ -6009,42 +6301,10 @@ async def cmd_aura_profile(message: Message):
 
 # ================= СКРЫТЫЕ КОМАНДЫ =================
 @dp.message(F.text.func(lambda t: any(strip_prefix(t).lower().startswith(x) for x in
-                                      ["all", "стоп", "admins", "админы", "setme", "changeme", "me", "позывной"])))
+                                      ["setme", "changeme", "me", "позывной"])))
 async def cmd_misc(message: Message):
     clean_text = strip_prefix(message_text(message)).lower()
-    if clean_text.startswith("all"):
-        if message.chat.type not in ("group", "supergroup"): return await message.answer("❌ Только для групп!")
-        if not is_admin(message.from_user.id) and not await is_chat_admin(message.from_user.id,
-                                                                          message.chat.id): return await message.answer(
-            "❌ Только для админов.")
-        if active_summons.get(message.chat.id): return await message.answer("⚠️ Созыв уже идёт!")
-        parts = strip_prefix(message_text(message)).split(maxsplit=1)
-        call_text = parts[1] if len(parts) > 1 else "📢 Общий сбор!"
-        await message.answer("🔄 Начинаю созыв...", parse_mode="HTML")
-        asyncio.create_task(summon_all_members(message.chat.id, call_text, message.from_user.id))
-    elif clean_text.startswith("стоп"):
-        if message.chat.type in ("group", "supergroup"):
-            if not is_admin(message.from_user.id) and not await is_chat_admin(message.from_user.id,
-                                                                              message.chat.id): return await message.answer(
-                "❌ Только для админов.")
-        if active_summons.get(message.chat.id):
-            active_summons[message.chat.id] = False
-            await message.answer("⏹️ Созыв прекращён.")
-        else:
-            await message.answer("❌ Активных созывов нет.")
-    elif clean_text.startswith("admins") or clean_text.startswith("админы"):
-        if message.chat.type not in ("group", "supergroup"): return await message.answer("❌ Только для групп!")
-        parts = strip_prefix(message_text(message)).split(maxsplit=1)
-        call_text = parts[1] if len(parts) > 1 else "📢 Сбор администраторов!"
-        try:
-            members = await bot.get_chat_administrators(chat_id=message.chat.id)
-            admins = [m.user for m in members if not m.user.is_bot]
-            if not admins: return await message.answer("❌ Администраторы не найдены.")
-            mentions = [f'<a href="tg://user?id={u.id}">{safe_text(u.full_name[:20])}</a>' for u in admins]
-            await message.answer(f"📢 {safe_text(call_text)}\n\n" + ", ".join(mentions), parse_mode="HTML")
-        except Exception as e:
-            await message.answer(f"❌ Ошибка: {e}")
-    elif clean_text.startswith("me") or clean_text.startswith("позывной"):
+    if clean_text.startswith("me") or clean_text.startswith("позывной"):
         user = await get_user(message.from_user.id, message.from_user.username)
         if user.get("call_sign"):
             await message.answer(
@@ -6065,27 +6325,6 @@ async def cmd_misc(message: Message):
         emoji = random.choice(["🔥", "⚡", "🐺", "🦊", "🦁", "🐯", "🐲", "👻", "🤖", "👽", "💀", "👑", "🎭", "🦅", "🐍"])
         await update_user(message.from_user.id, call_sign=emoji)
         await message.answer(f"✅ Новый случайный позывной: {emoji}")
-
-
-async def summon_all_members(chat_id: int, call_text: str, starter_id: int):
-    active_summons[chat_id] = True
-    try:
-        users = await get_users_from_chat(chat_id)
-        users_to_tag = [u["user_id"] for u in users if u["user_id"] != starter_id]
-        random.shuffle(users_to_tag)
-        if not users_to_tag:
-            active_summons[chat_id] = False
-            return await bot.send_message(chat_id, "❌ В этом чате пока нет людей в базе.")
-        for i in range(0, len(users_to_tag), 25):
-            if not active_summons.get(chat_id, False): break
-            batch = users_to_tag[i:i + 25]
-            mentions = [f'<a href="tg://user?id={uid}">Пользователь</a>' for uid in batch]
-            await bot.send_message(chat_id, f"📢 {call_text}\n\n" + "\n".join(mentions), parse_mode="HTML")
-            await asyncio.sleep(2.0)
-    except Exception as e:
-        logger.error(f"Ошибка при созыве: {e}")
-    finally:
-        active_summons.pop(chat_id, None)
 
 
 # Ловит всё, что не разобрали команды. Регистрируется ПОСЛЕДНИМ роутером,

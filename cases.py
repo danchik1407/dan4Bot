@@ -27,8 +27,12 @@ CASE_SUBTITLE = "AG CASE · 1500 коинов за открытие"
 CASE_PRICE = 1500
 
 # chance — процент из задания заказчика. Порядок = порядок в витрине.
+# Обновление: добавлены 100 000 коинов (0.1%) и 50 000 коинов (0.5%),
+# галактическая капсула поднята с 0.5% до 1%.
 CASE_ROLLS = (
-    {"kind": "capsule", "item_id": "galactic", "chance": 0.5},
+    {"kind": "coins", "amount": 100000, "chance": 0.1},
+    {"kind": "coins", "amount": 50000, "chance": 0.5},
+    {"kind": "capsule", "item_id": "galactic", "chance": 1},
     {"kind": "capsule", "item_id": "diamond", "chance": 5},
     {"kind": "capsule", "item_id": "ruby", "chance": 20},
     {"kind": "capsule", "item_id": "uniq_capsule", "chance": 50},
@@ -39,8 +43,8 @@ CASE_ROLLS = (
     {"kind": "coins", "amount": 0, "chance": 50},
 )
 
-# Проценты храним как целые десятые доли (0.5 % → 5 из 1000), чтобы бросок был
-# на целых числах: secrets.randbelow(1000) < 5.
+# Проценты храним как целые десятые доли (0.1 % → 1 из 1000), чтобы бросок был
+# на целых числах: secrets.randbelow(total).
 _CHANCE_SCALE = 10
 _FULL = 100 * _CHANCE_SCALE
 

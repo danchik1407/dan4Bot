@@ -12,7 +12,7 @@
     <meta http-equiv="Pragma" content="no-cache">
     <meta http-equiv="Expires" content="0">
     <title>AURA GAME</title>
-    <link rel="stylesheet" href="style.css?v=aura-131">
+    <link rel="stylesheet" href="style.css?v=aura-132">
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
 </head>
 <body>
@@ -153,6 +153,62 @@
                 <div class="hero-emblem">💎</div>
                 <div class="hero-logo">AURA<span>GAME</span></div>
                 <div class="hero-tag">Играй · копи коины · открывай капсулы</div>
+            </div>
+
+            <!-- Колесо Фортуны: анимированный кликабельный баннер над кнопкой «Мины» -->
+            <div class="fwheel-banner-wrap">
+                <button type="button" class="fwheel-banner" id="fwheel-banner"
+                        onclick="fwheelBannerClick()" aria-label="Колесо Фортуны">
+                    <span class="fw-side-line fw-side-line--l" aria-hidden="true"></span>
+                    <span class="fw-side-line fw-side-line--r" aria-hidden="true"></span>
+                    <span class="fw-chevrons fw-chevrons--l" aria-hidden="true">
+                        <i>▶</i><i>▶</i><i>▶</i>
+                    </span>
+                    <span class="fw-chevrons fw-chevrons--r" aria-hidden="true">
+                        <i>◀</i><i>◀</i><i>◀</i>
+                    </span>
+                    <span class="fw-banner-art" aria-hidden="true">
+                        <svg class="fw-mini-svg" viewBox="0 0 120 120" width="76" height="76">
+                            <defs>
+                                <radialGradient id="fwMiniGlow" cx="50%" cy="50%" r="50%">
+                                    <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.55"/>
+                                    <stop offset="100%" stop-color="#0ea5e9" stop-opacity="0"/>
+                                </radialGradient>
+                            </defs>
+                            <circle cx="60" cy="60" r="56" fill="url(#fwMiniGlow)"/>
+                            <g id="fwheel-mini-rotor" class="fw-mini-rotor">
+                                <!-- 8 декоративных секторов мини-колеса -->
+                                <path d="M60,60 L60,10 A50,50 0 0,1 95.36,24.64 Z" fill="#f59e0b"/>
+                                <path d="M60,60 L95.36,24.64 A50,50 0 0,1 110,60 Z" fill="#1e3a5f"/>
+                                <path d="M60,60 L110,60 A50,50 0 0,1 95.36,95.36 Z" fill="#2563eb"/>
+                                <path d="M60,60 L95.36,95.36 A50,50 0 0,1 60,110 Z" fill="#162c49"/>
+                                <path d="M60,60 L60,110 A50,50 0 0,1 24.64,95.36 Z" fill="#e11d48"/>
+                                <path d="M60,60 L24.64,95.36 A50,50 0 0,1 10,60 Z" fill="#1e3a5f"/>
+                                <path d="M60,60 L10,60 A50,50 0 0,1 24.64,24.64 Z" fill="#0284c7"/>
+                                <path d="M60,60 L24.64,24.64 A50,50 0 0,1 60,10 Z" fill="#162c49"/>
+                                <circle cx="60" cy="60" r="50" fill="none" stroke="#60a5fa" stroke-width="3"/>
+                                <text x="72" y="30" font-size="13" text-anchor="middle">🐻</text>
+                                <text x="90" y="51" font-size="11" text-anchor="middle" fill="#fff">15</text>
+                                <text x="89" y="79" font-size="11" text-anchor="middle" fill="#fff">150</text>
+                                <text x="72" y="99" font-size="11" text-anchor="middle" fill="#fff">15</text>
+                                <text x="48" y="99" font-size="13" text-anchor="middle">❤️</text>
+                                <text x="30" y="79" font-size="11" text-anchor="middle" fill="#fff">15</text>
+                                <text x="31" y="51" font-size="11" text-anchor="middle" fill="#fff">150</text>
+                                <text x="48" y="30" font-size="11" text-anchor="middle" fill="#fff">15</text>
+                                <circle cx="60" cy="60" r="14" fill="#0b1426" stroke="#93c5fd" stroke-width="2.2"/>
+                                <text x="60" y="64" font-size="10" font-weight="900" text-anchor="middle" fill="#7dd3fc">AG</text>
+                            </g>
+                            <polygon points="60,4 54,15 66,15" fill="#fbbf24" stroke="#fff" stroke-width="1"/>
+                        </svg>
+                        <span class="fw-mini-flash" id="fwheel-mini-flash"></span>
+                    </span>
+                    <span class="fw-banner-copy">
+                        <span class="fw-banner-kicker">AURA GAME · ЕЖЕДНЕВНО</span>
+                        <span class="fw-banner-title">Колесо Фортуны</span>
+                        <span class="fw-banner-sub" id="fwheel-banner-sub">🐻 Мишка · ❤️ Сердце · до 150 коинов</span>
+                        <span class="fw-banner-pill" id="fwheel-banner-pill">Крутить бесплатно</span>
+                    </span>
+                </button>
             </div>
 
             <!-- Игры — длинные горизонтальные полосы на всю ширину. -->
@@ -357,15 +413,18 @@
             </div>
         </section>
 
-        <!-- Задача 130: анимация открытия убрана — заказчик: «непонятно, что
-             выпало». Теперь сразу показываем ОДИН приз (капсулу или монету,
-             при пустом исходе — монету с нулём). Внутри окна никаких «Открыть
-             ещё»: закрыл — и открывай заново с экрана кейса. -->
+        <!-- Открытие кейса AG: возвращена анимация (тряска → лучи/вспышка/волна/осколки),
+             после чего сразу показывается ОДИН крупный приз (капсула или монета,
+             при пустом исходе — монета с нулём). Внутри окна только кнопка «Забрать». -->
         <div class="case-modal" id="case-modal" aria-hidden="true">
             <div class="case-modal-card">
                 <div class="case-stage" id="case-stage">
                     <div class="case-glow"></div>
+                    <div class="case-rays" aria-hidden="true"></div>
                     <img class="case-stage-art" id="case-stage-art" src="case_ag.webp?v=3" alt="">
+                    <div class="case-wave" aria-hidden="true"></div>
+                    <div class="case-flash" id="case-flash"></div>
+                    <div class="case-shards" id="case-shards" aria-hidden="true"></div>
                 </div>
                 <div class="case-result" id="case-result"></div>
                 <div class="case-modal-actions">
@@ -1116,7 +1175,108 @@
                 <div class="road-auto-caption" id="road-auto-caption">раунд 1 из 10</div>
             </div>
         </section>
+
+        <!-- ==================== КОЛЕСО ФОРТУНЫ (v2) ==================== -->
+        <section id="screen-fwheel" class="tab game-screen fwheel-screen">
+            <div class="fwheel-topbar">
+                <button type="button" class="fwheel-back" onclick="closeFWheel()">← Назад</button>
+                <div class="fwheel-top-title">🎡 Колесо Фортуны</div>
+                <div class="fwheel-live-badge" aria-label="Прямой эфир">
+                    <span class="fwheel-live-dot"></span>
+                    <span class="fwheel-live-text">LIVE</span>
+                </div>
+            </div>
+
+            <div class="fwheel-gate" id="fwheel-gate" hidden>
+                <div class="fwheel-gate-icon">🤖</div>
+                <div class="fwheel-gate-title">Нужен старт в боте</div>
+                <div class="fwheel-gate-desc">Чтобы крутить Колесо Фортуны и получать призы, сначала нажми <b>/start</b> в переписке с ботом.</div>
+                <div class="fwheel-gate-actions">
+                    <button type="button" class="action-btn fwheel-start-bot-btn" onclick="fwheelOpenBotStart()">Нажать /start в боте</button>
+                    <button type="button" class="ghost-btn fwheel-recheck-btn" onclick="fwheelLoadState(true)">Я нажал — проверить</button>
+                </div>
+            </div>
+
+            <div class="fwheel-stage-wrap">
+                <div class="fwheel-stage" id="fwheel-stage">
+                    <div class="fwheel-halo" aria-hidden="true"></div>
+                    <div class="fwheel-pointer" id="fwheel-pointer" aria-hidden="true">
+                        <svg viewBox="0 0 36 44" width="34" height="42">
+                            <defs>
+                                <linearGradient id="fwPtrGrad" x1="0" y1="0" x2="0" y2="1">
+                                    <stop offset="0%" stop-color="#fde047"/>
+                                    <stop offset="100%" stop-color="#f59e0b"/>
+                                </linearGradient>
+                            </defs>
+                            <path d="M18 42 L4 12 A14 14 0 1 1 32 12 Z" fill="url(#fwPtrGrad)" stroke="#fff" stroke-width="2.5"/>
+                            <circle cx="18" cy="14" r="4.5" fill="#0f172a"/>
+                        </svg>
+                    </div>
+                    <div class="fwheel-wheel-box">
+                        <svg id="fwheel-svg" class="fwheel-svg" viewBox="0 0 360 360" aria-label="Колесо Фортуны на 15 секторов"></svg>
+                    </div>
+                </div>
+
+                <div class="fwheel-controls">
+                    <button type="button" class="fwheel-spin-btn" id="fwheel-spin-btn" onclick="fwheelSpin()">
+                        <span id="fwheel-spin-label">Крутить</span>
+                    </button>
+                    <div class="fwheel-spin-meta">
+                        <div class="fwheel-timer" id="fwheel-timer">До нового колеса: --:--:--</div>
+                        <div class="fwheel-bonus-note" id="fwheel-bonus-note" hidden></div>
+                    </div>
+                </div>
+
+                <div class="fwheel-ref-card">
+                    <div class="fwheel-ref-text">
+                        <b>+1 прокрутка за друга</b>
+                        <span>Друг нажал /start по твоей ссылке — прокрутка сразу твоя</span>
+                    </div>
+                    <div class="fwheel-ref-actions">
+                        <button type="button" class="fwheel-ref-btn fwheel-ref-share" onclick="fwheelShareLink()">Пригласить</button>
+                        <button type="button" class="fwheel-ref-btn fwheel-ref-copy" onclick="fwheelCopyLink()">📋</button>
+                    </div>
+                </div>
+            </div>
+
+            <div class="fwheel-board" id="fwheel-board">
+                <div class="fwheel-board-head">
+                    <div class="fwheel-board-title">
+                        <span>👥 Участники онлайн</span>
+                        <span class="fwheel-today-pill" id="fwheel-today-pill">Сегодня прокрутили: 0</span>
+                    </div>
+                    <div class="fwheel-sort-tabs">
+                        <button type="button" class="fwheel-sort-btn active" id="fwheel-sort-spins" onclick="fwheelSetSort('spins')">По прокруткам</button>
+                        <button type="button" class="fwheel-sort-btn" id="fwheel-sort-won" onclick="fwheelSetSort('won')">По выигранному</button>
+                    </div>
+                </div>
+                <div class="fwheel-lb-cols">
+                    <span>Игрок</span>
+                    <span>Прокруток</span>
+                    <span>Выиграно</span>
+                </div>
+                <div class="fwheel-lb-list" id="fwheel-lb-list">
+                    <div class="fwheel-lb-empty">Загрузка участников…</div>
+                </div>
+                <button type="button" class="fwheel-lb-more" id="fwheel-lb-more" onclick="fwheelLoadMore()" hidden>Показать ещё</button>
+            </div>
+        </section>
     </main>
+
+    <!-- Модалка выигрыша Колеса Фортуны + конфетти -->
+    <div class="fwheel-win-modal" id="fwheel-win-modal" aria-hidden="true" onclick="fwheelCloseWinModal(event)">
+        <div class="fwheel-confetti" id="fwheel-confetti" aria-hidden="true"></div>
+        <div class="fwheel-win-card" onclick="event.stopPropagation()">
+            <div class="fwheel-win-glow" aria-hidden="true"></div>
+            <div class="fwheel-win-badge" id="fwheel-win-badge">ВЫИГРЫШ</div>
+            <div class="fwheel-win-icon" id="fwheel-win-icon">🎉</div>
+            <div class="fwheel-win-title" id="fwheel-win-title">+15 коинов</div>
+            <div class="fwheel-win-sub" id="fwheel-win-sub">Начислено на баланс</div>
+            <button type="button" class="action-btn fwheel-win-close" onclick="fwheelCloseWinModal()">Забрать</button>
+        </div>
+    </div>
+
+    <div class="fwheel-toast" id="fwheel-toast" role="status" aria-live="polite"></div>
 
 
     <!-- Задача 122: правила и «честная игра» для «Перейди дорогу». -->
@@ -1179,6 +1339,6 @@
          маленькой кнопкой ⚙️ рядом с ником в шапке (см. #admin-gear). -->
     </nav>
 
-    <script src="app.js?v=aura-131" defer></script>
+    <script src="app.js?v=aura-132" defer></script>
 </body>
 </html>

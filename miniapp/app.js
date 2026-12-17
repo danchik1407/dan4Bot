@@ -652,6 +652,58 @@ function playSound(type) {
             osc.start(now); osc.stop(now + 1.15);
             noiseBurst(1.2, 0.12, 2600, 90);
             noiseBurst(0.35, 0.08, 6000, 900);
+        } else if (type === 'wheel_tick') {
+            // Колесо Фортуны: короткий чёткий щелчок стрелки о разделитель сектора.
+            osc.type = 'triangle';
+            osc.frequency.setValueAtTime(1450, now);
+            osc.frequency.exponentialRampToValueAtTime(420, now + 0.028);
+            gain.gain.setValueAtTime(0.065, now);
+            gain.gain.exponentialRampToValueAtTime(0.001, now + 0.032);
+            osc.start(now); osc.stop(now + 0.035);
+        } else if (type === 'wheel_start') {
+            // Нарастающий гул при разгоне колеса.
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(110, now);
+            osc.frequency.exponentialRampToValueAtTime(340, now + 0.55);
+            gain.gain.setValueAtTime(0.001, now);
+            gain.gain.exponentialRampToValueAtTime(0.09, now + 0.18);
+            gain.gain.exponentialRampToValueAtTime(0.001, now + 0.6);
+            osc.start(now); osc.stop(now + 0.62);
+        } else if (type === 'wheel_banner') {
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(740, now);
+            osc.frequency.exponentialRampToValueAtTime(1180, now + 0.08);
+            gain.gain.setValueAtTime(0.06, now);
+            gain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+            osc.start(now); osc.stop(now + 0.1);
+        } else if (type === 'wheel_win') {
+            osc.type = 'triangle';
+            osc.frequency.setValueAtTime(523.25, now);
+            osc.frequency.setValueAtTime(659.25, now + 0.09);
+            osc.frequency.setValueAtTime(783.99, now + 0.18);
+            osc.frequency.setValueAtTime(1046.5, now + 0.27);
+            gain.gain.setValueAtTime(0.09, now);
+            gain.gain.exponentialRampToValueAtTime(0.001, now + 0.55);
+            osc.start(now); osc.stop(now + 0.58);
+        } else if (type === 'wheel_win_big') {
+            // Эпический фанфарный аккорд для 150 коинов / 🐻 Мишки / ❤️ Сердца.
+            const notes = [523.25, 659.25, 783.99, 1046.5, 1318.5];
+            notes.forEach((freq, idx) => {
+                const o = audioCtx.createOscillator();
+                const g = audioCtx.createGain();
+                o.type = idx % 2 === 0 ? 'triangle' : 'sine';
+                const t0 = now + idx * 0.075;
+                o.frequency.setValueAtTime(freq, t0);
+                g.gain.setValueAtTime(0.001, t0);
+                g.gain.exponentialRampToValueAtTime(0.085, t0 + 0.02);
+                g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.55);
+                o.connect(g); g.connect(audioCtx.destination);
+                o.start(t0); o.stop(t0 + 0.58);
+            });
+            osc.frequency.setValueAtTime(261.63, now);
+            gain.gain.setValueAtTime(0.06, now);
+            gain.gain.exponentialRampToValueAtTime(0.001, now + 0.75);
+            osc.start(now); osc.stop(now + 0.78);
         }
     } catch(e) {}
 }
@@ -1690,7 +1742,7 @@ function switchTab(tabId, element) {
 // Закрытая игра помечается на карточке и не открывается; ставка всё равно
 // проверится на сервере (там же рубильник), это только для понятности.
 const GAME_MODE_TITLES = {
-    mines: 'Мины', crash: 'Ракета', arena_normal: 'Арена',
+    fwheel: 'Колесо Фортуны', mines: 'Мины', crash: 'Ракета', arena_normal: 'Арена',
     arena_team: 'Арена', upgrade: 'Апгрейд', chests: 'Кейсы',
     shop: 'Магазин', love: 'Love', road: 'Перейди дорогу',
 };
@@ -3426,33 +3478,36 @@ function caseCoinImg(cls) {
     return `<img class="coin-img ${cls || 'case-coin'}" src="${COIN_IMG_SRC}" alt="коин">`;
 }
 
+function caseFormatCoins(amount) {
+    const n = Number(amount) || 0;
+    return n >= 10000 ? n.toLocaleString('ru-RU').replace(/\u00a0/g, ' ') : String(n);
+}
+
 function casePrizeName(reward) {
     // Монета рисуется картинкой (coin.png), эмодзи тут не нужен.
-    if (reward.kind === 'coins') return String(Number(reward.amount) || 0);
+    if (reward.kind === 'coins') return caseFormatCoins(reward.amount);
     return String(reward.title || '').replace(/\s*капсула$/i, '');
 }
 
 function renderCasePrizes(table) {
     const box = document.getElementById('case-prizes');
     if (!box || !table || !Array.isArray(table.rewards)) return;
-    // Задача 130: проценты больше не показываем — заказчик: «зачем людям знать
-    // шансы, это наша информация». В карточке только картинка и название,
-    // у монеты — сумма.
+    // Проценты не показываем — это внутренняя информация. В карточке только
+    // картинка и название, у монеты — сумма.
     box.innerHTML = table.rewards.map(reward => {
         const isCapsule = reward.kind === 'capsule';
+        const amount = Number(reward.amount) || 0;
+        const isJackpot = !isCapsule && amount >= 50000;
         const pic = isCapsule
             ? `<img class="case-prize-img" src="${caseItemIcon(reward.item_id)}" alt="">`
             : caseCoinImg('case-prize-img case-coin');
-        const name = isCapsule
-            ? casePrizeName(reward)
-            : `${Number(reward.amount) || 0}`;
-        return `<div class="case-prize${isCapsule ? '' : ' case-prize--coin'}">${pic}`
-            + `<span class="case-prize-name">${name}</span></div>`;
+        const name = isCapsule ? casePrizeName(reward) : caseFormatCoins(amount);
+        const cls = `case-prize${isCapsule ? '' : ' case-prize--coin'}${isJackpot ? ' case-prize--jackpot' : ''}`;
+        return `<div class="${cls}">${pic}<span class="case-prize-name">${name}</span></div>`;
     }).join('');
 }
 
-// Один приз — один блок. Пусто показываем монетой с нулём (заказчик: «пустота —
-// это 0, так и напиши»).
+// Один приз — один блок. Пусто показываем монетой с нулём.
 function caseOnePrizeHtml(data) {
     const rewards = (data && Array.isArray(data.rewards)) ? data.rewards : [];
     if (!rewards.length) {
@@ -3461,7 +3516,6 @@ function caseOnePrizeHtml(data) {
     }
     const reward = rewards[0];
     if (reward.kind === 'capsule') {
-        // Полное название («Рубиновая капсула»), а не обрезанное для плитки.
         const title = String(reward.title || casePrizeName(reward));
         return `<div class="case-win case-win--single">`
             + `<img src="${caseItemIcon(reward.item_id)}" alt=""><b>${title}</b>`
@@ -3469,8 +3523,32 @@ function caseOnePrizeHtml(data) {
     }
     const amount = Number(reward.amount) || 0;
     return `<div class="case-win case-win--single">${caseCoinImg('case-win-coin')}`
-        + `<b>${amount}</b>`
+        + `<b>${caseFormatCoins(amount)}</b>`
         + `<span class="case-win-sub">${amount > 0 ? 'на баланс' : 'пусто'}</span></div>`;
+}
+
+function caseSpawnShards() {
+    const box = document.getElementById('case-shards');
+    if (!box) return;
+    const icons = ['💊', 'coin', '💎', '♦️', '⚱️', '🌌'];
+    box.innerHTML = '';
+    for (let i = 0; i < 14; i++) {
+        const el = document.createElement('span');
+        const icon = icons[i % icons.length];
+        if (icon === 'coin') {
+            const img = document.createElement('img');
+            img.src = COIN_IMG_SRC;
+            img.alt = '';
+            img.className = 'coin-img case-shard-coin';
+            el.appendChild(img);
+        } else {
+            el.textContent = icon;
+        }
+        el.style.setProperty('--x', `${(Math.random() * 2 - 1) * 120}px`);
+        el.style.setProperty('--r', `${(Math.random() * 2 - 1) * 360}deg`);
+        el.style.setProperty('--d', `${Math.random() * 0.25}s`);
+        box.appendChild(el);
+    }
 }
 
 // ================= ВНУТРЕННЯЯ ВКЛАДКА КЕЙСА (задача 128) =================
@@ -3516,8 +3594,10 @@ function closeCaseModal() {
     const modal = document.getElementById('case-modal');
     const stage = document.getElementById('case-stage');
     const result = document.getElementById('case-result');
+    const shards = document.getElementById('case-shards');
     if (modal) { modal.classList.remove('show'); modal.setAttribute('aria-hidden', 'true'); }
     if (stage) stage.classList.remove('is-shaking', 'is-burst');
+    if (shards) shards.innerHTML = '';
     if (result) { result.classList.remove('show'); result.innerHTML = ''; }
     caseOpening = false;
 }
@@ -3538,15 +3618,16 @@ async function openAgCase() {
         return tg.showAlert(`Кейс стоит ${price} коинов, у вас ${balance}. Не хватает ${price - balance}`);
     }
     const modal = document.getElementById('case-modal');
+    const stage = document.getElementById('case-stage');
     const result = document.getElementById('case-result');
     caseOpening = true;
     caseSetOpenBusy(true);
-    // Задача 130: никакой тряски и «взрыва» — сразу результат. Заказчик:
-    // «анимация не нужна, я так и не понял, что выпало».
     if (result) { result.classList.remove('show'); result.innerHTML = ''; }
+    if (stage) { stage.classList.remove('is-burst'); stage.classList.add('is-shaking'); }
     if (modal) { modal.classList.add('show'); modal.setAttribute('aria-hidden', 'false'); }
     playSound('click');
 
+    const started = Date.now();
     let data = null, errorText = '';
     try {
         const res = await fetch(`${API_URL}/api/open_case`, {
@@ -3561,7 +3642,12 @@ async function openAgCase() {
         errorText = 'Ошибка соединения';
     }
 
+    // Возвращённая анимация открытия: тряска кейса → вспышка/лучи/волна + осколки → показ 1 приза.
+    await caseWait(820 - (Date.now() - started));
+    if (stage) { stage.classList.remove('is-shaking'); stage.classList.add('is-burst'); }
+
     if (errorText) {
+        if (stage) stage.classList.remove('is-burst');
         if (result) {
             result.innerHTML = `<div class="case-result-title">Не вышло</div>`
                 + `<div class="case-error">${errorText}</div>`;
@@ -3571,6 +3657,9 @@ async function openAgCase() {
         caseSetOpenBusy(false);
         return;
     }
+
+    caseSpawnShards();
+    await caseWait(300);
 
     // Приз уже начислен сервером в момент открытия — «Забрать» ничего не
     // начисляет, оно только закрывает окно.
@@ -7980,6 +8069,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     startPassiveIncomeTimer();
     // Отношения — для плашки в профиле.
     loadLoveState();
+    // Колесо Фортуны: состояние баннера, мини-колесо и deep-link `fwheel_<id>`.
+    if (typeof fwheelBoot === 'function') fwheelBoot();
 });
 
 /* ==================== ЗАДАЧА 89: ОФОРМЛЕНИЕ И «ЖИВЫЕ» КНОПКИ ====================
@@ -10280,6 +10371,721 @@ async function roadSyncCard() {
     });
     roadAutoCaption();
 })();
+
+// ==================== КОЛЕСО ФОРТУНЫ (v2) ====================
+const FWHEEL_DEFAULT_SECTORS = [
+    { index: 0,  kind: 'gift',  item_id: 'wheel_bear',  amount: 1,   label: 'Мишка',  short: 'Мишка',  emoji: '🐻', tier: 'legendary', color: '#f59e0b' },
+    { index: 1,  kind: 'coins', item_id: null,          amount: 15,  label: '15',     short: '15',     emoji: '🪙', tier: 'common',    color: '#1e3a5f' },
+    { index: 2,  kind: 'coins', item_id: null,          amount: 15,  label: '15',     short: '15',     emoji: '🪙', tier: 'common',    color: '#162c49' },
+    { index: 3,  kind: 'coins', item_id: null,          amount: 150, label: '150',    short: '150',    emoji: '🪙', tier: 'rare',      color: '#2563eb' },
+    { index: 4,  kind: 'coins', item_id: null,          amount: 15,  label: '15',     short: '15',     emoji: '🪙', tier: 'common',    color: '#1e3a5f' },
+    { index: 5,  kind: 'coins', item_id: null,          amount: 15,  label: '15',     short: '15',     emoji: '🪙', tier: 'common',    color: '#162c49' },
+    { index: 6,  kind: 'coins', item_id: null,          amount: 15,  label: '15',     short: '15',     emoji: '🪙', tier: 'common',    color: '#1e3a5f' },
+    { index: 7,  kind: 'gift',  item_id: 'wheel_heart', amount: 1,   label: 'Сердце', short: 'Сердце', emoji: '❤️', tier: 'legendary', color: '#e11d48' },
+    { index: 8,  kind: 'coins', item_id: null,          amount: 15,  label: '15',     short: '15',     emoji: '🪙', tier: 'common',    color: '#162c49' },
+    { index: 9,  kind: 'coins', item_id: null,          amount: 15,  label: '15',     short: '15',     emoji: '🪙', tier: 'common',    color: '#1e3a5f' },
+    { index: 10, kind: 'coins', item_id: null,          amount: 150, label: '150',    short: '150',    emoji: '🪙', tier: 'rare',      color: '#0284c7' },
+    { index: 11, kind: 'coins', item_id: null,          amount: 15,  label: '15',     short: '15',     emoji: '🪙', tier: 'common',    color: '#162c49' },
+    { index: 12, kind: 'coins', item_id: null,          amount: 15,  label: '15',     short: '15',     emoji: '🪙', tier: 'common',    color: '#1e3a5f' },
+    { index: 13, kind: 'coins', item_id: null,          amount: 150, label: '150',    short: '150',    emoji: '🪙', tier: 'rare',      color: '#3b82f6' },
+    { index: 14, kind: 'coins', item_id: null,          amount: 15,  label: '15',     short: '15',     emoji: '🪙', tier: 'common',    color: '#162c49' },
+];
+
+const fwheel = {
+    open: false,
+    spinning: false,
+    loaded: false,
+    sectors: FWHEEL_DEFAULT_SECTORS.slice(),
+    botStarted: true,
+    botStartUrl: '',
+    refLink: '',
+    dailyAvailable: true,
+    normalSpins: 0,
+    goldSpins: 0,
+    totalSpinsAvailable: 1,
+    nextSpinMode: 'daily',
+    canSpin: true,
+    disabled: false,
+    nextResetTs: 0,
+    todaySpins: 0,
+    angleDeg: 0,
+    spinRaf: 0,
+    timerId: 0,
+    pollId: 0,
+    toastTimer: 0,
+    // Мини-колесо на баннере
+    miniTimer: 0,
+    miniAngle: 0,
+    miniRunning: false,
+    // Онлайн-лидерборд
+    sort: 'spins',
+    lbItems: [],
+    lbOffset: 0,
+    lbHasMore: false,
+    lbLoading: false,
+};
+
+function fwheelShowToast(text, durationMs) {
+    const el = document.getElementById('fwheel-toast');
+    if (!el) return;
+    el.textContent = String(text || '');
+    el.classList.add('show');
+    if (fwheel.toastTimer) clearTimeout(fwheel.toastTimer);
+    fwheel.toastTimer = setTimeout(() => {
+        el.classList.remove('show');
+    }, durationMs || 3400);
+}
+
+function fwheelDeepLinkParams() {
+    let openNow = false;
+    let refCode = '';
+    try {
+        const sp = String((tg && tg.initDataUnsafe && tg.initDataUnsafe.start_param) || '').trim();
+        const q = new URLSearchParams((window.location && window.location.search) || '');
+        if (q.get('fwheel') === '1') openNow = true;
+        const qRef = String(q.get('fwheel_ref') || '').trim();
+        if (qRef && /^\d+$/.test(qRef)) {
+            openNow = true;
+            refCode = `fwheel_${qRef}`;
+        }
+        const candidates = [sp, q.get('startapp') || '', q.get('start') || ''];
+        for (const raw of candidates) {
+            let t = String(raw || '').trim();
+            if (!t) continue;
+            if (t.includes('startapp=')) t = t.split('startapp=')[1];
+            else if (t.includes('start=')) t = t.split('start=')[1];
+            t = t.split('&')[0].trim();
+            if (t.toLowerCase() === 'fwheel_open') openNow = true;
+            if (/^fwheel_\d+$/i.test(t)) {
+                openNow = true;
+                refCode = t;
+            }
+        }
+    } catch (e) {}
+    return { openNow, refCode };
+}
+
+function fwheelFormatCountdown(sec) {
+    const s = Math.max(0, Math.floor(Number(sec) || 0));
+    const hh = String(Math.floor(s / 3600)).padStart(2, '0');
+    const mm = String(Math.floor((s % 3600) / 60)).padStart(2, '0');
+    const ss = String(s % 60).padStart(2, '0');
+    return `${hh}:${mm}:${ss}`;
+}
+
+function fwheelStartMiniLoop() {
+    if (fwheel.miniRunning) return;
+    fwheel.miniRunning = true;
+    const step = () => {
+        if (!fwheel.miniRunning) return;
+        const banner = document.getElementById('fwheel-banner');
+        const rotor = document.getElementById('fwheel-mini-rotor');
+        const flash = document.getElementById('fwheel-mini-flash');
+        const isCooldown = Boolean(banner && banner.classList.contains('is-cooldown'));
+        if (!rotor || isCooldown || fwheel.open) {
+            fwheel.miniTimer = setTimeout(step, 1200);
+            return;
+        }
+        // Крутится 2 секунды, плавно тормозит и подсвечивает выпавший сектор.
+        const extra = 360 * 2 + (Math.floor(Math.random() * 8) * 45) + 22.5;
+        fwheel.miniAngle += extra;
+        rotor.style.transition = 'transform 2s cubic-bezier(0.16, 0.88, 0.24, 1)';
+        rotor.style.transform = `rotate(${fwheel.miniAngle}deg)`;
+        fwheel.miniTimer = setTimeout(() => {
+            if (flash) flash.classList.add('show');
+            fwheel.miniTimer = setTimeout(() => {
+                if (flash) flash.classList.remove('show');
+                fwheel.miniTimer = setTimeout(step, 650);
+            }, 900);
+        }, 2050);
+    };
+    fwheel.miniTimer = setTimeout(step, 500);
+}
+
+function fwheelRenderBanner() {
+    const banner = document.getElementById('fwheel-banner');
+    const pill = document.getElementById('fwheel-banner-pill');
+    const sub = document.getElementById('fwheel-banner-sub');
+    if (!banner) return;
+
+    const cooldown = fwheel.loaded && fwheel.botStarted && fwheel.totalSpinsAvailable <= 0;
+    const needStart = fwheel.loaded && !fwheel.botStarted;
+
+    banner.classList.toggle('is-cooldown', cooldown);
+    banner.classList.toggle('is-need-start', needStart);
+
+    if (needStart) {
+        if (pill) pill.textContent = 'Нажать /start в боте';
+        if (sub) sub.textContent = 'Активируй бота, чтобы крутить колесо';
+    } else if (cooldown) {
+        // По ТЗ: в главном меню таймера нет — только «Завтра в 00:00».
+        if (pill) pill.textContent = 'Завтра в 00:00';
+        if (sub) sub.textContent = 'Ты уже крутил сегодня · пригласи друга для доп. прокрутки';
+    } else {
+        const count = Math.max(1, Number(fwheel.totalSpinsAvailable) || 1);
+        if (fwheel.goldSpins > 0) {
+            if (pill) pill.textContent = count > 1 ? `🌟 Золотой спин (${count})` : '🌟 Золотой спин';
+        } else {
+            if (pill) pill.textContent = count > 1 ? `Крутить (${count})` : 'Крутить бесплатно';
+        }
+        if (sub) sub.textContent = '🐻 Мишка · ❤️ Сердце · до 150 коинов';
+    }
+}
+
+function fwheelRenderSvg() {
+    const svg = document.getElementById('fwheel-svg');
+    if (!svg) return;
+    const sectors = (Array.isArray(fwheel.sectors) && fwheel.sectors.length) ? fwheel.sectors : FWHEEL_DEFAULT_SECTORS;
+    const n = sectors.length;
+    const cx = 180, cy = 180, r = 166;
+    const stepDeg = 360 / n;
+    const toRad = d => (d - 90) * Math.PI / 180;
+
+    let slicesHtml = '';
+    for (let i = 0; i < n; i++) {
+        const s = sectors[i];
+        const a0 = i * stepDeg - stepDeg / 2;
+        const a1 = a0 + stepDeg;
+        const x0 = cx + r * Math.cos(toRad(a0));
+        const y0 = cy + r * Math.sin(toRad(a0));
+        const x1 = cx + r * Math.cos(toRad(a1));
+        const y1 = cy + r * Math.sin(toRad(a1));
+        const largeArc = stepDeg > 180 ? 1 : 0;
+        const d = `M${cx},${cy} L${x0.toFixed(2)},${y0.toFixed(2)} A${r},${r} 0 ${largeArc},1 ${x1.toFixed(2)},${y1.toFixed(2)} Z`;
+
+        const midAngle = i * stepDeg;
+        const iconR = r * 0.78;
+        const textR = r * 0.56;
+        const ix = cx + iconR * Math.cos(toRad(midAngle));
+        const iy = cy + iconR * Math.sin(toRad(midAngle));
+        const tx = cx + textR * Math.cos(toRad(midAngle));
+        const ty = cy + textR * Math.sin(toRad(midAngle));
+        const strokeCol = s.tier === 'legendary' ? '#fde047' : 'rgba(148, 197, 255, 0.35)';
+        const label = s.kind === 'gift' ? (s.short || s.label) : String(s.amount || s.label);
+        const icon = s.kind === 'gift' ? (s.emoji || '🎁') : '🪙';
+
+        slicesHtml += `<g class="fw-sector-slice" data-sector="${i}">`
+            + `<path d="${d}" fill="${s.color || '#1e3a5f'}" stroke="${strokeCol}" stroke-width="1.3"/>`
+            + `<text x="${ix.toFixed(1)}" y="${iy.toFixed(1)}" font-size="${s.kind === 'gift' ? 16 : 13}" `
+            + `text-anchor="middle" dominant-baseline="central" transform="rotate(${midAngle.toFixed(2)} ${ix.toFixed(1)} ${iy.toFixed(1)})">${icon}</text>`
+            + `<text x="${tx.toFixed(1)}" y="${ty.toFixed(1)}" font-size="${s.kind === 'gift' ? 9.5 : 11.5}" font-weight="900" fill="#ffffff" `
+            + `text-anchor="middle" dominant-baseline="central" transform="rotate(${midAngle.toFixed(2)} ${tx.toFixed(1)} ${ty.toFixed(1)})">${label}</text>`
+            + `</g>`;
+    }
+
+    // Декоративные LED-лампочки по ободу колеса.
+    let bulbsHtml = '';
+    for (let i = 0; i < n; i++) {
+        const ang = i * stepDeg - stepDeg / 2;
+        const bx = cx + (r + 7) * Math.cos(toRad(ang));
+        const by = cy + (r + 7) * Math.sin(toRad(ang));
+        const col = i % 2 === 0 ? '#fde047' : '#7dd3fc';
+        bulbsHtml += `<circle cx="${bx.toFixed(1)}" cy="${by.toFixed(1)}" r="3.4" fill="${col}"/>`;
+    }
+
+    svg.innerHTML = `<defs>`
+        + `<radialGradient id="fwHubGrad" cx="50%" cy="40%" r="60%">`
+        + `<stop offset="0%" stop-color="#1e3a8a"/><stop offset="100%" stop-color="#071022"/>`
+        + `</radialGradient></defs>`
+        + `<circle cx="${cx}" cy="${cy}" r="176" fill="#091326" stroke="#38bdf8" stroke-width="2"/>`
+        + `<g id="fwheel-rotor" class="fwheel-rotor" style="transform:rotate(${fwheel.angleDeg}deg)">`
+        + slicesHtml
+        + `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="rgba(186,230,253,0.5)" stroke-width="2.5"/>`
+        + `</g>`
+        + bulbsHtml
+        + `<circle cx="${cx}" cy="${cy}" r="34" fill="url(#fwHubGrad)" stroke="#60a5fa" stroke-width="3"/>`
+        + `<circle cx="${cx}" cy="${cy}" r="28" fill="none" stroke="rgba(251,191,36,0.55)" stroke-width="1.2"/>`
+        + `<text x="${cx}" y="${cy + 1}" font-size="16" font-weight="900" fill="#e0f2fe" text-anchor="middle" dominant-baseline="central">AG</text>`;
+}
+
+function fwheelRenderControls() {
+    const gate = document.getElementById('fwheel-gate');
+    const btn = document.getElementById('fwheel-spin-btn');
+    const label = document.getElementById('fwheel-spin-label');
+    const bonusNote = document.getElementById('fwheel-bonus-note');
+    const todayPill = document.getElementById('fwheel-today-pill');
+
+    if (todayPill) todayPill.textContent = `Сегодня прокрутили: ${fwheel.todaySpins}`;
+    if (gate) gate.hidden = Boolean(fwheel.botStarted);
+
+    if (btn && label) {
+        const avail = Math.max(0, Number(fwheel.totalSpinsAvailable) || 0);
+        btn.classList.toggle('is-gold', fwheel.goldSpins > 0 && fwheel.botStarted);
+        if (fwheel.spinning) {
+            btn.disabled = true;
+            label.textContent = 'Крутится…';
+        } else if (!fwheel.botStarted) {
+            btn.disabled = true;
+            label.textContent = 'Нажми /start в боте';
+        } else if (fwheel.disabled) {
+            btn.disabled = true;
+            label.textContent = 'Временно закрыто';
+        } else if (avail <= 0) {
+            btn.disabled = true;
+            label.textContent = 'Завтра в 00:00';
+        } else {
+            btn.disabled = false;
+            if (fwheel.goldSpins > 0) {
+                label.textContent = avail > 1 ? `🌟 Крутить · Золотой (${avail})` : '🌟 Крутить · Золотой';
+            } else {
+                label.textContent = avail > 1 ? `Крутить (${avail})` : 'Крутить';
+            }
+        }
+    }
+
+    if (bonusNote) {
+        const parts = [];
+        if (fwheel.goldSpins > 0) parts.push(`🌟 Золотых билетов: ${fwheel.goldSpins}`);
+        if (fwheel.normalSpins > 0) parts.push(`🎟️ Доп. прокруток: ${fwheel.normalSpins}`);
+        if (parts.length) {
+            bonusNote.textContent = parts.join(' · ');
+            bonusNote.hidden = false;
+        } else {
+            bonusNote.hidden = true;
+        }
+    }
+
+    fwheelUpdateTimerTick();
+    fwheelRenderBanner();
+}
+
+function fwheelUpdateTimerTick() {
+    const timerEl = document.getElementById('fwheel-timer');
+    if (!timerEl) return;
+    if (!fwheel.nextResetTs) {
+        timerEl.textContent = 'До нового колеса: --:--:--';
+        return;
+    }
+    const left = Math.max(0, Math.floor(fwheel.nextResetTs - Date.now() / 1000));
+    timerEl.textContent = `До нового колеса: ${fwheelFormatCountdown(left)}`;
+    if (left === 0 && fwheel.open && !fwheel.spinning && !fwheel.dailyAvailable) {
+        fwheelLoadState(true);
+    }
+}
+
+function fwheelStartTimer() {
+    if (fwheel.timerId) clearInterval(fwheel.timerId);
+    fwheelUpdateTimerTick();
+    fwheel.timerId = setInterval(fwheelUpdateTimerTick, 1000);
+}
+
+function fwheelStopTimer() {
+    if (fwheel.timerId) {
+        clearInterval(fwheel.timerId);
+        fwheel.timerId = 0;
+    }
+}
+
+function fwheelStartPolling() {
+    if (fwheel.pollId) clearInterval(fwheel.pollId);
+    fwheel.pollId = setInterval(() => {
+        if (!fwheel.open || fwheel.spinning) return;
+        fwheelLoadLeaderboard(true);
+    }, 15000);
+}
+
+function fwheelStopPolling() {
+    if (fwheel.pollId) {
+        clearInterval(fwheel.pollId);
+        fwheel.pollId = 0;
+    }
+}
+
+async function fwheelLoadState(silent) {
+    if (!tg || !tg.initData) return null;
+    try {
+        const data = await apiPost('/api/fwheel/state', {}, { silent: true });
+        if (data && data.ok) {
+            fwheel.loaded = true;
+            if (Array.isArray(data.sectors) && data.sectors.length) fwheel.sectors = data.sectors;
+            fwheel.botStarted = Boolean(data.bot_started);
+            fwheel.botStartUrl = String(data.bot_start_url || '');
+            fwheel.refLink = String(data.ref_link || '');
+            fwheel.dailyAvailable = Boolean(data.daily_available);
+            fwheel.normalSpins = Number(data.normal_spins) || 0;
+            fwheel.goldSpins = Number(data.gold_spins) || 0;
+            fwheel.totalSpinsAvailable = Number(data.total_spins_available) || 0;
+            fwheel.nextSpinMode = data.next_spin_mode || null;
+            fwheel.canSpin = Boolean(data.can_spin);
+            fwheel.disabled = Boolean(data.disabled);
+            fwheel.todaySpins = Number(data.today_spins) || 0;
+            if (Number(data.next_reset_ts) > 0) {
+                fwheel.nextResetTs = Number(data.next_reset_ts);
+            } else if (Number(data.seconds_until_reset) >= 0) {
+                fwheel.nextResetTs = Math.floor(Date.now() / 1000) + Number(data.seconds_until_reset);
+            }
+            fwheelRenderBanner();
+            if (fwheel.open) {
+                fwheelRenderSvg();
+                fwheelRenderControls();
+            }
+        }
+        return data;
+    } catch (e) {
+        if (!silent) console.warn('fwheelLoadState failed', e);
+        return null;
+    }
+}
+
+function fwheelOpenBotStart() {
+    const url = fwheel.botStartUrl || 'https://t.me/AuragameBot?start=fwheel_open';
+    try {
+        if (tg && typeof tg.openTelegramLink === 'function') tg.openTelegramLink(url);
+        else window.open(url, '_blank');
+    } catch (e) {
+        window.open(url, '_blank');
+    }
+}
+
+function fwheelBannerClick() {
+    if (gameClosed('fwheel')) return tg.showAlert(closedGameMessage('fwheel'));
+    playSound('wheel_banner');
+    if (tg && tg.HapticFeedback) {
+        try { tg.HapticFeedback.impactOccurred('medium'); } catch (e) {}
+    }
+    // Если бот ещё не активирован (/start не нажат) — сразу ведём на /start.
+    if (fwheel.loaded && !fwheel.botStarted) {
+        fwheelOpenBotStart();
+        return;
+    }
+    const banner = document.getElementById('fwheel-banner');
+    if (banner) banner.classList.add('is-launching');
+    setTimeout(() => {
+        if (banner) banner.classList.remove('is-launching');
+        openFWheel();
+    }, 180);
+}
+
+function openFWheel(options) {
+    if (gameClosed('fwheel')) return tg.showAlert(closedGameMessage('fwheel'));
+    fwheel.open = true;
+    openGame('fwheel');
+    fwheelRenderSvg();
+    fwheelRenderControls();
+    fwheelStartTimer();
+    fwheelStartPolling();
+    fwheelLoadState(true);
+    fwheelLoadLeaderboard(true);
+    if (options && options.toast) {
+        setTimeout(() => fwheelShowToast(options.toast, 4200), 320);
+    }
+}
+
+function closeFWheel() {
+    if (fwheel.spinning) return;
+    fwheel.open = false;
+    fwheelStopTimer();
+    fwheelStopPolling();
+    closeGame();
+    fwheelRenderBanner();
+}
+
+function fwheelTriggerPointerTick(sectorIdx) {
+    const ptr = document.getElementById('fwheel-pointer');
+    if (ptr) {
+        ptr.classList.add('is-tick');
+        setTimeout(() => ptr.classList.remove('is-tick'), 65);
+    }
+    const svg = document.getElementById('fwheel-svg');
+    if (svg) {
+        const slice = svg.querySelector(`.fw-sector-slice[data-sector="${sectorIdx}"]`);
+        if (slice) {
+            slice.classList.add('is-flash');
+            setTimeout(() => slice.classList.remove('is-flash'), 110);
+        }
+    }
+    playSound('wheel_tick');
+    if (tg && tg.HapticFeedback) {
+        try { tg.HapticFeedback.impactOccurred('light'); } catch (e) {}
+    }
+}
+
+function fwheelSpawnConfetti(epic) {
+    const box = document.getElementById('fwheel-confetti');
+    if (!box) return;
+    box.innerHTML = '';
+    const colors = ['#38bdf8', '#fbbf24', '#f43f5e', '#34d399', '#a78bfa', '#ffffff'];
+    const total = epic ? 52 : 28;
+    for (let i = 0; i < total; i++) {
+        const el = document.createElement('i');
+        el.style.left = `${Math.random() * 100}%`;
+        el.style.background = colors[i % colors.length];
+        el.style.setProperty('--dur', `${1.6 + Math.random() * 1.4}s`);
+        el.style.setProperty('--delay', `${Math.random() * 0.35}s`);
+        el.style.setProperty('--drift', `${(Math.random() * 2 - 1) * 90}px`);
+        box.appendChild(el);
+    }
+}
+
+function fwheelShowWinModal(data) {
+    const modal = document.getElementById('fwheel-win-modal');
+    const badge = document.getElementById('fwheel-win-badge');
+    const icon = document.getElementById('fwheel-win-icon');
+    const title = document.getElementById('fwheel-win-title');
+    const sub = document.getElementById('fwheel-win-sub');
+    if (!modal) return;
+
+    const isGift = data.prize_kind === 'gift';
+    const isBig = isGift || Number(data.prize_amount) >= 150;
+
+    if (badge) badge.textContent = data.source === 'gold' ? '🌟 ЗОЛОТАЯ ПРОКРУТКА' : (isBig ? '🔥 КРУПНЫЙ ПРИЗ' : '🎉 ВЫИГРЫШ');
+    if (icon) {
+        if (isGift) {
+            icon.innerHTML = escapeHtml((data.sector && data.sector.emoji) || '🎁');
+        } else {
+            icon.innerHTML = `<img src="${COIN_IMG_SRC}" alt="коин">`;
+        }
+    }
+    if (title) {
+        title.textContent = isGift
+            ? String(data.prize_title || 'Подарок')
+            : `+${Number(data.prize_amount) || 0} коинов`;
+    }
+    if (sub) {
+        sub.textContent = isGift
+            ? 'Подарок добавлен в твой Карман — администраторы уже получили заявку на выдачу!'
+            : 'Коины мгновенно зачислены на твой баланс.';
+    }
+
+    fwheelSpawnConfetti(isBig);
+    playSound(isBig ? 'wheel_win_big' : 'wheel_win');
+    if (tg && tg.HapticFeedback) {
+        try { tg.HapticFeedback.notificationOccurred('success'); } catch (e) {}
+    }
+    modal.classList.add('show');
+    modal.setAttribute('aria-hidden', 'false');
+}
+
+function fwheelCloseWinModal(event) {
+    if (event && event.target && event.target.id !== 'fwheel-win-modal') return;
+    const modal = document.getElementById('fwheel-win-modal');
+    const confetti = document.getElementById('fwheel-confetti');
+    if (modal) {
+        modal.classList.remove('show');
+        modal.setAttribute('aria-hidden', 'true');
+    }
+    if (confetti) confetti.innerHTML = '';
+}
+
+async function fwheelSpin() {
+    if (fwheel.spinning) return;
+    if (!fwheel.botStarted) {
+        fwheelOpenBotStart();
+        return;
+    }
+    if (fwheel.totalSpinsAvailable <= 0) {
+        fwheelShowToast('На сегодня прокрутки закончились · Новое колесо в 00:00');
+        return;
+    }
+
+    fwheel.spinning = true;
+    fwheelRenderControls();
+    playSound('wheel_start');
+
+    let data = null;
+    try {
+        data = await apiPost('/api/fwheel/spin', { request_id: requestId() }, { timeout: 15000 });
+    } catch (e) {
+        fwheel.spinning = false;
+        if (e && e.status === 403) {
+            fwheel.botStarted = false;
+        }
+        fwheelRenderControls();
+        fwheelShowToast((e && e.message) || 'Не удалось прокрутить колесо');
+        return;
+    }
+
+    const n = fwheel.sectors.length || 15;
+    const stepDeg = 360 / n;
+    const targetIndex = Math.max(0, Math.min(n - 1, Number(data.sector_index) || 0));
+
+    // Выравниваем центр выбранного сектора строго под верхнюю стрелку (0°).
+    const desiredMod = (360 - (targetIndex * stepDeg)) % 360;
+    const currentMod = ((fwheel.angleDeg % 360) + 360) % 360;
+    let delta = (desiredMod - currentMod + 360) % 360;
+    if (delta < 30) delta += 360;
+    const fullTurns = 6 + Math.floor(Math.random() * 2); // 6–7 полных оборотов
+    const jitter = (Math.random() - 0.5) * (stepDeg * 0.42);
+    const startAngle = fwheel.angleDeg;
+    const targetAngle = startAngle + fullTurns * 360 + delta + jitter;
+    const duration = 5000;
+    const t0 = performance.now();
+
+    const rotor = document.getElementById('fwheel-rotor');
+    const svg = document.getElementById('fwheel-svg');
+    if (svg) svg.querySelectorAll('.fw-sector-slice.is-winner').forEach(el => el.classList.remove('is-winner'));
+
+    let lastSectorUnderPtr = -1;
+
+    const finishSpin = () => {
+        fwheel.angleDeg = targetAngle;
+        if (rotor) rotor.style.transform = `rotate(${fwheel.angleDeg}deg)`;
+        if (svg) {
+            const winSlice = svg.querySelector(`.fw-sector-slice[data-sector="${targetIndex}"]`);
+            if (winSlice) winSlice.classList.add('is-winner');
+        }
+        fwheel.spinning = false;
+        fwheel.dailyAvailable = Boolean(data.daily_available);
+        fwheel.normalSpins = Number(data.normal_spins) || 0;
+        fwheel.goldSpins = Number(data.gold_spins) || 0;
+        fwheel.totalSpinsAvailable = Number(data.total_spins_available) || 0;
+        fwheel.todaySpins = Number(data.today_spins) || fwheel.todaySpins;
+        if (Number(data.next_reset_ts) > 0) fwheel.nextResetTs = Number(data.next_reset_ts);
+
+        const nb = Number(data.new_balance);
+        if (Number.isFinite(nb)) { balance = nb; balanceKnown = true; }
+        if (Array.isArray(data.inventory)) inventory = data.inventory;
+        updateUI();
+        fwheelRenderControls();
+        fwheelShowWinModal(data);
+        fwheelLoadLeaderboard(true);
+    };
+
+    const tick = (now) => {
+        const elapsed = now - t0;
+        const p = Math.min(1, elapsed / duration);
+        // Плавное замедление ease-out quartic (быстрый старт → долгий напряжённый доворот).
+        const eased = 1 - Math.pow(1 - p, 4);
+        const cur = startAngle + (targetAngle - startAngle) * eased;
+        fwheel.angleDeg = cur;
+        if (rotor) rotor.style.transform = `rotate(${cur}deg)`;
+
+        const norm = (((360 - (cur % 360)) % 360) + 360) % 360;
+        const under = Math.floor(((norm + stepDeg / 2) % 360) / stepDeg) % n;
+        if (under !== lastSectorUnderPtr) {
+            lastSectorUnderPtr = under;
+            fwheelTriggerPointerTick(under);
+        }
+
+        if (p < 1) {
+            fwheel.spinRaf = requestAnimationFrame(tick);
+        } else {
+            fwheel.spinRaf = 0;
+            finishSpin();
+        }
+    };
+    fwheel.spinRaf = requestAnimationFrame(tick);
+}
+
+function fwheelSetSort(sortBy) {
+    const next = sortBy === 'won' ? 'won' : 'spins';
+    if (fwheel.sort === next) return;
+    fwheel.sort = next;
+    const sBtn = document.getElementById('fwheel-sort-spins');
+    const wBtn = document.getElementById('fwheel-sort-won');
+    if (sBtn) sBtn.classList.toggle('active', next === 'spins');
+    if (wBtn) wBtn.classList.toggle('active', next === 'won');
+    fwheelLoadLeaderboard(true);
+}
+
+function fwheelRenderLeaderboard() {
+    const list = document.getElementById('fwheel-lb-list');
+    const more = document.getElementById('fwheel-lb-more');
+    const todayPill = document.getElementById('fwheel-today-pill');
+    if (todayPill) todayPill.textContent = `Сегодня прокрутили: ${fwheel.todaySpins}`;
+    if (!list) return;
+
+    if (!fwheel.lbItems.length) {
+        list.innerHTML = '<div class="fwheel-lb-empty">Пока никто не крутил — стань первым!</div>';
+    } else {
+        list.innerHTML = fwheel.lbItems.map(item => {
+            const wonParts = [];
+            if (Number(item.coins_won) > 0) wonParts.push(`${Number(item.coins_won)} 🪙`);
+            if (Number(item.bears_won) > 0) wonParts.push(`${Number(item.bears_won)} 🐻`);
+            if (Number(item.hearts_won) > 0) wonParts.push(`${Number(item.hearts_won)} ❤️`);
+            const wonText = wonParts.length ? wonParts.join(' + ') : '0 🪙';
+            const avatar = item.avatar_url
+                ? `${API_URL}${item.avatar_url}`
+                : miniappAsset('avatar_placeholder.svg');
+            return `<div class="fwheel-lb-row${item.is_me ? ' is-me' : ''}">`
+                + `<div class="fwheel-lb-user">`
+                + `<span class="fwheel-lb-rank">${item.rank}</span>`
+                + `<img class="fwheel-lb-avatar" src="${avatar}" alt="" loading="lazy" onerror="this.src='${miniappAsset('avatar_placeholder.svg')}'">`
+                + `<span class="fwheel-lb-name">${escapeHtml(item.display_name || 'Игрок')}</span>`
+                + `</div>`
+                + `<div class="fwheel-lb-spins">${Number(item.spins_total) || 0}</div>`
+                + `<div class="fwheel-lb-won">${wonText}</div>`
+                + `</div>`;
+        }).join('');
+    }
+    if (more) more.hidden = !fwheel.lbHasMore;
+}
+
+async function fwheelLoadLeaderboard(reset) {
+    if (fwheel.lbLoading) return;
+    fwheel.lbLoading = true;
+    const offset = reset ? 0 : fwheel.lbOffset;
+    try {
+        const data = await apiPost('/api/fwheel/leaderboard', {
+            sort: fwheel.sort,
+            offset: offset,
+            limit: 50,
+        }, { silent: true });
+        if (data && data.ok) {
+            fwheel.todaySpins = Number(data.today_spins) || 0;
+            const rows = Array.isArray(data.items) ? data.items : [];
+            if (reset) {
+                fwheel.lbItems = rows;
+                fwheel.lbOffset = rows.length;
+            } else {
+                fwheel.lbItems = fwheel.lbItems.concat(rows);
+                fwheel.lbOffset += rows.length;
+            }
+            fwheel.lbHasMore = Boolean(data.has_more);
+            fwheelRenderLeaderboard();
+        }
+    } catch (e) {
+        console.warn('fwheelLoadLeaderboard failed', e);
+    } finally {
+        fwheel.lbLoading = false;
+    }
+}
+
+function fwheelLoadMore() {
+    fwheelLoadLeaderboard(false);
+}
+
+function fwheelShareLink() {
+    const link = fwheel.refLink || '';
+    if (!link) return fwheelShowToast('Ссылка ещё загружается…');
+    const text = '🎡 Крути Колесо Фортуны в AURA GAME — выиграй 🐻 Мишку, ❤️ Сердце или коины!';
+    const shareUrl = `https://t.me/share/url?url=${encodeURIComponent(link)}&text=${encodeURIComponent(text)}`;
+    try {
+        if (tg && typeof tg.openTelegramLink === 'function') tg.openTelegramLink(shareUrl);
+        else window.open(shareUrl, '_blank');
+    } catch (e) {
+        fwheelCopyLink();
+    }
+}
+
+function fwheelCopyLink() {
+    const link = fwheel.refLink || '';
+    if (!link) return fwheelShowToast('Ссылка ещё загружается…');
+    try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(link).then(() => fwheelShowToast('🔗 Ссылка скопирована!'));
+            return;
+        }
+    } catch (e) {}
+    fwheelShowToast(link, 4500);
+}
+
+async function fwheelBoot() {
+    fwheelRenderSvg();
+    fwheelRenderBanner();
+    fwheelStartMiniLoop();
+    const { openNow, refCode } = fwheelDeepLinkParams();
+    if (refCode && tg && tg.initData) {
+        apiPost('/api/fwheel/ref_bind', { ref_code: refCode }, { silent: true }).catch(() => {});
+    }
+    await fwheelLoadState(true);
+    if (openNow) {
+        openFWheel({
+            toast: refCode ? 'По ссылке от тебя доступна доп. прокрутка' : '',
+        });
+    }
+}
+
 
 // Ориентация/размер экрана изменились — пересчитываем поле, не теряя раунд.
 window.addEventListener('resize', () => {

@@ -55,6 +55,12 @@ REQUIRED = {
     # «Мелочь» пассивного дохода (задача 56): без таблицы она теряется после
     # рестарта сервиса.
     "passive_carry": ["user_id", "carry"],
+    # Колесо Фортуны v2: прокрутки, доп. прокрутки, билеты, рефералы, агрегаты.
+    "fwheel_spins": ["id", "user_id", "spin_date", "source", "sector_index"],
+    "fwheel_bonus_spins": ["user_id", "normal_spins", "gold_spins"],
+    "fwheel_referrals": ["referred_id", "referrer_id"],
+    "fwheel_tickets": ["code", "ticket_type", "max_uses", "uses_left"],
+    "fwheel_user_stats": ["user_id", "spins_total", "coins_won"],
 }
 
 # Типы для SQL-подсказки: админ копирует ALTER TABLE целиком.

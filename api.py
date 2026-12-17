@@ -19,6 +19,7 @@ import player_stats
 import game_flags
 import road
 import cases
+import fortune_wheel
 from love import (LOVE_ACTION_BONUS, LOVE_ICE_COST, action_progress_text,
                   love_cooldown_seconds,
                   RP_ACTIONS, SOLO_CURRENCY, claim_solo_stage_rewards,
@@ -90,8 +91,7 @@ async def _http_json(url, method: str = "GET", params=None, payload=None, timeou
 
 
 # Номер сборки: по нему из /api/health видно, что на сервисе НЕ старый код.
-API_BUILD = "2026-10-27-task127-cases-shop-rp-road"
-API_BUILD = "2026-10-27-task131-road-hotfix"
+API_BUILD = "2026-12-17-task132-fwheel-case-summon"
 
 # Момент старта процесса. По нему видно, что сервис только что «проснулся»:
 # Render на бесплатном тарифе усыпляет Web Service через 15 минут без входящих
@@ -10142,6 +10142,553 @@ async def admin_board_payout(data: UserAuth, dry_run: bool = True, force: bool =
             "failed": result.get("failed"), "reason": result.get("reason"),
             "notified": sent, "winners": result.get("winners"),
             "summary": await asyncio.to_thread(board_payout_summary)}
+
+
+# ==================== КОЛЕСО ФОРТУНЫ (v2) ====================
+_FWHEEL_LAST_SPIN: dict[str, float] = {}
+_FWHEEL_BOT_STARTED: set[int] = set()
+_FWHEEL_LOCK = threading.Lock()
+FWHEEL_RATE_LIMIT = 1.5
+
+
+class FWheelStateRequest(BaseModel):
+    initData: str
+
+
+class FWheelSpinRequest(BaseModel):
+    initData: str
+    request_id: Optional[str] = None
+
+
+class FWheelLeaderboardRequest(BaseModel):
+    initData: str = ""
+    sort: str = "spins"
+    offset: int = 0
+    limit: int = 50
+
+
+class FWheelRefBindRequest(BaseModel):
+    initData: str
+    ref_code: str
+
+
+def _fwheel_bot_started_db(user_id: int) -> bool:
+    if int(user_id) in _FWHEEL_BOT_STARTED:
+        return True
+    try:
+        res = (supabase.table("users")
+               .select("bot_started_at")
+               .eq("user_id", int(user_id))
+               .limit(1)
+               .execute())
+        for row in (res.data or []):
+            if row.get("bot_started_at"):
+                _FWHEEL_BOT_STARTED.add(int(user_id))
+                return True
+    except Exception as exc:  # noqa: BLE001 — колонки ещё может не быть до миграции
+        logger.debug("fwheel bot_started_at lookup skipped: %s", exc)
+    return False
+
+
+def _fwheel_mark_bot_started_db(user_id: int) -> bool:
+    uid = int(user_id)
+    _FWHEEL_BOT_STARTED.add(uid)
+    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    try:
+        supabase.table("users").update({"bot_started_at": now_iso}).eq("user_id", uid).execute()
+        return True
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("fwheel mark bot_started_at skipped: %s", exc)
+        return False
+
+
+async def _fwheel_check_live_bot_session(user_id: int) -> bool:
+    """Проверяет, что у пользователя есть активная переписка с ботом (нажал /start).
+
+    Сначала смотрим user_started_at в базе/памяти. Если там пусто, делаем
+    одноразовый запрос getChat в Telegram Bot API: приватный чат доступен
+    только если игрок уже стартовал бота и не удалил/заблокировал переписку.
+    """
+    uid = int(user_id)
+    started = await asyncio.to_thread(_fwheel_bot_started_db, uid)
+    if started:
+        return True
+    if not BOT_TOKEN:
+        return False
+    try:
+        data = await _http_json(
+            f"https://api.telegram.org/bot{BOT_TOKEN}/getChat",
+            method="GET",
+            params={"chat_id": uid},
+            timeout=4.0,
+        )
+        if data and data.get("ok") and (data.get("result") or {}).get("type") == "private":
+            await asyncio.to_thread(_fwheel_mark_bot_started_db, uid)
+            return True
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("fwheel getChat check failed for %s: %s", uid, exc)
+    return False
+
+
+def _fwheel_read_user_bonus(user_id: int) -> tuple[int, int]:
+    try:
+        res = (supabase.table("fwheel_bonus_spins")
+               .select("normal_spins, gold_spins")
+               .eq("user_id", int(user_id))
+               .limit(1)
+               .execute())
+        if res.data:
+            row = res.data[0]
+            return max(0, int(row.get("normal_spins") or 0)), max(0, int(row.get("gold_spins") or 0))
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("fwheel_bonus_spins read error: %s", exc)
+    return 0, 0
+
+
+def _fwheel_daily_used_today(user_id: int, day_str: str) -> bool:
+    try:
+        res = (supabase.table("fwheel_spins")
+               .select("id")
+               .eq("user_id", int(user_id))
+               .eq("spin_date", day_str)
+               .eq("source", "daily")
+               .limit(1)
+               .execute())
+        return bool(res.data)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("fwheel_spins daily check error: %s", exc)
+    return False
+
+
+def _fwheel_today_count(day_str: str) -> int:
+    try:
+        res = (supabase.table("fwheel_spins")
+               .select("id", count="exact")
+               .eq("spin_date", day_str)
+               .limit(1)
+               .execute())
+        if getattr(res, "count", None) is not None:
+            return int(res.count or 0)
+        return len(res.data or [])
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("fwheel_spins today count error: %s", exc)
+    return 0
+
+
+def _fwheel_my_stats(user_id: int) -> dict:
+    try:
+        res = (supabase.table("fwheel_user_stats")
+               .select("spins_total, coins_won, bears_won, hearts_won")
+               .eq("user_id", int(user_id))
+               .limit(1)
+               .execute())
+        if res.data:
+            row = res.data[0]
+            return {
+                "spins_total": int(row.get("spins_total") or 0),
+                "coins_won": int(row.get("coins_won") or 0),
+                "bears_won": int(row.get("bears_won") or 0),
+                "hearts_won": int(row.get("hearts_won") or 0),
+            }
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("fwheel_user_stats read error: %s", exc)
+    return {"spins_total": 0, "coins_won": 0, "bears_won": 0, "hearts_won": 0}
+
+
+async def _fwheel_notify_admins_gift(user_id: int, username: str, first_name: str,
+                                     prize_title: str, item_id: str) -> None:
+    """Уведомить админов в Telegram о выигрыше редкого подарка (🐻 Мишка / ❤️ Сердце)."""
+    if not BOT_TOKEN:
+        return
+    who = f"@{username}" if username else (first_name or f"id{user_id}")
+    text = (
+        "🎡 <b>КОЛЕСО ФОРТУНЫ — ВЫИГРЫШ ПОДАРКА!</b>\n\n"
+        f"👤 Игрок: <b>{who}</b> (<code>{user_id}</code>)\n"
+        f"🎁 Приз: <b>{prize_title}</b> (<code>{item_id}</code>)\n\n"
+        "Приз добавлен в инвентарь игрока. Выдай подарок вручную."
+    )
+    for admin_id in ADMIN_IDS:
+        try:
+            await _http_json(
+                f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage",
+                method="POST",
+                payload={"chat_id": int(admin_id), "text": text, "parse_mode": "HTML"},
+                timeout=5.0,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("fwheel admin notify failed (%s): %s", admin_id, exc)
+
+
+async def _fwheel_notify_referrer_bonus(referrer_id: int, normal_spins: int) -> None:
+    if not BOT_TOKEN:
+        return
+    text = (
+        "🎡 <b>Новая прокрутка Колеса Фортуны!</b>\n\n"
+        "Твой друг перешёл по реферальной ссылке — тебе мгновенно начислена "
+        "<b>+1 доп. прокрутка</b>.\n"
+        f"Доступно бонусных прокруток: <b>{normal_spins}</b>."
+    )
+    try:
+        await _http_json(
+            f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage",
+            method="POST",
+            payload={"chat_id": int(referrer_id), "text": text, "parse_mode": "HTML"},
+            timeout=5.0,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("fwheel referrer notify failed (%s): %s", referrer_id, exc)
+
+
+@app.post("/api/fwheel/mark_started")
+async def fwheel_mark_started(data: FWheelStateRequest):
+    user = verify_telegram_data(data.initData)
+    if not user:
+        raise HTTPException(status_code=401, detail="Invalid auth data")
+    uid = int(user["id"])
+    await asyncio.to_thread(_fwheel_mark_bot_started_db, uid)
+    return {"ok": True, "user_id": uid, "bot_started": True}
+
+
+@app.post("/api/fwheel/state")
+async def fwheel_state(data: FWheelStateRequest):
+    user = verify_telegram_data(data.initData)
+    if not user:
+        raise HTTPException(status_code=401, detail="Invalid auth data")
+    uid = int(user["id"])
+    uid_str = str(uid)
+    day_str = fortune_wheel.wheel_day()
+
+    bot_started = await _fwheel_check_live_bot_session(uid)
+    daily_used = await asyncio.to_thread(_fwheel_daily_used_today, uid, day_str)
+    normal_spins, gold_spins = await asyncio.to_thread(_fwheel_read_user_bonus, uid)
+    today_spins = await asyncio.to_thread(_fwheel_today_count, day_str)
+    my_stats = await asyncio.to_thread(_fwheel_my_stats, uid)
+    bot_username = await _resolve_bot_username()
+
+    daily_available = not daily_used
+    total_available = (1 if daily_available else 0) + normal_spins + gold_spins
+    disabled = game_flags.is_disabled(supabase, "fwheel") and not is_admin_id(uid, ADMIN_IDS)
+    next_mode = "gold" if gold_spins > 0 else ("daily" if daily_available else ("bonus" if normal_spins > 0 else None))
+
+    is_banned = False
+    try:
+        check_ban(uid_str)
+    except HTTPException:
+        is_banned = True
+
+    return {
+        "ok": True,
+        "sectors": fortune_wheel.public_sectors(),
+        "bot_started": bot_started,
+        "bot_start_url": f"https://t.me/{bot_username}?start=fwheel_open",
+        "ref_link": f"https://t.me/{bot_username}?start=fwheel_{uid}",
+        "day": day_str,
+        "daily_available": daily_available,
+        "normal_spins": normal_spins,
+        "gold_spins": gold_spins,
+        "total_spins_available": total_available,
+        "next_spin_mode": next_mode,
+        "can_spin": bool(bot_started and total_available > 0 and not disabled and not is_banned),
+        "disabled": disabled,
+        "seconds_until_reset": fortune_wheel.seconds_until_reset(),
+        "next_reset_ts": fortune_wheel.next_reset_ts(),
+        "today_spins": today_spins,
+        "my_stats": my_stats,
+        "user_id": uid,
+        "banned": is_banned,
+    }
+
+
+@app.post("/api/fwheel/spin")
+async def fwheel_spin(data: FWheelSpinRequest):
+    user = verify_telegram_data(data.initData)
+    if not user:
+        raise HTTPException(status_code=401, detail="Invalid auth data")
+    require_play_access(user)
+    uid = int(user["id"])
+    uid_str = str(uid)
+    check_ban(uid_str)
+    require_game_open("fwheel", uid_str)
+
+    # Обязательное условие ТЗ п.2.3: бот должен быть «живым» (/start нажат).
+    bot_started = await _fwheel_check_live_bot_session(uid)
+    if not bot_started:
+        raise HTTPException(
+            status_code=403,
+            detail="Сначала нажми /start в переписке с ботом, чтобы открыть Колесо Фортуны",
+        )
+
+    req_id = (data.request_id or "").strip() or f"fw-{uid}-{uuid.uuid4().hex[:12]}"
+    idem_key = _idempotency_key(uid, req_id, "fwheel_spin")
+    cached = idempotency_lookup(idem_key)
+    if cached is not None:
+        cached["idempotent_replay"] = True
+        return cached
+
+    now_ts = time.time()
+    with _FWHEEL_LOCK:
+        if now_ts - _FWHEEL_LAST_SPIN.get(uid_str, 0.0) < FWHEEL_RATE_LIMIT:
+            raise HTTPException(status_code=429, detail="Колесо уже крутится — подожди секунду")
+        _FWHEEL_LAST_SPIN[uid_str] = now_ts
+        if len(_FWHEEL_LAST_SPIN) > 5000:
+            cutoff = now_ts - 300
+            for k in [k for k, v in _FWHEEL_LAST_SPIN.items() if v < cutoff]:
+                _FWHEEL_LAST_SPIN.pop(k, None)
+
+    day_str = fortune_wheel.wheel_day()
+    daily_used = await asyncio.to_thread(_fwheel_daily_used_today, uid, day_str)
+    normal_spins, gold_spins = await asyncio.to_thread(_fwheel_read_user_bonus, uid)
+
+    if gold_spins > 0:
+        source = "gold"
+    elif not daily_used:
+        source = "daily"
+    elif normal_spins > 0:
+        source = "bonus"
+    else:
+        raise HTTPException(
+            status_code=400,
+            detail="На сегодня прокрутки закончились. Новое колесо откроется в 00:00 (МСК)",
+        )
+
+    sector = fortune_wheel.roll_sector(gold=(source == "gold"))
+    title = fortune_wheel.prize_title(sector)
+    uname = str(user.get("username") or "").lstrip("@")
+    fname = str(user.get("first_name") or "").strip()
+
+    # Убедимся, что пользователь есть в таблице users.
+    row = await asyncio.to_thread(_db_user, uid_str)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Профиль не найден — сначала открой игру")
+
+    rpc_ok = False
+    new_coins = int(row.get("coins") or 0)
+    new_inventory = parse_inventory(row.get("inventory"))
+    replayed = False
+
+    def _run_rpc():
+        return supabase.rpc("fwheel_spin_tx", {
+            "p_user_id": uid,
+            "p_username": uname,
+            "p_first_name": fname,
+            "p_spin_date": day_str,
+            "p_source": source,
+            "p_sector_index": int(sector["index"]),
+            "p_prize_kind": str(sector["kind"]),
+            "p_prize_item": sector.get("item_id"),
+            "p_prize_amount": int(sector.get("amount") or 0),
+            "p_prize_title": title,
+            "p_request_id": req_id,
+        }).execute()
+
+    try:
+        rpc_res = await asyncio.to_thread(_run_rpc)
+        rows = rpc_res.data if isinstance(rpc_res.data, list) else ([rpc_res.data] if rpc_res.data else [])
+        if rows:
+            tx = rows[0]
+            if not tx.get("ok"):
+                err_code = str(tx.get("code") or "")
+                if err_code in ("DAILY_USED", "NO_BONUS_SPIN", "NO_GOLD_SPIN"):
+                    raise HTTPException(
+                        status_code=400,
+                        detail="На сегодня прокрутки закончились. Новое колесо откроется в 00:00 (МСК)",
+                    )
+                raise HTTPException(status_code=400, detail=f"Не удалось прокрутить колесо ({err_code})")
+            rpc_ok = True
+            replayed = (tx.get("code") == "replayed")
+            new_coins = int(tx.get("coins") if tx.get("coins") is not None else new_coins)
+            normal_spins = int(tx.get("normal_spins") or 0)
+            gold_spins = int(tx.get("gold_spins") or 0)
+            sector = dict(fortune_wheel.SECTORS[int(tx.get("sector_index") or 0)])
+            source = str(tx.get("source") or source)
+            title = str(tx.get("prize_title") or fortune_wheel.prize_title(sector))
+            if sector["kind"] == "gift" and sector.get("item_id") and not replayed:
+                new_inventory.append(sector["item_id"])
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001 — fallback если миграция ещё не применена
+        logger.warning("fwheel_spin_tx RPC unavailable, using fallback: %s", exc)
+
+    if not rpc_ok:
+        # Fallback без RPC: начисляем награду и пишем в таблицы напрямую.
+        if source == "gold":
+            gold_spins = max(0, gold_spins - 1)
+        elif source == "bonus":
+            normal_spins = max(0, normal_spins - 1)
+        if sector["kind"] == "coins":
+            new_coins = new_coins + int(sector.get("amount") or 0)
+            if not _db_update_user(uid_str, coins=new_coins):
+                raise HTTPException(status_code=500, detail="Не удалось начислить приз")
+        elif sector["kind"] == "gift" and sector.get("item_id"):
+            new_inventory.append(sector["item_id"])
+            if not _db_update_user(uid_str, inventory=json.dumps(new_inventory, ensure_ascii=False)):
+                raise HTTPException(status_code=500, detail="Не удалось начислить приз")
+        try:
+            await asyncio.to_thread(lambda: supabase.table("fwheel_bonus_spins").upsert({
+                "user_id": uid, "normal_spins": normal_spins, "gold_spins": gold_spins,
+                "updated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            }, on_conflict="user_id").execute())
+        except Exception:
+            pass
+        try:
+            await asyncio.to_thread(lambda: supabase.table("fwheel_spins").insert({
+                "user_id": uid, "spin_date": day_str, "source": source,
+                "sector_index": int(sector["index"]), "prize_kind": sector["kind"],
+                "prize_item": sector.get("item_id"), "prize_amount": int(sector.get("amount") or 0),
+                "prize_title": title, "request_id": req_id,
+            }).execute())
+        except Exception:
+            pass
+
+    if not replayed and sector["kind"] == "gift" and sector.get("item_id"):
+        asyncio.create_task(_fwheel_notify_admins_gift(
+            uid, uname, fname, title, str(sector["item_id"])
+        ))
+
+    daily_available = not (source == "daily" or daily_used)
+    total_available = (1 if daily_available else 0) + normal_spins + gold_spins
+    today_spins = await asyncio.to_thread(_fwheel_today_count, day_str)
+
+    result = {
+        "ok": True,
+        "sector_index": int(sector["index"]),
+        "sector": {
+            "index": int(sector["index"]),
+            "kind": sector["kind"],
+            "item_id": sector.get("item_id"),
+            "amount": int(sector.get("amount") or 0),
+            "label": sector["label"],
+            "emoji": sector["emoji"],
+            "tier": sector["tier"],
+            "color": sector["color"],
+        },
+        "source": source,
+        "prize_kind": sector["kind"],
+        "prize_item": sector.get("item_id"),
+        "prize_amount": int(sector.get("amount") or 0),
+        "prize_title": title,
+        "new_balance": new_coins,
+        "inventory": new_inventory,
+        "daily_available": daily_available,
+        "normal_spins": normal_spins,
+        "gold_spins": gold_spins,
+        "total_spins_available": total_available,
+        "seconds_until_reset": fortune_wheel.seconds_until_reset(),
+        "next_reset_ts": fortune_wheel.next_reset_ts(),
+        "today_spins": today_spins,
+    }
+    idempotency_store(idem_key, uid, "fwheel_spin", result)
+    return result
+
+
+@app.post("/api/fwheel/leaderboard")
+async def fwheel_leaderboard(data: FWheelLeaderboardRequest):
+    me_id = None
+    if data.initData:
+        u = verify_telegram_data(data.initData)
+        if u and u.get("id"):
+            me_id = int(u["id"])
+    sort_by = "won" if str(data.sort or "").lower() == "won" else "spins"
+    offset = max(0, int(data.offset or 0))
+    limit = max(1, min(100, int(data.limit or 50)))
+    day_str = fortune_wheel.wheel_day()
+    today_spins = await asyncio.to_thread(_fwheel_today_count, day_str)
+
+    def _fetch():
+        res = (supabase.table("fwheel_user_stats")
+               .select("user_id, username, first_name, spins_total, coins_won, bears_won, hearts_won, last_spin_at")
+               .limit(500)
+               .execute())
+        return res.data or []
+
+    try:
+        rows = await asyncio.to_thread(_fetch)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("fwheel leaderboard fetch error: %s", exc)
+        rows = []
+
+    if sort_by == "won":
+        rows.sort(
+            key=lambda r: (
+                fortune_wheel.leaderboard_score(r.get("coins_won", 0), r.get("bears_won", 0), r.get("hearts_won", 0)),
+                int(r.get("spins_total") or 0),
+            ),
+            reverse=True,
+        )
+    else:
+        rows.sort(
+            key=lambda r: (
+                int(r.get("spins_total") or 0),
+                fortune_wheel.leaderboard_score(r.get("coins_won", 0), r.get("bears_won", 0), r.get("hearts_won", 0)),
+            ),
+            reverse=True,
+        )
+
+    total = len(rows)
+    page = rows[offset:offset + limit]
+    items = []
+    for idx, row in enumerate(page, start=offset + 1):
+        uid = int(row.get("user_id") or 0)
+        uname = str(row.get("username") or "").lstrip("@")
+        fname = str(row.get("first_name") or "").strip()
+        display = f"@{uname}" if uname else (fname or f"Игрок {uid}")
+        items.append({
+            "rank": idx,
+            "user_id": uid,
+            "username": uname,
+            "first_name": fname,
+            "display_name": display,
+            "avatar_url": f"/api/avatar/{uid}",
+            "spins_total": int(row.get("spins_total") or 0),
+            "coins_won": int(row.get("coins_won") or 0),
+            "bears_won": int(row.get("bears_won") or 0),
+            "hearts_won": int(row.get("hearts_won") or 0),
+            "is_me": bool(me_id is not None and uid == me_id),
+        })
+
+    return {
+        "ok": True,
+        "sort": sort_by,
+        "today_spins": today_spins,
+        "total": total,
+        "offset": offset,
+        "limit": limit,
+        "has_more": (offset + len(items)) < total,
+        "items": items,
+    }
+
+
+@app.post("/api/fwheel/ref_bind")
+async def fwheel_ref_bind(data: FWheelRefBindRequest):
+    user = verify_telegram_data(data.initData)
+    if not user:
+        raise HTTPException(status_code=401, detail="Invalid auth data")
+    uid = int(user["id"])
+    referrer_id = fortune_wheel.parse_fwheel_ref_code(data.ref_code)
+    if not referrer_id or referrer_id == uid:
+        return {"ok": False, "granted": False, "already": False, "detail": "Некорректная ссылка"}
+
+    def _grant():
+        return supabase.rpc("fwheel_grant_referral", {
+            "p_referred_id": uid,
+            "p_referrer_id": referrer_id,
+        }).execute()
+
+    try:
+        res = await asyncio.to_thread(_grant)
+        rows = res.data if isinstance(res.data, list) else ([res.data] if res.data else [])
+        if rows:
+            row = rows[0]
+            if row.get("ok"):
+                normal = int(row.get("normal_spins") or 1)
+                asyncio.create_task(_fwheel_notify_referrer_bonus(referrer_id, normal))
+                return {"ok": True, "granted": True, "already": False,
+                        "referrer_id": referrer_id, "referrer_normal_spins": normal}
+            return {"ok": True, "granted": False, "already": row.get("code") == "ALREADY_REFERRED",
+                    "referrer_id": referrer_id}
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("fwheel_grant_referral RPC failed: %s", exc)
+    return {"ok": False, "granted": False, "already": False, "detail": "Не удалось начислить бонус"}
 
 
 @app.get("/api/global_top")

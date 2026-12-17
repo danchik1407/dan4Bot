@@ -38,7 +38,9 @@ def read(rel):
 check(cases.CASE_PRICE == 1500, "кейс стоит 1500 коинов")
 
 WANTED = [
-    ("capsule", "galactic", 0.5),
+    ("coins", 100000, 0.1),
+    ("coins", 50000, 0.5),
+    ("capsule", "galactic", 1),
     ("capsule", "diamond", 5),
     ("capsule", "ruby", 20),
     ("capsule", "uniq_capsule", 50),
@@ -52,16 +54,16 @@ got = []
 for roll in cases.CASE_ROLLS:
     key = roll.get("item_id") if roll["kind"] == "capsule" else roll.get("amount")
     got.append((roll["kind"], key, roll["chance"]))
-check(got == WANTED, "все 9 призов и шансы совпадают с заданием", got)
+check(got == WANTED, "все 11 призов и шансы совпадают с заданием", got)
 
 total = sum(roll["chance"] for roll in cases.CASE_ROLLS)
-check(abs(total - 395.5) < 1e-9,
-      "сумма шансов 395.5% — задача 130 ужимает их пропорционально (один приз)")
+check(abs(total - 396.6) < 1e-9,
+      "сумма шансов 396.6% — ужимается пропорционально (один приз)")
 
 table = cases.table_payload()
 check(table["price"] == cases.CASE_PRICE, "витрина отдаёт цену")
 check(table.get("single") is True, "витрина говорит: один приз за открытие")
-check(len(table["rewards"]) == 9, "в витрине все 9 призов")
+check(len(table["rewards"]) == 11, "в витрине все 11 призов")
 check(all("title" in item and "emoji" in item for item in table["rewards"]),
       "у каждого приза есть название и эмодзи")
 # Задача 130: проценты — внутренняя информация, клиенту их не отдаём.
@@ -74,19 +76,19 @@ check("independent" not in table, "витрина больше не обещае
 # Заказчик: «выпадает только один предмет, а не 10, 50 и 80».
 always = cases.roll_bundle(lambda n: 0)
 check(len(always) == 1, "за открытие ровно ОДИН приз", len(always))
-check(always[0]["kind"] == "capsule" and always[0]["item_id"] == "galactic",
-      "первый по таблице приз — галактическая капсула", always)
+check(always[0]["kind"] == "coins" and always[0]["amount"] == 100000,
+      "первый по таблице приз — джекпот 100 000 коинов", always)
 
 last = cases.roll_bundle(lambda n: n - 1)
 check(len(last) == 1 and last[0]["kind"] == "coins" and last[0]["amount"] == 0,
       "последний жребий — «0 коинов» (пустота), а не пустой список", last)
 
-# Вероятности: веса = проценты заказчика, нормированные на 395.5.
+# Вероятности: веса = проценты заказчика, нормированные на 396.6.
 probs = cases.probabilities()
 check(abs(sum(share for _, share in probs) - 1.0) < 1e-9,
       "сумма вероятностей = 1 (один приз всегда выпадает)")
-check(abs(probs[0][0]["chance"] - 0.5) < 1e-9 and probs[0][1] * 100 < 0.2,
-      "галактическая капсула — самая редкая (<0.2%)", probs[0][1] * 100)
+check(abs(probs[0][0]["chance"] - 0.1) < 1e-9 and probs[0][1] * 100 < 0.05,
+      "100 000 коинов — самый редкий приз (<0.05%)", probs[0][1] * 100)
 common = [p for p in probs if p[0].get("item_id") == "capsule"][0]
 check(common[1] * 100 > 20, "обычная капсула — самая частая из капсул", common[1] * 100)
 coins_100 = [p for p in probs if p[0]["kind"] == "coins" and p[0]["amount"] == 100][0]
@@ -105,8 +107,8 @@ check(cases.payout([{"kind": "coins", "amount": 0}]) == {"coins": 0, "items": []
 # --------------------------------------------------------------- экономика --
 ev = cases.expected_value()
 rtp = cases.rtp()
-check(200 < ev < 400, f"средняя выплата за один приз ({ev})")
-check(10 < rtp < 30, f"возврат кейса при одном призе ({rtp}%)")
+check(250 < ev < 600, f"средняя выплата за один приз ({ev})")
+check(15 < rtp < 45, f"возврат кейса при одном призе ({rtp}%)")
 
 # распределение: 200k открытий, проверяем, что частоты совпадают с теорией
 import random  # noqa: E402
@@ -127,7 +129,7 @@ for (prize, share), i in zip(probs, range(len(cases.CASE_ROLLS))):
 check(worst < 1.0, f"фактические частоты совпадают с теорией (макс. отклонение {worst:.2f} п.п.)")
 avg_coins = coins_sum / n
 theory_coins = sum(share * (p.get("amount") or 0) for p, share in probs)
-check(abs(avg_coins - theory_coins) < 12,
+check(abs(avg_coins - theory_coins) < 40,
       f"средние коины за открытие ≈ {theory_coins:.0f} ({avg_coins:.1f})")
 
 # ------------------------------------------------------------------- сервер --
@@ -165,8 +167,8 @@ check("case-entry-price" in index and 'src="coin.png"' in index,
 check("🪙" not in index.split('id="case-view"')[1].split('</section>')[0],
       "в витрине кейса нет эмодзи-монеты — только coin.png")
 check('id="case-modal"' in index, "есть окно результата открытия")
-check("case-shards" not in index and "case-rays" not in index,
-      "анимации открытия (осколки, лучи) больше нет — задача 130")
+check("case-shards" in index and "case-rays" in index,
+      "анимация открытия (осколки, лучи, волна, вспышка) возвращена")
 check("Открыть ещё" not in index and "case-again-btn" not in index,
       "внутри окна нет второй кнопки «Открыть ещё»")
 check("Один приз за открытие" in index, "игроку написано: один приз за открытие")
@@ -179,8 +181,8 @@ check(case_img.exists() and case_img.stat().st_size > 20000, "картинка �
 css = read("miniapp/style.css")
 check(".chest-container { display: grid; grid-template-columns: 1fr 1fr;" in css,
       "сундуки стоят в ряд (grid 1fr 1fr)")
-check("caseShake" not in css and "caseFall" not in css and "caseShards" not in css,
-      "CSS анимации открытия удалён")
+check("caseShake" in css and "caseFall" in css and "caseRaysIn" in css,
+      "CSS анимации открытия возвращён")
 check(".case-prize-chance" not in css, "в витрине нет блока с процентами")
 check(".case-win--single" in css, "результат — одна крупная карточка приза")
 
@@ -192,7 +194,7 @@ check("function caseCoinImg" in js and "COIN_IMG_SRC" in js,
       "монета в кейсе — своя картинка (coin.png), а не эмодзи")
 check("🪙" not in js.split("function caseCoinImg")[1].split("async function loadCaseInfo")[0],
       "в витрине и результате кейса нет эмодзи-монеты")
-check("caseSpawnShards" not in js, "разлёта осколков в коде больше нет")
+check("function caseSpawnShards" in js, "разлёт осколков возвращён в код")
 check("caseChanceText" not in js and "renderCasePrizes" in js,
       "витрина призов рисуется из ответа сервера и без процентов")
 check("caseOnePrizeHtml" in js, "клиент показывает ровно один приз")

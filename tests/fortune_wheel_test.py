@@ -1,0 +1,138 @@
+# -*- coding: utf-8 -*-
+"""Тест задачи 132: Колесо Фортуны v2, удаление созыва и обновление Кейса AG."""
+import datetime
+import pathlib
+import random
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+import fortune_wheel as fw  # noqa: E402
+import cases  # noqa: E402
+import shop_catalog  # noqa: E402
+import game_flags  # noqa: E402
+
+OK = 0
+FAIL = 0
+
+
+def check(cond, title, extra=""):
+    global OK, FAIL
+    if cond:
+        OK += 1
+        print(f"ok   — {title}")
+    else:
+        FAIL += 1
+        print(f"FAIL — {title} {extra}")
+
+
+def read(rel):
+    return (ROOT / rel).read_text(encoding="utf-8")
+
+
+# 1) Конфигурация 15 секторов и вероятности Колеса Фортуны
+check(fw.SECTOR_COUNT == 15, "в колесе ровно 15 секторов", fw.SECTOR_COUNT)
+check(fw.TOTAL_WEIGHT == 10000, "сумма весов ровно 100.00% (10000)", fw.TOTAL_WEIGHT)
+
+bears = [s for s in fw.SECTORS if s.get("item_id") == fw.ITEM_BEAR]
+hearts = [s for s in fw.SECTORS if s.get("item_id") == fw.ITEM_HEART]
+c150 = [s for s in fw.SECTORS if s["kind"] == "coins" and s["amount"] == 150]
+c15 = [s for s in fw.SECTORS if s["kind"] == "coins" and s["amount"] == 15]
+
+check(len(bears) == 1 and sum(s["weight"] for s in bears) == 200, "🐻 Мишка: 1 сектор, 2%")
+check(len(hearts) == 1 and sum(s["weight"] for s in hearts) == 200, "❤️ Сердце: 1 сектор, 2%")
+check(len(c150) == 3 and sum(s["weight"] for s in c150) == 1600, "150 коинов: 3 сектора, 16%")
+check(len(c15) == 10 and sum(s["weight"] for s in c15) == 8000, "15 коинов: 10 секторов, 80%")
+
+pub = fw.public_sectors()
+check(len(pub) == 15 and all("weight" not in s for s in pub), "публичные сектора не раскрывают веса")
+
+# Монте-Карло 100k обычных прокруток
+rng = random.Random(42)
+counts = {"bear": 0, "heart": 0, "150": 0, "15": 0}
+for _ in range(100000):
+    s = fw.roll_sector(gold=False, rng=rng.randrange)
+    if s.get("item_id") == fw.ITEM_BEAR:
+        counts["bear"] += 1
+    elif s.get("item_id") == fw.ITEM_HEART:
+        counts["heart"] += 1
+    elif s["amount"] == 150:
+        counts["150"] += 1
+    else:
+        counts["15"] += 1
+check(abs(counts["bear"] / 1000 - 2.0) < 0.25, "частота 🐻 Мишки ≈ 2%", counts["bear"] / 1000)
+check(abs(counts["heart"] / 1000 - 2.0) < 0.25, "частота ❤️ Сердца ≈ 2%", counts["heart"] / 1000)
+check(abs(counts["150"] / 1000 - 16.0) < 0.5, "частота 150 коинов ≈ 16%", counts["150"] / 1000)
+check(abs(counts["15"] / 1000 - 80.0) < 0.5, "частота 15 коинов ≈ 80%", counts["15"] / 1000)
+
+# Золотой билет: никогда не выпадает 15 коинов
+gold_ok = all(fw.roll_sector(gold=True, rng=rng.randrange)["amount"] != 15 for _ in range(1000))
+check(gold_ok, "золотой билет гарантирует крупный сектор (Мишка / Сердце / 150)")
+
+# 2) Таймзона UTC+3 (сброс ровно в 00:00 МСК)
+t_before = datetime.datetime(2026, 12, 17, 20, 59, 55, tzinfo=datetime.timezone.utc)  # 23:59:55 MSK
+t_after = datetime.datetime(2026, 12, 17, 21, 0, 5, tzinfo=datetime.timezone.utc)    # 00:00:05 MSK next day
+check(fw.wheel_day(t_before) == "2026-12-17", "23:59:55 МСК — текущий день")
+check(fw.wheel_day(t_after) == "2026-12-18", "00:00:05 МСК — уже следующий день")
+check(fw.seconds_until_reset(t_before) == 5, "до сброса ровно 5 секунд")
+
+# 3) Deep-link и парсинг билетов
+check(fw.parse_fwheel_ref_code("fwheel_12345") == 12345, "parse fwheel_12345")
+check(fw.parse_fwheel_ref_code("start=fwheel_987654") == 987654, "parse start=fwheel_987654")
+check(fw.parse_fwheel_ref_code("startapp=fwheel_42&x=1") == 42, "parse startapp=fwheel_42")
+check(fw.parse_fwheel_ref_code("ref_123") is None, "обычный ref_ не путается с fwheel_")
+
+p1 = fw.parse_ticket_args("1 @user")
+check(p1["max_uses"] == 1 and p1["target"] == "@user" and p1["ticket_type"] == "normal", "парсинг /plus_bilet 1 @user", p1)
+p2 = fw.parse_ticket_args("5 gold 24h")
+check(p2["max_uses"] == 5 and p2["target"] is None and p2["ticket_type"] == "gold" and p2["ttl_seconds"] == 86400,
+      "парсинг открытого золотого билета на 24ч", p2)
+code = fw.generate_ticket_code()
+check(code.startswith("FW-") and len(code) == 9, "формат кода билета FW-XXXXXX", code)
+
+# 4) Инвентарь и рубильник
+check("wheel_bear" in shop_catalog.LEGACY_ITEMS and "wheel_heart" in shop_catalog.LEGACY_ITEMS,
+      "🐻 Мишка и ❤️ Сердце зарегистрированы для отображения в кармане")
+check("wheel_bear" not in shop_catalog.SHOP_ITEMS and "wheel_heart" not in shop_catalog.SHOP_ITEMS,
+      "подарки колеса не продаются в магазине")
+check("fwheel" in game_flags.MODE_IDS, "рубильник fwheel добавлен в game_flags")
+
+# 5) Удаление созыва из bot.py
+bot_src = read("bot.py")
+check("summon_all_members" not in bot_src, "функция summon_all_members полностью удалена")
+check("active_summons" not in bot_src, "словарь active_summons полностью удалён")
+check("Сбор администраторов" not in bot_src and "Общий сбор!" not in bot_src,
+      "сообщения созыва удалены из bot.py")
+check('["setme", "changeme", "me", "позывной"]' in bot_src,
+      "из cmd_misc удалены all/стоп/admins/админы, позывные сохранены")
+check("Command(\"plus_bilet\")" in bot_src and "+билет" in bot_src,
+      "добавлены команды создания билетов /plus_bilet и +билет")
+check("handle_fwheel_start" in bot_src and "_mark_bot_started" in bot_src,
+      "в /start добавлена отметка активности бота и deep-link Колеса Фортуны")
+
+# 6) Проверка интеграции в api.py и miniapp/
+api_src = read("api.py")
+for ep in ("/api/fwheel/state", "/api/fwheel/spin", "/api/fwheel/leaderboard",
+           "/api/fwheel/ref_bind", "/api/fwheel/mark_started"):
+    check(ep in api_src, f"эндпоинт {ep} есть в api.py")
+
+html_src = read("miniapp/index.html")
+css_src = read("miniapp/style.css")
+js_src = read("miniapp/app.js")
+check(html_src.index('id="fwheel-banner"') < html_src.index("openGame('mines')"),
+      "баннер Колеса Фортуны стоит НАД кнопкой «Мины»")
+check('id="screen-fwheel"' in html_src and 'fwheel-live-badge' in html_src,
+      "экран Колеса Фортуны и LIVE-индикатор есть в index.html")
+check("До нового колеса:" in html_src and "Сегодня прокрутили:" in html_src,
+      "таймер и счётчик сегодняшних прокруток есть на экране колеса")
+check("По ссылке от тебя доступна доп. прокрутка" in js_src,
+      "toast при переходе по deep-link присутствует")
+check("Завтра в 00:00" in js_src, "состояние баннера «Завтра в 00:00» присутствует")
+check("wheel_tick" in js_src and "wheel_start" in js_src and "wheel_win_big" in js_src,
+      "звуки Колеса Фортуны добавлены в playSound")
+check(".fw-side-line" in css_src and ".fw-chevrons" in css_src and "fwLivePulse" in css_src,
+      "анимации синих линий, шевронов и LIVE-пимпочки есть в style.css")
+
+print(f"\nИТОГО: {OK} ok, {FAIL} fail")
+sys.exit(1 if FAIL else 0)
