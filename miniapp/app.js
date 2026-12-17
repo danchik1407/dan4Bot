@@ -920,10 +920,14 @@ function inventoryGridHtml() {
         const artHtml = art
             ? `<div class="inv-art${isGiftAnim ? ' is-tg-gift' : ''}"><img${imgCls} src="${art}" alt="${escapeHtml(item.name)}" loading="lazy"></div>`
             : `<div class="inv-emoji">${item.emoji || '💊'}</div>`;
+        const withdrawBtn = isGiftAnim
+            ? `<button type="button" class="inv-gift-withdraw-btn" onclick="profileGiftWithdraw('${escapeHtml(itemId)}')">Вывести</button>`
+            : '';
         return `
             <div class="inv-item${isGiftAnim ? ' is-gift-item' : ''}">
                 ${artHtml}
                 <span>${escapeHtml(item.shortName || item.name)} x${counts[itemId]}</span>
+                ${withdrawBtn}
             </div>
         `;
     }).join('');

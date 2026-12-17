@@ -5710,16 +5710,33 @@ body.road-open #ny-catch-layer { display: none !important; }
     50% { opacity: 1; transform: scale(1.15) rotate(22deg); }
 }
 
-/* В кармане подарки (Мишка/Сердце) выглядят аккуратно и без кнопки вывода */
+/* В кармане подарки (Мишка/Сердце) с аккуратной кнопкой «Вывести» */
 .inv-item.is-gift-item {
     border-color: rgba(251, 191, 36, 0.35);
     background: linear-gradient(155deg, rgba(30, 26, 50, 0.92), rgba(16, 22, 42, 0.95));
 }
+.inv-gift-withdraw-btn {
+    width: 100%;
+    margin-top: 8px;
+    padding: 7px 10px;
+    border-radius: 10px;
+    border: 1px solid rgba(251, 191, 36, 0.42);
+    background: linear-gradient(135deg, rgba(245, 158, 11, 0.22), rgba(234, 88, 12, 0.16));
+    color: #fef3c7;
+    font-size: 12px;
+    font-weight: 800;
+    cursor: pointer;
+    transition: transform 0.14s ease, background 0.14s ease;
+}
+.inv-gift-withdraw-btn:active {
+    transform: scale(0.96);
+    background: rgba(245, 158, 11, 0.34);
+}
 
-/* ==================== ЗАДАЧА 136: ПРЕВЬЮ-АНИМАЦИИ МИНИ-ИГР В ГЛАВНОМ МЕНЮ ==================== */
+/* ==================== ЗАДАЧА 136/137: ПРЕВЬЮ-АНИМАЦИИ МИНИ-ИГР В ГЛАВНОМ МЕНЮ ==================== */
 .games-casino-grid .game-thumb.game-thumb-preview {
-    width: 64px;
-    height: 60px;
+    width: 62px;
+    height: 62px;
     padding: 0;
     border-radius: 16px;
     overflow: hidden;
@@ -5732,10 +5749,10 @@ body.road-open #ny-catch-layer { display: none !important; }
 }
 .games-casino-grid .game-row--road .game-thumb.game-thumb-preview {
     width: 68px;
-    height: 60px;
+    height: 62px;
 }
 
-/* --- 1. МИНЫ: выбор клетки -> алмаз -> +WIN; затем новая игра -> бомба -> взрыв всего поля --- */
+/* --- 1. МИНЫ: ровная сетка 3×3 фиксированных квадратов; выбор -> алмаз -> +WIN; затем бомба -> взрыв всего поля --- */
 .mp-mines {
     position: relative;
     width: 100%;
@@ -5748,13 +5765,19 @@ body.road-open #ny-catch-layer { display: none !important; }
 }
 .mp-mines-grid {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(3, 14px);
+    grid-template-rows: repeat(3, 14px);
     gap: 3px;
     width: 48px;
     height: 48px;
     transition: transform 0.15s ease;
 }
 .mp-mines-grid i {
+    width: 14px;
+    height: 14px;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -5762,8 +5785,9 @@ body.road-open #ny-catch-layer { display: none !important; }
     background: linear-gradient(145deg, #253352, #162038);
     border: 1px solid rgba(148, 163, 184, 0.25);
     font-style: normal;
-    font-size: 10px;
+    font-size: 9px;
     line-height: 1;
+    box-sizing: border-box;
     transition: transform 0.18s ease, background 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
 }
 .mp-mines-grid i.is-pick {
@@ -5777,21 +5801,21 @@ body.road-open #ny-catch-layer { display: none !important; }
     box-shadow: 0 0 8px rgba(52, 211, 153, 0.75);
     transform: scale(1.06);
 }
-.mp-mines-grid i.is-gem::after { content: '💎'; font-size: 9px; }
+.mp-mines-grid i.is-gem::after { content: '💎'; font-size: 8.5px; line-height: 1; display: block; }
 .mp-mines-grid i.is-bomb {
     background: linear-gradient(145deg, #dc2626, #f97316);
     border-color: #fde047;
     box-shadow: 0 0 10px rgba(239, 68, 68, 0.9);
-    transform: scale(1.12);
+    transform: scale(1.1);
 }
-.mp-mines-grid i.is-bomb::after { content: '💣'; font-size: 9px; }
+.mp-mines-grid i.is-bomb::after { content: '💣'; font-size: 8.5px; line-height: 1; display: block; }
 .mp-mines-grid i.is-blast {
     background: radial-gradient(circle, #fef08a 0%, #f97316 45%, #dc2626 100%);
     border-color: #fef08a;
     box-shadow: 0 0 10px rgba(249, 115, 22, 0.9);
-    transform: scale(0.88);
+    transform: scale(0.9);
 }
-.mp-mines-grid i.is-blast::after { content: '💥'; font-size: 8.5px; }
+.mp-mines-grid i.is-blast::after { content: '💥'; font-size: 8px; line-height: 1; display: block; }
 .mp-mines.is-exploding .mp-mines-grid {
     animation: mpMinesShake 0.36s ease-in-out;
 }
@@ -5918,7 +5942,7 @@ body.road-open #ny-catch-layer { display: none !important; }
     opacity: 1;
 }
 
-/* --- 3. АРЕНА: мини-рулетка по масштабу как колесо Фортуны --- */
+/* --- 3. АРЕНА: мини-рулетка с идеально ровным круглым кольцом победы --- */
 .mp-arena {
     position: relative;
     width: 100%;
@@ -5929,7 +5953,7 @@ body.road-open #ny-catch-layer { display: none !important; }
 }
 .mp-arena-ptr {
     position: absolute;
-    top: 2px;
+    top: 3px;
     left: 50%;
     transform: translateX(-50%);
     width: 0;
@@ -5949,18 +5973,22 @@ body.road-open #ny-catch-layer { display: none !important; }
 }
 .mp-arena-flash {
     position: absolute;
-    inset: 4px;
+    left: 50%;
+    top: 50%;
+    width: 48px;
+    height: 48px;
     border-radius: 50%;
-    border: 2px solid #fde047;
-    box-shadow: 0 0 12px rgba(250, 204, 21, 0.8);
+    border: 2.5px solid #fde047;
+    box-shadow: 0 0 12px rgba(250, 204, 21, 0.85), inset 0 0 8px rgba(250, 204, 21, 0.35);
     opacity: 0;
-    transform: scale(0.85);
+    transform: translate(-50%, -50%) scale(0.92);
     pointer-events: none;
+    box-sizing: border-box;
     transition: opacity 0.22s ease, transform 0.22s ease;
 }
 .mp-arena.is-win .mp-arena-flash {
     opacity: 1;
-    transform: scale(1.03);
+    transform: translate(-50%, -50%) scale(1.04);
 }
 
 /* --- 4. ПЕРЕЙДИ ДОРОГУ: Редо перебегает полосы, на впереди стоящих полосах едут машинки --- */
@@ -6056,11 +6084,17 @@ body.road-open #ny-catch-layer { display: none !important; }
 }
 .mp-up-orbit {
     position: absolute;
-    inset: 0;
+    left: 50%;
+    top: 50%;
+    width: 54px;
+    height: 54px;
+    margin-left: -27px;
+    margin-top: -27px;
     display: flex;
     align-items: flex-start;
     justify-content: center;
-    padding-top: 3px;
+    padding-top: 2px;
+    box-sizing: border-box;
     transform: rotate(0deg);
     will-change: transform;
 }
