@@ -91,7 +91,7 @@ async def _http_json(url, method: str = "GET", params=None, payload=None, timeou
 
 
 # Номер сборки: по нему из /api/health видно, что на сервисе НЕ старый код.
-API_BUILD = "2026-12-17-task133-road-fix-prizes-casino"
+API_BUILD = "2026-12-17-task134-road-mobile-smooth"
 
 # Момент старта процесса. По нему видно, что сервис только что «проснулся»:
 # Render на бесплатном тарифе усыпляет Web Service через 15 минут без входящих

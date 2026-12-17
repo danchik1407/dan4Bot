@@ -1833,6 +1833,7 @@ function openGame(game) {
 
 function closeGame() {
     stopHockeyPolling(); stopCrashPolling();
+    if (document.body) document.body.classList.remove('road-open');
     // Задача 60: вышли из экрана — незавершённый раунд больше не «идёт».
     // Сторож и так снимет upgradeBusy, но блокировка баланса не должна ждать:
     // иначе баланс на главной оставался обрезанным.
@@ -8555,6 +8556,7 @@ function snowCatchingAllowed() {
     const active = document.querySelector('.tab.active');
     if (active && active.id === 'tab-admin') return false;
     if (document.body.classList.contains('maintenance')) return false;
+    if (document.body.classList.contains('road-open')) return false;
     return true;
 }
 
@@ -8804,7 +8806,7 @@ if (document.readyState === 'loading') {
    ========================================================================== */
 // Версия клиента игры. Показывается в правилах: по скриншоту сразу видно,
 // какая сборка запущена (WebView любит держать старый app.js в кэше).
-const ROAD_BUILD = '133';
+const ROAD_BUILD = '134';
 
 // Задача 131: версия ассетов игры. Telegram WebView держит картинки в кэше
 // неделями, поэтому путь у них тоже с версией — поменяли спрайт, подняли
@@ -8912,10 +8914,16 @@ function roadIsBusy() {
 // а заказчик может сфотографировать экран.
 // Задача 131: отладочная строка. Показывается только админу; остальным игрокам
 // она не нужна и в разметке остаётся скрытой.
+function roadDebugEnabled() {
+    try {
+        return /(?:^|[?&])road_debug=1(?:&|$)/.test(String(window.location && window.location.search || ''));
+    } catch (e) { return false; }
+}
+
 function roadRenderDebug() {
     const el = document.getElementById('road-debug');
     if (!el) return;
-    const show = Boolean(road.isAdmin) || roadIsAdminKnown();
+    const show = roadDebugEnabled();
     el.hidden = !show;
     if (!show) return;
     const a = road.assets || { total: 0, done: 0, failed: [] };
@@ -9059,14 +9067,11 @@ function roadPlaySound(kind) {
 
 // ------------------------------------------------------- вход и выход ------
 function openRoad() {
-    // Задача 123: экран открывается сразу, без ожидания /api/road_state.
-    // Задача 124: но «сразу» — это заставка, а не играбельное поле. Пока сервер
-    // не подтвердил доступ (available === true), поле не строится, кнопки
-    // выключены, и не-админ физически не может «зайти поиграть».
     if (gameClosed('road')) return tg.showAlert(closedGameMessage('road'));
     if (road.stateLoaded && !road.available) {
         return tg.showAlert(roadSoonText());
     }
+    if (document.body) document.body.classList.add('road-open');
     openGame('road');
     roadEnter();
 }
@@ -9081,7 +9086,7 @@ function closeRoad() {
 }
 
 function roadExit() {
-    // Всё, что может жить после выхода, останавливаем явно: rAF, таймеры, авто.
+    if (document.body) document.body.classList.remove('road-open');
     road.queuedStep = false;
     road.auto.running = false;
     road.auto.on = false;
@@ -9101,11 +9106,12 @@ function roadEnter() {
     roadBindStageTap();
     if (road.stateLoaded && road.available) {
         roadEnterReady();
-        // Доступ мог отозвать админ (или включили рубильник): каждый вход
-        // перепроверяем на сервере и тихо уходим, если игра закрыта.
-        roadLoadState().then(() => {
-            if (roadScreenActive() && !road.available) roadDenyAccess();
-        });
+        // Если у игрока уже идёт или запускается раунд — не перезатираем его фоновым запросом.
+        if (!road.round || road.round.status !== 'active') {
+            roadLoadState(false, { preserveActiveRound: true }).then(() => {
+                if (roadScreenActive() && !road.available) roadDenyAccess();
+            });
+        }
         return;
     }
     roadShowGate(road.stateLoaded ? roadSoonText() : 'Проверяем доступ…', false);
@@ -9114,8 +9120,6 @@ function roadEnter() {
         if (road.available) {
             roadEnterReady();
         } else if (!data) {
-            // Задача 128: сервер не ответил — раньше заставка крутилась вечно
-            // и игра выглядела «удалённой». Теперь причина и кнопка повтора.
             roadShowGate('Не удалось загрузить игру: сервер не ответил.', true);
         } else {
             roadDenyAccess();
@@ -9123,7 +9127,7 @@ function roadEnter() {
     });
 }
 
-// Доступ подтверждён: строим поле, грузим машинки, включаем панели.
+// Доступ подтверждён: строим поле, сразу запускаем машины, включаем панели.
 function roadEnterReady() {
     roadHideGate();
     const first = !road.entered;
@@ -9140,16 +9144,15 @@ function roadEnterReady() {
     roadStartButtonWatch();
     roadWatchStage();
     roadHeroRestore();
-    // Считаем геометрию и ставим героя СРАЗУ (не дожидаясь предзагрузки картинок),
-    // и пересчитываем в следующем кадре после показа экрана.
     roadLayout();
+    roadStartTraffic();
     if (typeof requestAnimationFrame === 'function') {
         requestAnimationFrame(() => { if (roadScreenActive()) roadLayout(); });
     }
     roadPreload().then(() => {
         if (!roadScreenActive()) return;
         roadLayout();
-        roadStartTraffic();
+        if (!road.raf) roadStartTraffic();
     });
 }
 
@@ -9180,13 +9183,18 @@ function roadStageTap(event) {
 }
 
 // -------------------------------------------------------- конфиг с сервера --
+function roadBumpSeq() {
+    road.stateSeq = (road.stateSeq || 0) + 1;
+    return road.stateSeq;
+}
+
 function roadLoadState(force) {
-    // Задача 123: состояние грузим ровно одним запросом, даже если экран
-    // открыли и roadEnter(), и openRoad(). Второй вызов ждёт тот же промис.
-    // Задача 128: force — перечитать заново (кнопка «Попробовать снова»).
+    const opts = arguments[1] || null;
     if (road.loadPromise && !force) return road.loadPromise;
+    const reqSeq = roadBumpSeq();
+    const preserveActive = Boolean(opts && opts.preserveActiveRound);
     road.loadPromise = roadRequest('/api/road_state', {})
-        .then(data => { roadApplyState(data); return data; })
+        .then(data => { roadApplyState(data, reqSeq, preserveActive); return data; })
         .catch(e => {
             roadLastError(e && e.message ? e.message : 'Не удалось загрузить игру');
             roadToast(e && e.message ? e.message : 'Не удалось загрузить игру');
@@ -9196,7 +9204,7 @@ function roadLoadState(force) {
     return road.loadPromise;
 }
 
-function roadApplyState(data) {
+function roadApplyState(data, reqSeq, preserveActive) {
     if (!data || data.ok === false) return;
     road.stateLoaded = true;
     road.available = data.available !== false;
@@ -9212,14 +9220,27 @@ function roadApplyState(data) {
             road.difficulty = road.config[0].id;
         }
     }
-    road.balance = roadNumber(data.balance);
-    road.round = data.round || null;
+    // Если пока шёл фоновый /api/road_state игрок уже начал раунд или шагнул,
+    // старый ответ НИКОГДА не должен сбрасывать активный раунд в null!
+    const isStale = (typeof reqSeq === 'number') && reqSeq !== road.stateSeq;
+    const hasLocalActive = Boolean(road.round && road.round.status === 'active');
+    const protectRound = isStale || road.busy || road.stepInFlight || road.auto.running
+        || (preserveActive && hasLocalActive && !data.round);
+
+    if (!protectRound) {
+        road.balance = roadNumber(data.balance);
+        road.round = data.round || null;
+    } else if (!hasLocalActive && !road.busy && !road.stepInFlight && data.round && data.round.status === 'active') {
+        road.balance = roadNumber(data.balance);
+        road.round = data.round;
+    }
     roadBuildDifficulty();
     roadRenderBalance();
     roadRenderDebug();
     roadRulesTable(data);
     roadRenderBuild();
     if (!road.entered || !roadScreenActive()) return;   // экран закрыт/за заставкой
+    if (protectRound) return;
     if (road.round && road.round.status === 'active') {
         roadResumeRound();
     } else {
@@ -9371,28 +9392,31 @@ function roadLayout() {
     if (!stage || !world) return;
     const W = stage.clientWidth || 380;
     const H = stage.clientHeight || 420;
-    // 26% ширины экрана на полосу + тротуар около 28% — как на референсе
-    // заказчика: видно три полосы целиком и край четвёртой.
+    road.stageW = W;
+    road.stageH = H;
     road.laneW = Math.max(72, Math.round(W * 0.26));
     road.sideW = Math.max(76, Math.round(W * 0.28));
     const heroSize = Math.max(54, Math.min(88, Math.round(W * 0.18)));
     stage.style.setProperty('--lane', road.laneW + 'px');
     stage.style.setProperty('--side', road.sideW + 'px');
     stage.style.setProperty('--car-w', Math.round(road.laneW * 0.66) + 'px');
-    // Задача 129: одна базовая линия. Люки, плашки множителей и герой стоят
-    // на --hatch-y, поэтому любая смена высоты поля двигает их ВМЕСТЕ.
     stage.style.setProperty('--hero-size', heroSize + 'px');
     stage.style.setProperty('--hatch-y', (ROAD_HATCH_FRACTION * 100) + '%');
-    road.heroY = Math.round(H * ROAD_HATCH_FRACTION);   // только для машин/эффектов
+    road.heroY = Math.round(H * ROAD_HATCH_FRACTION);
     roadPlaceHero(road.heroLane, false);
     roadCamera(road.heroLane, false);
+    if (road.traffic && road.traffic.length) {
+        const carW = road.laneW * 0.66;
+        road.traffic.forEach(car => {
+            car.x = roadLaneX(car.lane) - carW / 2;
+        });
+    }
     roadRenderField();
 }
 
 // Высота линии люков в пикселях (для машин и эффектов; сам герой — в CSS).
 function roadHatchY() {
-    const stage = document.getElementById('road-stage');
-    const H = (stage && stage.clientHeight) || 420;
+    const H = road.stageH || 420;
     return Math.round(H * ROAD_HATCH_FRACTION);
 }
 
@@ -9408,18 +9432,15 @@ function roadPlaceHero(lane, animate) {
     road.heroLane = Math.max(0, lane);
     const x = roadLaneX(road.heroLane);
     road.heroX = x;
-    // Задача 129: JS двигает героя ТОЛЬКО по X. Вертикаль — в CSS
-    // (.road-hero-body { top: var(--hatch-y) }), поэтому накопиться не может.
-    hero.style.transition = animate ? 'transform 0.36s cubic-bezier(0.25, 0.9, 0.3, 1)' : 'none';
+    hero.style.transition = animate ? 'transform 0.22s cubic-bezier(0.22, 0.9, 0.3, 1)' : 'none';
     hero.style.transform = `translate3d(${x}px, 0, 0)`;
 }
 
 function roadCamera(lane, animate) {
     const world = document.getElementById('road-world');
     if (!world) return;
-    // Герой всегда в первой видимой колонке: сдвигаем мир на пройденные полосы.
     const shift = lane <= 0 ? 0 : road.sideW + (lane - 1) * road.laneW;
-    world.style.transition = animate ? 'transform 0.42s cubic-bezier(0.22, 0.9, 0.24, 1)' : 'none';
+    world.style.transition = animate ? 'transform 0.26s cubic-bezier(0.22, 0.9, 0.24, 1)' : 'none';
     world.style.transform = `translate3d(${-shift}px, 0, 0)`;
 }
 
@@ -9510,15 +9531,24 @@ function roadPickDifficulty(id) {
 function roadStartTraffic() {
     if (road.raf) cancelAnimationFrame(road.raf);
     road.lastTs = 0;
+    road.spawnAcc = 0;
+    // Сразу выпускаем 2 машины на видимые полосы, чтобы дорога «ожила» мгновенно.
+    if (road.traffic.length === 0) {
+        const firstVis = Math.max(1, road.heroLane + 1);
+        const maxL = Math.max(1, roadStepsFor());
+        roadSpawnCar(Math.min(maxL, firstVis), undefined, -30);
+        if (firstVis + 1 <= maxL) {
+            roadSpawnCar(firstVis + 1, undefined, -170);
+        }
+    }
     const step = ts => {
-        const screen = document.getElementById('screen-road');
-        if (!screen || !screen.classList.contains('active')) {
+        if (!roadScreenActive()) {
             road.raf = 0;
-            return;                        // экран закрыли — цикл не крутим
+            return;
         }
         road.raf = requestAnimationFrame(step);
         if (!road.lastTs) road.lastTs = ts;
-        const dt = Math.min(64, ts - road.lastTs);
+        const dt = Math.min(50, Math.max(0, ts - road.lastTs));
         road.lastTs = ts;
         roadTrafficTick(dt);
     };
@@ -9530,10 +9560,10 @@ function roadClearTraffic() {
     road.traffic = [];
 }
 
-function roadSpawnCar(lane) {
+function roadSpawnCar(lane, customSpeed, startY) {
     const box = document.getElementById('road-traffic');
-    const stage = document.getElementById('road-stage');
-    if (!box || !stage) return;
+    if (!box) return null;
+    const laneW = road.laneW || 96;
     const el = document.createElement('div');
     el.className = 'road-car';
     const img = document.createElement('img');
@@ -9542,44 +9572,59 @@ function roadSpawnCar(lane) {
     img.draggable = false;
     el.appendChild(img);
     box.appendChild(el);
-    const carW = road.laneW * 0.66;
+    const carW = laneW * 0.66;
     const x = roadLaneX(lane) - carW / 2;
-    const speed = 150 + Math.random() * 210;   // px/сек, снизу вниз
-    const car = { el, lane, x, y: -160 - Math.random() * 80, speed };
-    el.style.transform = `translate3d(${x}px, ${car.y}px, 0)`;
+    const speed = customSpeed || (210 + Math.random() * 190);   // px/сек сверху вниз
+    const y = (startY !== undefined) ? startY : (-145 - Math.random() * 60);
+    const car = { el, lane, x, y, speed };
+    el.style.transform = `translate3d(${x}px, ${y}px, 0)`;
     road.traffic.push(car);
     return car;
 }
 
 function roadTrafficTick(dt) {
-    const stage = document.getElementById('road-stage');
-    if (!stage) return;
-    const H = stage.clientHeight + 40;
-    road.traffic = road.traffic.filter(car => {
+    // Без чтения stage.clientHeight на каждом кадре (убирает лаги/reflow на телефонах).
+    const H = (road.stageH || 460) + 50;
+    for (let i = road.traffic.length - 1; i >= 0; i -= 1) {
+        const car = road.traffic[i];
         car.y += car.speed * dt / 1000;
-        car.el.style.transform = `translate3d(${car.x}px, ${car.y}px, 0)`;
         if (car.y > H) {
-            if (car.el.parentNode) car.el.parentNode.removeChild(car.el);
-            return false;
+            if (car.el && car.el.parentNode) car.el.parentNode.removeChild(car.el);
+            road.traffic.splice(i, 1);
+        } else {
+            car.el.style.transform = `translate3d(${car.x}px, ${car.y}px, 0)`;
         }
-        return true;
-    });
-    // Поле «живое» всегда: 1–3 машины в случайных полосах, даже до старта.
-    if (road.traffic.length < 3 && Math.random() < 0.02) {
-        const lane = 1 + Math.floor(Math.random() * Math.max(1, road.maxSteps));
-        roadSpawnCar(lane);
+    }
+    // Спавним машины ТОЛЬКО на видимых впереди полосах (на телефоне видно 3–4 полосы),
+    // иначе 75% машин уезжало за правый край экрана и казалось, что машины не ездят.
+    // Считаем только машины впереди героя, чтобы после прыжка вперёд трафик не замирал.
+    road.spawnAcc = (road.spawnAcc || 0) + dt;
+    const maxL = Math.max(1, roadStepsFor());
+    const firstVis = Math.max(1, road.heroLane + 1);
+    const lastVis = Math.min(maxL, firstVis + 3);
+    let aheadCount = 0;
+    for (let i = 0; i < road.traffic.length; i += 1) {
+        const l = road.traffic[i].lane;
+        if (l >= firstVis && l <= lastVis) aheadCount += 1;
+    }
+    if (aheadCount < 3 && road.traffic.length < 6 && road.spawnAcc >= 380) {
+        road.spawnAcc = 0;
+        const candidates = [];
+        for (let l = firstVis; l <= lastVis; l += 1) {
+            const busyTop = road.traffic.some(c => c.lane === l && c.y < 140);
+            if (!busyTop) candidates.push(l);
+        }
+        if (candidates.length) {
+            const pick = candidates[Math.floor(Math.random() * candidates.length)];
+            roadSpawnCar(pick);
+        }
     }
 }
 
 function roadPassLane(lane) {
-    // Безопасный шаг: по целевой полосе проезжает машина — и только потом герой
-    // прыгает. Это визуальный эффект, исход уже решён сервером.
-    const car = roadSpawnCar(lane);
-    if (car) {
-        car.speed = 420;
-        car.y = -170;
-    }
-    return roadSleep(320);
+    // Быстрый пролёт машины на целевой полосе без искусственной заморозки шага.
+    const car = roadSpawnCar(lane, 540, -140);
+    return car ? roadSleep(60) : Promise.resolve();
 }
 
 // ------------------------------------------------------------ панели -------
@@ -9784,6 +9829,7 @@ async function roadStartRound(silent) {
         if (!silent) tg.showAlert('Недостаточно коинов');
         return false;
     }
+    roadBumpSeq();
     roadSetBusy(true);
     roadUpdateButtons();
     let data;
@@ -9937,6 +9983,7 @@ async function roadStep() {
 }
 
 async function roadDoStep(silent, retried) {
+    roadBumpSeq();
     road.stepInFlight = true;
     roadSetBusy(true);
     roadUpdateButtons();
@@ -10023,33 +10070,28 @@ async function roadDoStep(silent, retried) {
 async function roadAnimateStep(data, fromLane, isFirst) {
     const safe = Boolean(data.safe);
     const lane = roadNumber(data.step);
-    await roadPassLane(lane);
-    // Прыжок героя на полосу — уже по ответу сервера.
+    // Прыжок героя на полосу — сразу, без долгой искусственной паузы.
     roadPlaceHero(lane, true);
     const hero = document.getElementById('road-hero');
     if (hero) {
         hero.classList.add('is-jump');
-        const id = setTimeout(() => hero.classList.remove('is-jump'), 460);
+        const id = setTimeout(() => hero.classList.remove('is-jump'), 280);
         road.timers.push(id);
     }
     roadSound('step');
     roadHaptic('light');
-    await roadSleep(360);
     if (safe) {
         roadCamera(lane, true);
         roadRenderField();
+        await roadSleep(220);
     } else {
-        // ДТП: машина врезается, герой отлетает и остаётся «лужицей».
-        const car = roadSpawnCar(lane);
-        if (car) { car.speed = 900; car.y = roadHatchY() - 210; }
+        // ДТП: быстрая машина врезается ровно на полосе героя.
+        roadSpawnCar(lane, 950, roadHatchY() - 220);
+        await roadSleep(180);
         if (hero) hero.classList.add('is-hit');
         roadHaptic('heavy');
         roadSound('crash');
-        const stage = document.getElementById('road-stage');
-        if (stage) {
-            stage.style.animation = 'none';
-        }
-        await roadSleep(620);
+        await roadSleep(460);
         if (hero) {
             hero.classList.remove('is-hit');
             hero.classList.add('is-squashed');
@@ -10058,7 +10100,7 @@ async function roadAnimateStep(data, fromLane, isFirst) {
         road.fairPayload = road.round && road.round.fair ? road.round.fair : null;
         roadRenderField();
         roadShowDeadState();
-        await roadSleep(1050);
+        await roadSleep(750);
         roadShowBetPanel();
         roadRenderField();
         roadHeroReset();
@@ -10084,6 +10126,7 @@ function roadShowDeadState() {
 async function roadCashout(silent) {
     if (roadIsBusy() || !road.round || road.round.status !== 'active') return false;
     if (roadNumber(road.round.step) <= 0) return false;
+    const cashoutSeq = roadBumpSeq();
     roadSetBusy(true);
     roadUpdateButtons();
     let data;
@@ -10110,7 +10153,7 @@ async function roadCashout(silent) {
     try {
         if (hero) {
             hero.classList.add('is-win');
-            const id = setTimeout(() => hero.classList.remove('is-win'), 1300);
+            const id = setTimeout(() => hero.classList.remove('is-win'), 950);
             road.timers.push(id);
         }
         roadSound('cashout');
@@ -10124,9 +10167,12 @@ async function roadCashout(silent) {
     if (road.auto.running) roadShowAutoPanel(); else roadShowBetPanel();
     roadSetBusy(false);
     roadUpdateButtons();
-    await roadSleep(2000);
-    roadHeroReset();
-    roadRenderField();
+    await roadSleep(1100);
+    // Если игрок уже успел нажать «Начать игру» — НЕ возвращаем героя на тротуар!
+    if (!road.round && road.stateSeq === cashoutSeq) {
+        roadHeroReset();
+        roadRenderField();
+    }
     return true;
 }
 
@@ -10327,10 +10373,12 @@ async function roadSyncCard() {
     // Админ обязан видеть карточку сразу, не дожидаясь ответа сервера.
     roadApplyCardState();
     if (roadCardSynced && road.stateLoaded) return;
+    if (road.round && road.round.status === 'active') return;
     roadCardSynced = true;
+    const reqSeq = road.stateSeq || 0;
     try {
         const data = await roadRequest('/api/road_state', {});
-        roadApplyState(data);
+        roadApplyState(data, reqSeq, true);
     } catch (e) {
         roadCardSynced = false;   // попробуем при следующем профиле
         roadApplyCardState();
