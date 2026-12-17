@@ -12,7 +12,7 @@
     <meta http-equiv="Pragma" content="no-cache">
     <meta http-equiv="Expires" content="0">
     <title>AURA GAME</title>
-    <link rel="stylesheet" href="style.css?v=aura-135">
+    <link rel="stylesheet" href="style.css?v=aura-136">
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
 </head>
 <body>
@@ -215,9 +215,13 @@
             <div class="games-list games-casino-grid">
                 <div class="game-row game-row--mines" onclick="openGame('mines')">
                     <span class="game-casino-badge game-casino-badge--emerald">HIT</span>
-                    <span class="game-thumb">
-                        <span class="thumb-mines">
-                            <i></i><i></i><i></i><i></i><i class="is-mine"></i><i></i><i></i><i></i><i></i>
+                    <span class="game-thumb game-thumb-preview" aria-hidden="true">
+                        <span class="mp-mines" id="mp-mines">
+                            <span class="mp-mines-grid">
+                                <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+                            </span>
+                            <span class="mp-mines-wave"></span>
+                            <span class="mp-mines-win">+WIN</span>
                         </span>
                     </span>
                     <span class="game-text"><span class="game-name">Мины</span><span class="game-desc">Разминируй поле и забери кэф</span></span>
@@ -226,8 +230,21 @@
 
                 <div class="game-row game-row--crash" onclick="openGame('crash')">
                     <span class="game-casino-badge game-casino-badge--violet">×1000</span>
-                    <span class="game-thumb game-thumb-crash">
-                        <span class="thumb-rocket">🚀</span><span class="thumb-x">×</span>
+                    <span class="game-thumb game-thumb-crash game-thumb-preview" aria-hidden="true">
+                        <span class="mp-crash" id="mp-crash">
+                            <svg class="mp-crash-svg" viewBox="0 0 64 56" fill="none">
+                                <path class="mp-crash-path" d="M6 48 Q 30 44 54 10" stroke="url(#mpCrashGrad)" stroke-width="2.5" stroke-linecap="round"/>
+                                <defs>
+                                    <linearGradient id="mpCrashGrad" x1="6" y1="48" x2="54" y2="10" gradientUnits="userSpaceOnUse">
+                                        <stop offset="0%" stop-color="#8b5cf6" stop-opacity="0.25"/>
+                                        <stop offset="100%" stop-color="#f472b6" stop-opacity="1"/>
+                                    </linearGradient>
+                                </defs>
+                            </svg>
+                            <span class="mp-crash-mult" id="mp-crash-mult">1.0×</span>
+                            <span class="mp-crash-rocket">🚀</span>
+                            <span class="mp-crash-boom">💥</span>
+                        </span>
                     </span>
                     <span class="game-text"><span class="game-name">Ракета</span><span class="game-desc">Успей забрать до краша</span></span>
                     <span class="game-chevron">›</span>
@@ -235,8 +252,26 @@
 
                 <div class="game-row game-row--arena" onclick="openGame('hockey')">
                     <span class="game-casino-badge game-casino-badge--live">LIVE</span>
-                    <span class="game-thumb game-thumb-arena">
-                        <span class="thumb-arena"><i></i><i></i><i></i><i></i><b></b></span>
+                    <span class="game-thumb game-thumb-arena game-thumb-preview" aria-hidden="true">
+                        <span class="mp-arena" id="mp-arena">
+                            <span class="mp-arena-ptr"></span>
+                            <span class="mp-arena-wheel" id="mp-arena-wheel">
+                                <svg viewBox="0 0 64 64" width="52" height="52">
+                                    <g id="mp-arena-rotor" style="transform-origin:32px 32px">
+                                        <path d="M32,32 L32,4 A28,28 0 0,1 56.25,18 Z" fill="#2563eb"/>
+                                        <path d="M32,32 L56.25,18 A28,28 0 0,1 56.25,46 Z" fill="#e11d48"/>
+                                        <path d="M32,32 L56.25,46 A28,28 0 0,1 32,60 Z" fill="#10b981"/>
+                                        <path d="M32,32 L32,60 A28,28 0 0,1 7.75,46 Z" fill="#f59e0b"/>
+                                        <path d="M32,32 L7.75,46 A28,28 0 0,1 7.75,18 Z" fill="#8b5cf6"/>
+                                        <path d="M32,32 L7.75,18 A28,28 0 0,1 32,4 Z" fill="#06b6d4"/>
+                                        <circle cx="32" cy="32" r="28" fill="none" stroke="rgba(255,255,255,0.45)" stroke-width="1.6"/>
+                                    </g>
+                                    <circle cx="32" cy="32" r="9" fill="#0f172a" stroke="#f8fafc" stroke-width="1.8"/>
+                                    <text x="32" y="34.5" text-anchor="middle" font-size="8" font-weight="900" fill="#fde047">★</text>
+                                </svg>
+                            </span>
+                            <span class="mp-arena-flash"></span>
+                        </span>
                     </span>
                     <span class="game-text"><span class="game-name">Арена</span><span class="game-desc">Онлайн-рулетка на всех</span></span>
                     <span class="game-chevron">›</span>
@@ -244,10 +279,13 @@
 
                 <div class="game-row game-row-road game-row--road" id="game-card-road" onclick="openRoad()" hidden>
                     <span class="game-casino-badge game-casino-badge--amber">×145</span>
-                    <span class="game-thumb game-thumb-road">
-                        <span class="game-thumb-road" aria-hidden="true">
-                            <i class="t-lane"></i><i class="t-lane"></i><i class="t-lane"></i>
-                            <img class="t-hero" src="road/hero.webp?v=133" alt="" loading="lazy">
+                    <span class="game-thumb game-thumb-road game-thumb-preview" aria-hidden="true">
+                        <span class="mp-road" id="mp-road">
+                            <span class="mp-road-side"></span>
+                            <span class="mp-road-lane l1"><i class="mp-road-car c1"></i></span>
+                            <span class="mp-road-lane l2"><i class="mp-road-car c2"></i></span>
+                            <span class="mp-road-lane l3"><i class="mp-road-car c3"></i></span>
+                            <img class="mp-road-hero" id="mp-road-hero" src="road/hero.webp?v=136" alt="" loading="lazy">
                         </span>
                     </span>
                     <span class="game-text">
@@ -260,7 +298,20 @@
 
                 <div class="game-row game-row-upgrade game-row--upgrade locked" id="game-card-upgrade" onclick="openUpgrade()">
                     <span class="game-casino-badge game-casino-badge--gold">×50</span>
-                    <span class="game-thumb game-thumb-up"><span class="thumb-hammer">🔨</span><span class="thumb-arrow">↑</span></span>
+                    <span class="game-thumb game-thumb-up game-thumb-preview" aria-hidden="true">
+                        <span class="mp-upgrade" id="mp-upgrade">
+                            <svg class="mp-up-svg" viewBox="0 0 64 64" width="54" height="54">
+                                <circle cx="32" cy="32" r="24" fill="none" stroke="rgba(148,163,184,0.22)" stroke-width="5"/>
+                                <circle class="mp-up-arc" cx="32" cy="32" r="24" fill="none" stroke="#22c55e" stroke-width="5.2"
+                                        stroke-dasharray="56 151" stroke-linecap="round" transform="rotate(-90 32 32)"/>
+                            </svg>
+                            <span class="mp-up-orbit" id="mp-up-orbit">
+                                <span class="mp-up-ball" id="mp-up-ball"></span>
+                            </span>
+                            <span class="mp-up-center" id="mp-up-center">×2</span>
+                            <span class="mp-up-sparks"><i></i><i></i><i></i><i></i></span>
+                        </span>
+                    </span>
                     <span class="game-text">
                         <span class="game-name">Апгрейд <span class="up-lock" id="upgrade-lock-icon">🔒</span></span>
                         <span class="game-desc" id="upgrade-card-sub">Улучшай капсулы</span>
@@ -515,40 +566,6 @@
                     <div class="stat-box"><span class="stat-icon">🔑</span><span class="stat-value" id="profile-keys">0</span><span class="stat-label">Ключи</span></div>
                     <div class="stat-box"><span class="stat-icon">📅</span><span class="stat-value" id="profile-days">0</span><span class="stat-label">Дней с нами</span></div>
                 </div>
-
-                <!-- Задача 135: квадратики подарков (Мишка и Сердце) с количеством,
-                     анимацией в стиле Telegram-подарков и кнопкой «Вывести» → «Скоро будет доступно». -->
-                <div class="profile-gifts-section" id="profile-gifts-section">
-                    <div class="profile-gifts-head">
-                        <h3>🎁 Подарки</h3>
-                        <span class="profile-gifts-sub">Колесо Фортуны</span>
-                    </div>
-                    <div class="profile-gifts-grid">
-                        <div class="profile-gift-tile is-bear" id="profile-gift-bear">
-                            <span class="profile-gift-count" id="profile-bear-count">0</span>
-                            <div class="profile-gift-stage">
-                                <span class="tg-gift-glow"></span>
-                                <span class="tg-float-heart h1" aria-hidden="true">💗</span>
-                                <span class="tg-float-heart h2" aria-hidden="true">❤️</span>
-                                <img class="tg-gift-img tg-bear-anim" src="prize_bear.png?v=aura-135" alt="Мишка" draggable="false">
-                            </div>
-                            <div class="profile-gift-name">Мишка</div>
-                            <button type="button" class="profile-gift-withdraw-btn" onclick="profileGiftWithdraw('wheel_bear')">Вывести</button>
-                        </div>
-                        <div class="profile-gift-tile is-heart" id="profile-gift-heart">
-                            <span class="profile-gift-count" id="profile-heart-count">0</span>
-                            <div class="profile-gift-stage">
-                                <span class="tg-gift-glow"></span>
-                                <span class="tg-spark s1" aria-hidden="true">✦</span>
-                                <span class="tg-spark s2" aria-hidden="true">✦</span>
-                                <img class="tg-gift-img tg-heart-anim" src="prize_heart.png?v=aura-135" alt="Сердце" draggable="false">
-                            </div>
-                            <div class="profile-gift-name">Сердце</div>
-                            <button type="button" class="profile-gift-withdraw-btn" onclick="profileGiftWithdraw('wheel_heart')">Вывести</button>
-                        </div>
-                    </div>
-                </div>
-
                 <!-- Задача 106: карточку «Обращение к тебе» (кнопки Она / Он /
                      Не указывать) убрали — их не просили для всех. Пол бот
                      определяет сам по имени/нику, а если не понял — пишет
@@ -1396,6 +1413,6 @@
          маленькой кнопкой ⚙️ рядом с ником в шапке (см. #admin-gear). -->
     </nav>
 
-    <script src="app.js?v=aura-135" defer></script>
+    <script src="app.js?v=aura-136" defer></script>
 </body>
 </html>

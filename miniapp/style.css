@@ -5716,5 +5716,417 @@ body.road-open #ny-catch-layer { display: none !important; }
     background: linear-gradient(155deg, rgba(30, 26, 50, 0.92), rgba(16, 22, 42, 0.95));
 }
 
+/* ==================== ЗАДАЧА 136: ПРЕВЬЮ-АНИМАЦИИ МИНИ-ИГР В ГЛАВНОМ МЕНЮ ==================== */
+.games-casino-grid .game-thumb.game-thumb-preview {
+    width: 64px;
+    height: 60px;
+    padding: 0;
+    border-radius: 16px;
+    overflow: hidden;
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(8, 13, 28, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+}
+.games-casino-grid .game-row--road .game-thumb.game-thumb-preview {
+    width: 68px;
+    height: 60px;
+}
+
+/* --- 1. МИНЫ: выбор клетки -> алмаз -> +WIN; затем новая игра -> бомба -> взрыв всего поля --- */
+.mp-mines {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 6px;
+    box-sizing: border-box;
+}
+.mp-mines-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 3px;
+    width: 48px;
+    height: 48px;
+    transition: transform 0.15s ease;
+}
+.mp-mines-grid i {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 4px;
+    background: linear-gradient(145deg, #253352, #162038);
+    border: 1px solid rgba(148, 163, 184, 0.25);
+    font-style: normal;
+    font-size: 10px;
+    line-height: 1;
+    transition: transform 0.18s ease, background 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+}
+.mp-mines-grid i.is-pick {
+    transform: scale(0.88);
+    border-color: #fde047;
+    box-shadow: 0 0 8px rgba(253, 224, 71, 0.75);
+}
+.mp-mines-grid i.is-gem {
+    background: linear-gradient(145deg, #059669, #34d399);
+    border-color: #a7f3d0;
+    box-shadow: 0 0 8px rgba(52, 211, 153, 0.75);
+    transform: scale(1.06);
+}
+.mp-mines-grid i.is-gem::after { content: '💎'; font-size: 9px; }
+.mp-mines-grid i.is-bomb {
+    background: linear-gradient(145deg, #dc2626, #f97316);
+    border-color: #fde047;
+    box-shadow: 0 0 10px rgba(239, 68, 68, 0.9);
+    transform: scale(1.12);
+}
+.mp-mines-grid i.is-bomb::after { content: '💣'; font-size: 9px; }
+.mp-mines-grid i.is-blast {
+    background: radial-gradient(circle, #fef08a 0%, #f97316 45%, #dc2626 100%);
+    border-color: #fef08a;
+    box-shadow: 0 0 10px rgba(249, 115, 22, 0.9);
+    transform: scale(0.88);
+}
+.mp-mines-grid i.is-blast::after { content: '💥'; font-size: 8.5px; }
+.mp-mines.is-exploding .mp-mines-grid {
+    animation: mpMinesShake 0.36s ease-in-out;
+}
+@keyframes mpMinesShake {
+    0%, 100% { transform: translate(0, 0); }
+    20% { transform: translate(-3px, 2px); }
+    40% { transform: translate(3px, -2px); }
+    60% { transform: translate(-2px, -2px); }
+    80% { transform: translate(2px, 2px); }
+}
+.mp-mines-wave {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    border: 2px solid #fb923c;
+    background: radial-gradient(circle, rgba(254, 240, 138, 0.7), rgba(239, 68, 68, 0));
+    transform: translate(-50%, -50%) scale(0);
+    opacity: 0;
+    pointer-events: none;
+}
+.mp-mines.is-exploding .mp-mines-wave {
+    animation: mpMinesWave 0.65s ease-out forwards;
+}
+@keyframes mpMinesWave {
+    0% { opacity: 0.95; transform: translate(-50%, -50%) scale(0.5); }
+    100% { opacity: 0; transform: translate(-50%, -50%) scale(4.8); }
+}
+.mp-mines-win {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%) scale(0.6);
+    padding: 2px 6px;
+    border-radius: 7px;
+    background: linear-gradient(135deg, #16a34a, #22c55e);
+    color: #ffffff;
+    font-size: 9.5px;
+    font-weight: 900;
+    letter-spacing: 0.3px;
+    box-shadow: 0 3px 10px rgba(34, 197, 94, 0.65);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.2s ease, transform 0.22s cubic-bezier(0.2, 1.2, 0.3, 1);
+}
+.mp-mines.is-win .mp-mines-win {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+}
+
+/* --- 2. РАКЕТКА: взлёт -> полёт с растущим кэфом -> взрыв -> повтор --- */
+.mp-crash {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    background: radial-gradient(circle at 20% 85%, rgba(139, 92, 246, 0.3), transparent 65%);
+    overflow: hidden;
+}
+.mp-crash-svg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+}
+.mp-crash-path {
+    stroke-dasharray: 80;
+    stroke-dashoffset: 80;
+    transition: stroke-dashoffset 1.9s cubic-bezier(0.25, 0.6, 0.35, 1), opacity 0.2s ease;
+}
+.mp-crash.is-flying .mp-crash-path {
+    stroke-dashoffset: 0;
+    opacity: 1;
+}
+.mp-crash.is-boom .mp-crash-path {
+    stroke-dashoffset: 0;
+    opacity: 0.25;
+}
+.mp-crash-mult {
+    position: absolute;
+    left: 5px;
+    top: 4px;
+    font-size: 9.5px;
+    font-weight: 900;
+    color: #e9d5ff;
+    font-variant-numeric: tabular-nums;
+    text-shadow: 0 1px 4px rgba(0, 0, 0, 0.7);
+}
+.mp-crash.is-boom .mp-crash-mult {
+    color: #fda4af;
+}
+.mp-crash-rocket {
+    position: absolute;
+    left: 4px;
+    bottom: 4px;
+    font-size: 16px;
+    line-height: 1;
+    transform: translate3d(0, 0, 0) rotate(-6deg);
+    transition: transform 1.9s cubic-bezier(0.25, 0.6, 0.35, 1), opacity 0.15s ease;
+    will-change: transform;
+}
+.mp-crash.is-flying .mp-crash-rocket {
+    transform: translate3d(38px, -32px, 0) rotate(-14deg) scale(1.06);
+    opacity: 1;
+}
+.mp-crash.is-boom .mp-crash-rocket {
+    transform: translate3d(38px, -32px, 0) scale(0.4);
+    opacity: 0;
+}
+.mp-crash-boom {
+    position: absolute;
+    right: 6px;
+    top: 6px;
+    font-size: 20px;
+    line-height: 1;
+    transform: scale(0.3);
+    opacity: 0;
+    pointer-events: none;
+    transition: transform 0.22s cubic-bezier(0.2, 1.4, 0.3, 1), opacity 0.2s ease;
+}
+.mp-crash.is-boom .mp-crash-boom {
+    transform: scale(1.18);
+    opacity: 1;
+}
+
+/* --- 3. АРЕНА: мини-рулетка по масштабу как колесо Фортуны --- */
+.mp-arena {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+.mp-arena-ptr {
+    position: absolute;
+    top: 2px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 0;
+    height: 0;
+    border-left: 4.5px solid transparent;
+    border-right: 4.5px solid transparent;
+    border-top: 7px solid #fde047;
+    z-index: 3;
+    filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.75));
+}
+.mp-arena-wheel {
+    width: 52px;
+    height: 52px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+.mp-arena-flash {
+    position: absolute;
+    inset: 4px;
+    border-radius: 50%;
+    border: 2px solid #fde047;
+    box-shadow: 0 0 12px rgba(250, 204, 21, 0.8);
+    opacity: 0;
+    transform: scale(0.85);
+    pointer-events: none;
+    transition: opacity 0.22s ease, transform 0.22s ease;
+}
+.mp-arena.is-win .mp-arena-flash {
+    opacity: 1;
+    transform: scale(1.03);
+}
+
+/* --- 4. ПЕРЕЙДИ ДОРОГУ: Редо перебегает полосы, на впереди стоящих полосах едут машинки --- */
+.mp-road {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: stretch;
+    background: #141d3a;
+    overflow: hidden;
+}
+.mp-road-side {
+    flex: 0 0 16px;
+    background: linear-gradient(180deg, #b9c4da 0%, #99a7c4 100%);
+    border-right: 1px solid rgba(0, 0, 0, 0.4);
+}
+.mp-road-lane {
+    position: relative;
+    flex: 1 1 0;
+    background: linear-gradient(180deg, #1b2547 0%, #1e294e 100%);
+    border-right: 1px dashed rgba(148, 163, 184, 0.35);
+    overflow: hidden;
+}
+.mp-road-lane:last-of-type { border-right: none; }
+.mp-road-lane.is-passed {
+    background: linear-gradient(180deg, #1d3257 0%, #1a2d4c 100%);
+}
+.mp-road-lane.is-passed::after {
+    content: '';
+    position: absolute;
+    left: 2px;
+    right: 2px;
+    top: 20px;
+    height: 3px;
+    border-radius: 2px;
+    background: repeating-linear-gradient(115deg, #facc15 0 3px, #1e293b 3px 6px);
+}
+.mp-road-car {
+    position: absolute;
+    left: 50%;
+    top: -14px;
+    width: 8px;
+    height: 13px;
+    margin-left: -4px;
+    border-radius: 3px;
+    display: block;
+    animation: mpRoadCarFall 1.35s linear infinite;
+}
+.mp-road-car.c1 { background: #38bdf8; animation-delay: 0s; }
+.mp-road-car.c2 { background: #f43f5e; animation-delay: -0.55s; animation-duration: 1.15s; }
+.mp-road-car.c3 { background: #fbbf24; animation-delay: -0.9s; animation-duration: 1.5s; }
+.mp-road-lane.is-passed .mp-road-car {
+    opacity: 0;
+    animation: none;
+}
+@keyframes mpRoadCarFall {
+    0% { transform: translate3d(0, 0, 0); }
+    100% { transform: translate3d(0, 78px, 0); }
+}
+.mp-road-hero {
+    position: absolute;
+    left: 1px;
+    bottom: 6px;
+    width: 22px;
+    height: 22px;
+    object-fit: contain;
+    z-index: 3;
+    transition: transform 0.28s cubic-bezier(0.25, 0.9, 0.3, 1);
+    will-change: transform;
+}
+.mp-road-hero.is-hop {
+    animation: mpRoadHop 0.28s ease-out;
+}
+@keyframes mpRoadHop {
+    0% { margin-bottom: 0; }
+    50% { margin-bottom: 8px; }
+    100% { margin-bottom: 0; }
+}
+
+/* --- 5. АПГРЕЙД: крутящийся и замедляющийся шарик -> выигрыш (зелёный) / проигрыш (сгорает!) --- */
+.mp-upgrade {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+.mp-up-svg {
+    width: 54px;
+    height: 54px;
+}
+.mp-up-orbit {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+    padding-top: 3px;
+    transform: rotate(0deg);
+    will-change: transform;
+}
+.mp-up-ball {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: radial-gradient(circle at 35% 30%, #ffffff, #38bdf8 60%, #2563eb 100%);
+    box-shadow: 0 0 8px rgba(56, 189, 248, 0.95);
+    transition: background 0.18s ease, box-shadow 0.18s ease, transform 0.25s ease, opacity 0.25s ease;
+}
+.mp-upgrade.is-win .mp-up-ball {
+    background: radial-gradient(circle at 35% 30%, #ffffff, #4ade80 65%, #16a34a 100%);
+    box-shadow: 0 0 12px rgba(74, 222, 128, 1);
+    transform: scale(1.3);
+}
+.mp-upgrade.is-burn .mp-up-ball {
+    background: radial-gradient(circle, #fef08a 0%, #f97316 50%, #dc2626 100%);
+    box-shadow: 0 0 14px rgba(249, 115, 22, 1);
+    animation: mpBallBurn 0.65s ease-out forwards;
+}
+@keyframes mpBallBurn {
+    0% { transform: scale(1.25); opacity: 1; }
+    35% { transform: scale(1.65); opacity: 1; }
+    100% { transform: scale(0.1); opacity: 0; }
+}
+.mp-up-center {
+    position: absolute;
+    font-size: 11px;
+    font-weight: 900;
+    color: #fde68a;
+    letter-spacing: 0.2px;
+    transition: color 0.18s ease, transform 0.18s ease;
+}
+.mp-upgrade.is-win .mp-up-center {
+    color: #4ade80;
+    transform: scale(1.18);
+}
+.mp-upgrade.is-burn .mp-up-center {
+    color: #fb7185;
+    transform: scale(1.12);
+}
+.mp-up-sparks {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+}
+.mp-up-sparks i {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    background: #fb923c;
+    opacity: 0;
+}
+.mp-upgrade.is-burn .mp-up-sparks i:nth-child(1) { animation: mpSpark1 0.55s ease-out forwards; }
+.mp-upgrade.is-burn .mp-up-sparks i:nth-child(2) { animation: mpSpark2 0.55s ease-out forwards; }
+.mp-upgrade.is-burn .mp-up-sparks i:nth-child(3) { animation: mpSpark3 0.55s ease-out forwards; }
+.mp-upgrade.is-burn .mp-up-sparks i:nth-child(4) { animation: mpSpark4 0.55s ease-out forwards; }
+@keyframes mpSpark1 { 0% { opacity: 1; transform: translate(0, 0) scale(1); } 100% { opacity: 0; transform: translate(-18px, -16px) scale(0.2); } }
+@keyframes mpSpark2 { 0% { opacity: 1; transform: translate(0, 0) scale(1); } 100% { opacity: 0; transform: translate(18px, -14px) scale(0.2); } }
+@keyframes mpSpark3 { 0% { opacity: 1; transform: translate(0, 0) scale(1); } 100% { opacity: 0; transform: translate(-16px, 16px) scale(0.2); } }
+@keyframes mpSpark4 { 0% { opacity: 1; transform: translate(0, 0) scale(1); } 100% { opacity: 0; transform: translate(16px, 16px) scale(0.2); } }
+
+
 
 

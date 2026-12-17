@@ -762,9 +762,7 @@ function updateUI() {
     const daysEl = document.getElementById('profile-days');
     if (daysEl) daysEl.innerText = daysInGame;
     document.querySelectorAll('.game-balance-val').forEach(el => { el.innerText = shown; });
-    // Задача 75: инвентарь в профиле больше не рисуем — он в «Кармане».
-    // Задача 135: в профиле показываем квадратики подарков (Мишка и Сердце) с их количеством.
-    renderProfileGifts();
+    // Задача 75/136: подарки (Мишка/Сердце) показываются только в «Кармане», когда реально выпали.
     renderUpgrade();
     updateUpgradeStatsUI();
     renderPocket();
@@ -2304,17 +2302,14 @@ function boardRowHtml(p) {
         + (place > 0 && place <= 3 ? ` top-${place}` : '')
         + (prizeWanted ? ' prize' : '')
         + (mine ? ' is-me' : '');
-    // Своя строка без места — приза у неё нет, поэтому «—». Обычные места
-    // ниже 20-го показывают «Без приза» (это текст макета, не пустота).
-    const prizeText = p && p.pinned ? '—' : boardPrizeText(prize);
-    // Своя строка без места (админ вне публичного списка) — вместо цифры «Ты».
     const placeHtml = place > 0
         ? `${place === 1 ? '<span class="ny-board-crown">👑</span>' : ''}${place}`
         : '<span class="ny-board-you">Ты</span>';
+    // Призовые места (1..20) показывают приз с монетой, места ниже — прочерк «—».
     const prizeHtml = prizeWanted
         ? `<span class="ny-board-gift">🎁</span>${boardPrizeText(prize)}` +
           `<img class="coin-img" src="coin.png" alt="коин">`
-        : `<span class="ny-board-gift">🎁</span>${prizeText}`;
+        : '—';
     return `
         <div class="${cls}">
             <span class="ny-board-place">${placeHtml}</span>
@@ -2356,9 +2351,8 @@ function renderNewYearBoard(data) {
     startBoardTimer(Number(data.seconds_left) || 0);
     renderBoardPaid(data);
     const rows = (Array.isArray(data.players) ? data.players : []).slice();
-    // Свою строку показываем всегда: если игрока нет в видимом топе (или он
-    // админ и в публичный список не попадает) — добавляем её отдельной строкой.
-    const me = data.me || null;
+    // Свою строку показываем только для обычных игроков (админы в лидерборде не участвуют).
+    const me = (data.me && !data.me.hidden) ? data.me : null;
     const mineVisible = me ? rows.some(p => Number(p.user_id) === Number(me.user_id)) : false;
     if (me && !mineVisible) rows.push(Object.assign({}, me, { place: 0, pinned: true }));
     const dbBroken = data.db && data.db.ok === false;
@@ -2426,10 +2420,8 @@ async function loadNewYearBoard() {
     if (!ny || boardBusy) return;
     boardBusy = true;
     try {
-        // init передаём, чтобы сервер вернул и своё место: раньше результат
-        // админа (а заказчик проверяет аккаунтом из ADMIN_IDS) не показывался.
         const init = (tg && tg.initData) ? `&init=${encodeURIComponent(tg.initData)}` : '';
-        const res = await fetch(`${BOARD_API}/api/newyear_board?limit=21${init}`);
+        const res = await fetch(`${BOARD_API}/api/newyear_board?limit=500${init}`);
         const payload = await res.json().catch(() => null);
         if (!res.ok || !payload) throw new Error((payload && payload.detail) || 'Лидерборд недоступен');
         const signature = JSON.stringify([
@@ -9780,9 +9772,22 @@ function roadClearTraffic() {
     road.traffic = [];
 }
 
-function roadSpawnCar(lane, customSpeed, startY) {
+function roadClearPassedCars(maxPassedLane) {
+    const limit = Math.max(0, Number(maxPassedLane) || 0);
+    if (limit <= 0) return;
+    for (let i = road.traffic.length - 1; i >= 0; i -= 1) {
+        const car = road.traffic[i];
+        if (!car.crash && car.lane <= limit) {
+            if (car.el && car.el.parentNode) car.el.parentNode.removeChild(car.el);
+            road.traffic.splice(i, 1);
+        }
+    }
+}
+
+function roadSpawnCar(lane, customSpeed, startY, isCrash) {
     const box = document.getElementById('road-traffic');
     if (!box) return null;
+    if (!isCrash && lane <= road.heroLane) return null;
     const laneW = road.laneW || 96;
     const el = document.createElement('div');
     el.className = 'road-car';
@@ -9796,7 +9801,7 @@ function roadSpawnCar(lane, customSpeed, startY) {
     const x = roadLaneX(lane) - carW / 2;
     const speed = customSpeed || (210 + Math.random() * 190);   // px/сек сверху вниз
     const y = (startY !== undefined) ? startY : (-145 - Math.random() * 60);
-    const car = { el, lane, x, y, speed };
+    const car = { el, lane, x, y, speed, crash: Boolean(isCrash) };
     el.style.transform = `translate3d(${x}px, ${y}px, 0)`;
     road.traffic.push(car);
     return car;
@@ -9805,8 +9810,15 @@ function roadSpawnCar(lane, customSpeed, startY) {
 function roadTrafficTick(dt) {
     // Без чтения stage.clientHeight на каждом кадре (убирает лаги/reflow на телефонах).
     const H = (road.stageH || 460) + 50;
+    const passedLane = road.heroLane || 0;
     for (let i = road.traffic.length - 1; i >= 0; i -= 1) {
         const car = road.traffic[i];
+        // На пройденных игроком полосах машины НЕ ездят (там уже стоит барьер).
+        if (!car.crash && car.lane <= passedLane) {
+            if (car.el && car.el.parentNode) car.el.parentNode.removeChild(car.el);
+            road.traffic.splice(i, 1);
+            continue;
+        }
         car.y += car.speed * dt / 1000;
         if (car.y > H) {
             if (car.el && car.el.parentNode) car.el.parentNode.removeChild(car.el);
@@ -9816,11 +9828,10 @@ function roadTrafficTick(dt) {
         }
     }
     // Спавним машины ТОЛЬКО на видимых впереди полосах (на телефоне видно 3–4 полосы),
-    // иначе 75% машин уезжало за правый край экрана и казалось, что машины не ездят.
-    // Считаем только машины впереди героя, чтобы после прыжка вперёд трафик не замирал.
+    // строго правее текущего шага героя (firstVis = heroLane + 1).
     road.spawnAcc = (road.spawnAcc || 0) + dt;
     const maxL = Math.max(1, roadStepsFor());
-    const firstVis = Math.max(1, road.heroLane + 1);
+    const firstVis = Math.max(1, passedLane + 1);
     const lastVis = Math.min(maxL, firstVis + 3);
     let aheadCount = 0;
     for (let i = 0; i < road.traffic.length; i += 1) {
@@ -9836,7 +9847,7 @@ function roadTrafficTick(dt) {
         }
         if (candidates.length) {
             const pick = candidates[Math.floor(Math.random() * candidates.length)];
-            roadSpawnCar(pick);
+            roadSpawnCar(pick, undefined, undefined, false);
         }
     }
 }
@@ -10301,12 +10312,13 @@ async function roadAnimateStep(data, fromLane, isFirst) {
     roadSound('step');
     roadHaptic('light');
     if (safe) {
+        roadClearPassedCars(lane);
         roadCamera(lane, true);
         roadRenderField();
         await roadSleep(220);
     } else {
         // ДТП: быстрая машина врезается ровно на полосе героя.
-        roadSpawnCar(lane, 950, roadHatchY() - 220);
+        roadSpawnCar(lane, 950, roadHatchY() - 220, true);
         await roadSleep(180);
         if (hero) hero.classList.add('is-hit');
         roadHaptic('heavy');
@@ -10320,8 +10332,10 @@ async function roadAnimateStep(data, fromLane, isFirst) {
         road.fairPayload = road.round && road.round.fair ? road.round.fair : null;
         roadRenderField();
         roadShowDeadState();
-        await roadSleep(750);
-        roadShowBetPanel();
+        await roadSleep(650);
+        // В авто-режиме НЕ переключаемся обратно на панель ставок — остаёмся на панели «Авто»!
+        if (road.auto.running) roadShowAutoPanel();
+        else roadShowBetPanel();
         roadRenderField();
         roadHeroReset();
         road.round = null;
@@ -10470,18 +10484,20 @@ async function roadRunAuto() {
             }
         }
         let alive = road.round && road.round.status === 'active';
-        for (let i = 1; alive && i < road.auto.steps; i += 1) {
-            if (!road.auto.running) break;
-            await roadSleep(300);
+        while (alive && road.auto.running && road.auto.runId === myRun
+               && roadNumber(road.round && road.round.step) < road.auto.steps) {
+            await roadSleep(260);
+            if (!road.auto.running || road.auto.runId !== myRun) break;
             try {
                 alive = await roadDoStep(true);
             } catch (e) {
                 alive = false;
             }
-            if (road.round && road.round.status === 'lost') alive = false;
+            if (!road.round || road.round.status === 'lost') alive = false;
         }
-        if (alive && road.round && road.round.status === 'active') {
-            await roadSleep(300);
+        if (alive && road.round && road.round.status === 'active'
+            && roadNumber(road.round.step) > 0) {
+            await roadSleep(260);
             if (road.auto.runId !== myRun) break;
             try { await roadCashout(true); } catch (e) { /* покажем тост внутри */ }
         }
@@ -10490,7 +10506,8 @@ async function roadRunAuto() {
         roadAutoCaption();
         // Нехватка баланса — единственное, что останавливает авто само.
         if (road.balance < roadReadBet()) break;
-        await roadSleep(900);
+        await roadSleep(450);
+        if (road.auto.runId !== myRun) break;
         if (road.round) road.round = null;
         roadHeroReset();
         roadRenderField();
@@ -11424,3 +11441,184 @@ function roadWatchStage() {
 document.addEventListener('visibilitychange', () => {
     if (document.hidden && road.auto.running) roadStopAuto();
 });
+
+// ==================== ПРЕВЬЮ-АНИМАЦИИ МИНИ-ИГР В ГЛАВНОМ МЕНЮ (задача 136) ====================
+// Лёгкий цикл: работает ТОЛЬКО пока открыт экран «Играть» (#tab-play.active)
+// и не запущена ни одна игра (.game-screen.active), чтобы не тратить ресурсы на телефоне.
+(function initMenuPreviews() {
+    let started = false;
+    const isMenuVisible = () => {
+        if (document.hidden) return false;
+        const play = document.getElementById('tab-play');
+        if (!play || !play.classList.contains('active')) return false;
+        if (document.querySelector('.game-screen.active')) return false;
+        return true;
+    };
+
+    // 1. МИНЫ: выбор клетки -> алмаз -> +WIN; затем новая игра -> бомба -> взрыв всего поля.
+    function startMinesPreview() {
+        const root = document.getElementById('mp-mines');
+        if (!root) return;
+        const cells = Array.from(root.querySelectorAll('.mp-mines-grid i'));
+        if (cells.length < 9) return;
+        let round = 0; // 0 = победа, 1 = взрыв всего поля
+        const reset = () => {
+            root.classList.remove('is-win', 'is-exploding');
+            cells.forEach(c => { c.className = ''; });
+        };
+        const tick = () => {
+            if (!isMenuVisible()) { setTimeout(tick, 900); return; }
+            reset();
+            if (round % 2 === 0) {
+                // Победный цикл: выбор клетки -> успех -> забор выигрыша
+                setTimeout(() => { if (isMenuVisible()) cells[4].classList.add('is-pick'); }, 250);
+                setTimeout(() => { if (isMenuVisible()) { cells[4].className = 'is-gem'; } }, 550);
+                setTimeout(() => { if (isMenuVisible()) cells[1].classList.add('is-pick'); }, 950);
+                setTimeout(() => { if (isMenuVisible()) { cells[1].className = 'is-gem'; } }, 1250);
+                setTimeout(() => { if (isMenuVisible()) root.classList.add('is-win'); }, 1550);
+                round += 1;
+                setTimeout(tick, 2750);
+            } else {
+                // Взрывной цикл: выбор клетки -> бомба -> взрыв всего поля
+                setTimeout(() => { if (isMenuVisible()) cells[5].classList.add('is-pick'); }, 250);
+                setTimeout(() => { if (isMenuVisible()) { cells[5].className = 'is-bomb'; } }, 550);
+                setTimeout(() => {
+                    if (!isMenuVisible()) return;
+                    root.classList.add('is-exploding');
+                    cells.forEach((c, idx) => {
+                        if (idx !== 5) c.className = 'is-blast';
+                    });
+                }, 950);
+                round += 1;
+                setTimeout(tick, 2250);
+            }
+        };
+        setTimeout(tick, 300);
+    }
+
+    // 2. РАКЕТКА: взлёт -> полёт с ростом множителя -> взрыв -> повтор.
+    function startCrashPreview() {
+        const root = document.getElementById('mp-crash');
+        const multEl = document.getElementById('mp-crash-mult');
+        if (!root) return;
+        let multTimer = 0;
+        const tick = () => {
+            if (multTimer) { clearInterval(multTimer); multTimer = 0; }
+            if (!isMenuVisible()) { setTimeout(tick, 900); return; }
+            root.classList.remove('is-flying', 'is-boom');
+            if (multEl) multEl.textContent = '1.0×';
+            // Перезапускаем transition через reflow на 1 кадр
+            void root.offsetWidth;
+            root.classList.add('is-flying');
+            let val = 1.0;
+            multTimer = setInterval(() => {
+                val = Math.min(3.4, val + 0.16);
+                if (multEl) multEl.textContent = `${val.toFixed(1)}×`;
+            }, 125);
+            setTimeout(() => {
+                if (multTimer) { clearInterval(multTimer); multTimer = 0; }
+                if (!isMenuVisible()) return;
+                root.classList.remove('is-flying');
+                root.classList.add('is-boom');
+                if (multEl) multEl.textContent = '💥';
+            }, 1900);
+            setTimeout(tick, 2900);
+        };
+        setTimeout(tick, 450);
+    }
+
+    // 3. АРЕНА: мини-рулетка (по масштабу как мини-колесо Фортуны).
+    function startArenaPreview() {
+        const root = document.getElementById('mp-arena');
+        const rotor = document.getElementById('mp-arena-rotor');
+        if (!root || !rotor) return;
+        let angle = 0;
+        const tick = () => {
+            if (!isMenuVisible()) { setTimeout(tick, 900); return; }
+            root.classList.remove('is-win');
+            angle += 720 + Math.floor(Math.random() * 6) * 60 + 30;
+            rotor.style.transition = 'transform 1.8s cubic-bezier(0.16, 0.88, 0.24, 1)';
+            rotor.style.transform = `rotate(${angle}deg)`;
+            setTimeout(() => {
+                if (isMenuVisible()) root.classList.add('is-win');
+            }, 1850);
+            setTimeout(tick, 2850);
+        };
+        setTimeout(tick, 600);
+    }
+
+    // 4. ПЕРЕЙДИ ДОРОГУ: Редо перебегает полосы, пройденные полосы закрываются барьером.
+    function startRoadPreview() {
+        const root = document.getElementById('mp-road');
+        const hero = document.getElementById('mp-road-hero');
+        if (!root || !hero) return;
+        const lanes = Array.from(root.querySelectorAll('.mp-road-lane'));
+        const xs = [0, 17, 34, 49];
+        let step = 0;
+        const tick = () => {
+            if (!isMenuVisible()) { setTimeout(tick, 900); return; }
+            step = (step + 1) % xs.length;
+            lanes.forEach((el, idx) => {
+                el.classList.toggle('is-passed', idx < step);
+            });
+            hero.classList.remove('is-hop');
+            void hero.offsetWidth;
+            if (step > 0) hero.classList.add('is-hop');
+            hero.style.transform = `translate3d(${xs[step]}px, 0, 0)`;
+            setTimeout(tick, step === 0 ? 650 : 800);
+        };
+        setTimeout(tick, 500);
+    }
+
+    // 5. АПГРЕЙД: крутящийся и замедляющийся шарик -> чередуем финал: выигрыш / сгорание (проигрыш).
+    function startUpgradePreview() {
+        const root = document.getElementById('mp-upgrade');
+        const orbit = document.getElementById('mp-up-orbit');
+        const center = document.getElementById('mp-up-center');
+        if (!root || !orbit) return;
+        let round = 0; // чётный = выигрыш (в зелёной дуге 20°..110°), нечётный = сгорание (210°..310°)
+        let angle = 0;
+        const tick = () => {
+            if (!isMenuVisible()) { setTimeout(tick, 900); return; }
+            root.classList.remove('is-win', 'is-burn');
+            if (center) center.textContent = '×2';
+            const isWin = (round % 2 === 0);
+            const targetMod = isWin ? 62 : 235;
+            const curMod = ((angle % 360) + 360) % 360;
+            let delta = (targetMod - curMod + 360) % 360;
+            if (delta < 40) delta += 360;
+            angle += 720 + delta;
+            orbit.style.transition = 'transform 1.75s cubic-bezier(0.14, 0.88, 0.22, 1)';
+            orbit.style.transform = `rotate(${angle}deg)`;
+            setTimeout(() => {
+                if (!isMenuVisible()) return;
+                if (isWin) {
+                    root.classList.add('is-win');
+                    if (center) center.textContent = '✓';
+                } else {
+                    root.classList.add('is-burn');
+                    if (center) center.textContent = '🔥';
+                }
+            }, 1780);
+            round += 1;
+            setTimeout(tick, 2900);
+        };
+        setTimeout(tick, 750);
+    }
+
+    const boot = () => {
+        if (started) return;
+        started = true;
+        startMinesPreview();
+        startCrashPreview();
+        startArenaPreview();
+        startRoadPreview();
+        startUpgradePreview();
+    };
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', boot);
+    } else {
+        boot();
+    }
+})();
+

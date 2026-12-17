@@ -73,9 +73,8 @@ DIFFICULTY_IDS = ("easy", "medium", "heavy", "hardcore")
 # Максимум шагов в раунде — самый длинный столбец таблиц.
 MAX_STEPS = max(len(table) for table in MULT_TABLES.values())
 
-# Первый шаг делается сразу за старт (заказчик: «герой уже стоит на первой
-# полосе»). Переключатель — чтобы можно было вернуть «сначала старт, потом шаг».
-AUTO_FIRST_STEP = True
+# Задача 136: первый шаг делается ТОЛЬКО по нажатию игрока (кнопка «Шаг» или тап по полосе).
+AUTO_FIRST_STEP = False
 
 
 def difficulty_or_none(key):

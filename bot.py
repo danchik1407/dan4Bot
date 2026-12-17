@@ -215,7 +215,7 @@ def miniapp_direct_url() -> str:
     return f"https://t.me/{MINIAPP_SHORT_NAME}"
 
 CHALLENGE_TIMEOUT = 60
-COIN_DROP_CHANCE = 0.005
+COIN_DROP_CHANCE = 0.01
 COIN_DROP_MIN = 1
 COIN_DROP_MAX = 5
 DROP_IMAGE = "drop.jpg"

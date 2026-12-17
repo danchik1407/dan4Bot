@@ -91,7 +91,7 @@ async def _http_json(url, method: str = "GET", params=None, payload=None, timeou
 
 
 # Номер сборки: по нему из /api/health видно, что на сервисе НЕ старый код.
-API_BUILD = "2026-12-17-task135-caps-rates-fwheel-pocket-cd"
+API_BUILD = "2026-12-17-task136-board-previews-road-drop"
 
 # Момент старта процесса. По нему видно, что сервис только что «проснулся»:
 # Render на бесплатном тарифе усыпляет Web Service через 15 минут без входящих
@@ -930,10 +930,17 @@ def _board_table_write(uid: int, games: int, passive: int, win: bool) -> bool:
         return False
 
 
-def board_add(uid, games: int = 0, passive: int = 0, win: bool = False) -> bool:
-    """Записать доход в таблицу. False — не сохранилось (не ошибка игры)."""
+def board_add(uid, games: int = 0, passive: int = 0, win: bool = False,
+              allow_admin: bool = False) -> bool:
+    """Записать доход в таблицу. False — не сохранилось (не ошибка игры).
+
+    Админы в лидерборде вообще не учитываются (кроме ручной пробы из админки
+    с `allow_admin=True`, которая сразу откатывается).
+    """
     target = _safe_int(uid, None)
     if target is None:
+        return False
+    if not allow_admin and int(target) in ADMIN_IDS:
         return False
     games = max(0, _safe_int(games, 0))
     passive = max(0, _safe_int(passive, 0))
@@ -989,15 +996,20 @@ def board_note_passive(uid, amount: int) -> None:
     board_add(uid, passive=_safe_int(amount, 0))
 
 
-def board_rows(limit: int = 21) -> list:
-    """Строки таблицы. Ошибка базы — пустой список (ошибку покажет health)."""
+def board_rows(limit: int = 500, exclude_admins: bool = True) -> list:
+    """Строки таблицы (без админов). Ошибка базы — пустой список."""
     try:
         rows = (supabase.table(BOARD_TABLE).select("user_id, earned, earned_games, "
                                                    "earned_passive, wins, updated_at")
-                .order("earned", desc=True).limit(max(1, min(200, int(limit)))).execute().data) or []
+                .order("earned", desc=True).limit(max(1, min(1000, int(limit)))).execute().data) or []
     except Exception:  # noqa: BLE001
         return []
-    return rows
+    if not exclude_admins:
+        return rows
+    return [
+        row for row in rows
+        if _safe_int(row.get("user_id"), 0) and _safe_int(row.get("user_id"), 0) not in ADMIN_IDS
+    ]
 
 
 def _rpc_payload(name: str) -> dict:
@@ -10076,34 +10088,18 @@ def _board_me_uid(init_data: str):
 
 
 @app.get("/api/newyear_board")
-async def newyear_board_public(limit: int = 21, init: str = ""):
+async def newyear_board_public(limit: int = 500, init: str = ""):
     """Таблица «кто больше заработал» — публичная, без авторизации.
 
-    Отдаём всё, что нужно экрану: время до финиша, призы по местам, строки с
-    ником и аватаркой. Если игрок передал initData (`init`), возвращаем ещё и
-    его собственное место (`me`) — в том числе когда он админ и в публичный
-    список не попадает: заказчик проверяет акцию своим аккаунтом, и раньше его
-    результат просто не показывался («лидерборд ничего не засчитывает»).
+    Показываем ВСЕХ не-админов (и призовые места 1–20, и всех остальных ниже с прочерком/без приза).
+    Админы в лидерборде не учитываются и не отображаются.
     """
-    limit = max(5, min(50, _safe_int(limit, 21)))
+    limit = max(5, min(1000, _safe_int(limit, 500)))
     now = time.time()
     deadline = board_deadline_ts()
     left = max(0.0, deadline - now)
-    rows = await asyncio.to_thread(board_rows, 200)
+    visible = await asyncio.to_thread(board_rows, 1000, True)
     me_uid = _board_me_uid(init)
-    # Сначала фильтруем (мёртвые строки и админов), потом нумеруем места —
-    # иначе у всех сдвигались места и призы.
-    visible = []
-    hidden_me = None
-    for row in rows:
-        uid = _safe_int(row.get("user_id"), 0)
-        if not uid:
-            continue
-        if uid in ADMIN_IDS:
-            if me_uid is not None and uid == me_uid:
-                hidden_me = row
-            continue
-        visible.append(row)
     players = [_board_row_player(row, i) for i, row in enumerate(visible, start=1)]
     meta = await asyncio.to_thread(board_players_meta, [p["user_id"] for p in players])
     need_avatar = []
@@ -10121,28 +10117,11 @@ async def newyear_board_public(limit: int = 21, init: str = ""):
         # Греем первые несколько фото фоном: список не должен «дорастать».
         asyncio.create_task(_avatar_prefetch(need_avatar[:6]))
     me = None
-    if me_uid is not None:
+    if me_uid is not None and int(me_uid) not in ADMIN_IDS:
         mine = next((p for p in players if p["user_id"] == me_uid), None)
         if mine is not None:
             mine["is_me"] = True
             me = dict(mine)
-        elif hidden_me is not None:
-            # Свой результат вне публичного списка (админ) — показываем отдельно.
-            me = {
-                "place": 0,
-                "user_id": me_uid,
-                "username": _username_by_id(me_uid),
-                "earned": _safe_int(hidden_me.get("earned"), 0),
-                "earned_games": _safe_int(hidden_me.get("earned_games"), 0),
-                "earned_passive": _safe_int(hidden_me.get("earned_passive"), 0),
-                "wins": _safe_int(hidden_me.get("wins"), 0),
-                "prize": 0,
-                "is_me": True,
-                "hidden": True,
-                # Аватарка и у своей строки — иначе у «Ты» кружок без фото.
-                "avatar": ((meta.get(me_uid) or {}).get("avatar")
-                           or avatar_proxy_url(me_uid)),
-            }
         else:
             # Ещё не заработал — покажем честный ноль, а не пустоту.
             me = {"place": 0, "user_id": me_uid,
@@ -10186,9 +10165,17 @@ async def newyear_board_public(limit: int = 21, init: str = ""):
 
 @app.post("/api/newyear_board_me")
 async def newyear_board_me(data: UserAuth):
-    """Где я в таблице и сколько заработал (для карточки в профиле)."""
+    """Где я в таблице и сколько заработал (админы не участвуют)."""
     uid = _auth_user_id(data.initData)
-    rows = await asyncio.to_thread(board_rows, 200)
+    if int(uid) in ADMIN_IDS:
+        return {
+            "ok": True, "place": 0, "earned": 0, "earned_games": 0,
+            "earned_passive": 0, "wins": 0, "prize": 0,
+            "deadline_msk": BOARD_DEADLINE_MSK,
+            "seconds_left": max(0, int(board_deadline_ts() - time.time())),
+            "finished": board_is_finished(),
+        }
+    rows = await asyncio.to_thread(board_rows, 1000, True)
     place = 0
     mine = None
     for index, row in enumerate(rows, start=1):
@@ -10212,18 +10199,10 @@ async def newyear_board_me(data: UserAuth):
 
 @app.post("/api/admin/board_check")
 async def admin_board_check(data: UserAuth):
-    """Задача 93: проверка лидерборда из админки — «работает или нет и почему».
-
-    Заказчик: «саму работу лидерборда надо будет сейчас проверить». Возвращаем
-    всё, что нужно, чтобы понять причину без серверных логов:
-      * таблица/функция на месте (health),
-      * пробная запись проходит (selftest, строка-проба сразу удаляется),
-      * сколько игроков уже в таблице и топ-3,
-      * последняя ошибка записи, если она была.
-    """
+    """Задача 93: проверка лидерборда из админки (без админов в списке и счётчике)."""
     _require_admin_api(data.initData)
     health = await asyncio.to_thread(board_write_check)
-    rows = await asyncio.to_thread(board_rows, 500)
+    rows = await asyncio.to_thread(board_rows, 1000, True)
     top = []
     for row in rows[:3]:
         uid = _safe_int(row.get("user_id"), 0)
@@ -10253,20 +10232,14 @@ async def admin_board_check(data: UserAuth):
 
 @app.post("/api/admin/board_probe")
 async def admin_board_probe(data: UserAuth):
-    """Задача 99: «нажми — и видно, засчитывается или нет».
-
-    Пишем +1 коин самому админу через ТОТ ЖЕ путь, что и победа
-    (board_add → RPC или таблица), читаем значение обратно и возвращаем
-    исходное. Ничего не портит: строка восстанавливается, а у админа она и
-    так не попадает в публичный список.
-    """
+    """Задача 99: «нажми — и видно, засчитывается или нет»."""
     uid = _require_admin_api(data.initData)
     before_rows = await asyncio.to_thread(
         lambda: (supabase.table(BOARD_TABLE)
                  .select("earned, earned_games, earned_passive, wins")
                  .eq("user_id", int(uid)).limit(1).execute().data) or [])
     before = before_rows[0] if before_rows else None
-    saved = await asyncio.to_thread(board_add, uid, 1, 0, False)
+    saved = await asyncio.to_thread(board_add, uid, 1, 0, False, True)
     after_rows = await asyncio.to_thread(
         lambda: (supabase.table(BOARD_TABLE)
                  .select("earned, earned_games, earned_passive, wins")

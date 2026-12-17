@@ -155,12 +155,10 @@ check("game_flags.closed(supabase, \"fwheel\")" in api_src,
       "в /api/fwheel/state исправлен вызов game_flags.closed")
 check('fwheel-win-close' not in html_src,
       "в окне выигрыша колеса убрана кнопка «Забрать»")
-check('id="pocket-claims-list"' in html_src and 'id="profile-gifts-section"' in html_src,
-      "в Кармане есть список призов с колеса, а в Профиле — квадратики подарков")
+check('id="pocket-claims-list"' in html_src and 'id="profile-gifts-section"' not in html_src,
+      "в Кармане есть список призов с колеса, а из Профиля блок подарков убран")
 check('id="admin-fwheelcd-card"' in html_src and 'toggleFwheelCooldown' in js_src,
       "в админ-панели добавлена кнопка КД на Колесо Фортуны")
-check("скоро будет доступно" in js_src.lower(),
-      "нажатие «Вывести» на подарках в профиле показывает «Скоро будет доступно»")
 check(shop_catalog.PASSIVE_INCOME_RATES == {
     "capsule": 0.1,
     "uniq_capsule": 0.25,
@@ -168,6 +166,19 @@ check(shop_catalog.PASSIVE_INCOME_RATES == {
     "diamond": 1.0,
     "galactic": 5.0,
 }, "новые почасовые ставки капсул (0.1 / 0.25 / 0.5 / 1 / 5) установлены")
+
+# 8) Задача 136: 1% шанс дропа в чате, лидерборд без админов и со всеми игроками, превью 5 мини-игр, Road фиксы
+import road as road_mod
+check("COIN_DROP_CHANCE = 0.01" in bot_src, "шанс дропа за сообщение в чате = 1% (0.01)")
+check(road_mod.AUTO_FIRST_STEP is False, "в «Перейди дорогу» отключён авто-первый шаг (AUTO_FIRST_STEP=False)")
+check("roadClearPassedCars" in js_src, "машины на пройденных полосах в «Перейди дорогу» очищаются")
+check("if not allow_admin and int(target) in ADMIN_IDS:" in api_src,
+      "админы не записываются в newyear_board")
+check("limit: int = 500" in api_src and "newyear_board?limit=500" in js_src,
+      "лидерборд показывает всех игроков (limit=500), а не только 20–21")
+for preview_id in ("mp-mines", "mp-crash", "mp-arena", "mp-road", "mp-upgrade"):
+    check(f'id="{preview_id}"' in html_src, f"превью-анимация {preview_id} добавлена в главное меню")
+check("initMenuPreviews" in js_src, "контроллер превью-анимаций меню добавлен в app.js")
 
 print(f"\nИТОГО: {OK} ok, {FAIL} fail")
 sys.exit(1 if FAIL else 0)
