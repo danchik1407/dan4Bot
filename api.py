@@ -91,7 +91,7 @@ async def _http_json(url, method: str = "GET", params=None, payload=None, timeou
 
 
 # Номер сборки: по нему из /api/health видно, что на сервисе НЕ старый код.
-API_BUILD = "2026-12-17-task134-road-mobile-smooth"
+API_BUILD = "2026-12-17-task135-caps-rates-fwheel-pocket-cd"
 
 # Момент старта процесса. По нему видно, что сервис только что «проснулся»:
 # Render на бесплатном тарифе усыпляет Web Service через 15 минут без входящих
@@ -789,6 +789,38 @@ def set_love_cooldown_enabled(enabled: bool = True) -> bool:
                          str(int(love_cooldown_seconds())) if want else "off")
     except Exception:  # noqa: BLE001
         pass
+    _game_settings_cache.update({"at": 0.0, "values": {}})
+    return bool(ok)
+
+
+# Задача 135: админ может включать и выключать суточный КД на Колесо Фортуны
+# (халявную рулетку) кнопкой в админ-панели. По умолчанию — ВКЛЮЧЁН (1 раз/день).
+FWHEEL_COOLDOWN_SETTING_KEY = "fwheel_cooldown_enabled"
+_FWHEEL_COOLDOWN_CACHE = {"value": True, "at": 0.0}
+FWHEEL_COOLDOWN_CACHE_TTL = 10.0
+
+
+def fwheel_cooldown_enabled() -> bool:
+    """Включён ли суточный КД на бесплатное Колесо Фортуны? По умолчанию True."""
+    now = time.time()
+    if (now - float(_FWHEEL_COOLDOWN_CACHE.get("at") or 0)) < FWHEEL_COOLDOWN_CACHE_TTL:
+        return bool(_FWHEEL_COOLDOWN_CACHE.get("value", True))
+    value = True
+    try:
+        raw = _load_game_settings().get(FWHEEL_COOLDOWN_SETTING_KEY)
+        if raw is not None and str(raw).strip() != "":
+            value = str(raw).strip().lower() not in ("0", "false", "no", "off", "выкл")
+    except Exception:  # noqa: BLE001
+        value = bool(_FWHEEL_COOLDOWN_CACHE.get("value", True))
+    _FWHEEL_COOLDOWN_CACHE.update({"value": value, "at": now})
+    return value
+
+
+def set_fwheel_cooldown_enabled(enabled: bool = True) -> bool:
+    """Переключить КД Колеса Фортуны (`True` = 1 раз в день, `False` = без КД)."""
+    want = bool(enabled)
+    ok = game_setting_set(FWHEEL_COOLDOWN_SETTING_KEY, "1" if want else "0")
+    _FWHEEL_COOLDOWN_CACHE.update({"value": want, "at": time.time()})
     _game_settings_cache.update({"at": 0.0, "values": {}})
     return bool(ok)
 
@@ -2504,11 +2536,13 @@ def _user_payload(row, is_admin, user_id=None):
     # остаётся: если отметки нет — ставим её сейчас и больше не двигаем
     # (см. _app_first_seen_mark), поэтому счётчик растёт, а не сбрасывается.
     days_start = app_first_seen
+    inv_parsed = parse_inventory(row.get("inventory"))
     return {
         "ok": True,
         "coins": _safe_int(row.get("coins"), 0),
         "keys": _safe_int(row.get("keys"), 0),
-        "inventory": parse_inventory(row.get("inventory")),
+        "inventory": inv_parsed,
+        "fwheel_claims": fortune_wheel.parse_coin_claims(inv_parsed),
         "last_chest": _safe_int(row.get("last_chest"), 0),
         "is_admin": is_admin,
         # Техработы: приложение показывает экран-заглушку всем, у кого нет доступа.
@@ -8961,6 +8995,8 @@ async def admin_game_settings(data: UserAuth):
         "love_cooldown_full_seconds": love_cooldown_seconds(),
         "love_cooldown_note": ("5 часов на все РП-команды" if love_cooldown_enabled()
                                else "без ожидания"),
+        # Задача 135: включён ли суточный КД на бесплатное Колесо Фортуны.
+        "fwheel_cooldown_enabled": fwheel_cooldown_enabled(),
         # Задача 89: какое оформление сейчас включено для игроков.
         "theme": app_theme(),
     }
@@ -9080,6 +9116,29 @@ async def admin_set_love_cooldown(data: AdminLoveCooldownRequest):
             "message": ("✅ КД включён: одно РП-действие в 5 часов на все команды."
                         if state else
                         "✅ КД выключен: РП-команды работают без ожидания.")}
+
+
+@app.post("/api/admin/set_fwheel_cooldown")
+async def admin_set_fwheel_cooldown(data: AdminLoveCooldownRequest):
+    """Кнопка в админке: включить/выключить КД на вращение Колеса Фортуны."""
+    admin_id = _require_admin_api(data.initData)
+    want = bool(data.enabled)
+    if not set_fwheel_cooldown_enabled(want):
+        raise HTTPException(status_code=503,
+                            detail="Не удалось сохранить настройку КД колеса — попробуй ещё раз")
+    state = fwheel_cooldown_enabled()
+    logger.warning("КД Колеса Фортуны переключён админом %s: %s",
+                   admin_id, "включён" if state else "выключен")
+    return {
+        "ok": True,
+        "enabled": state,
+        "fwheel_cooldown_enabled": state,
+        "message": (
+            "✅ КД на Колесо Фортуны включён: 1 бесплатная прокрутка в сутки."
+            if state else
+            "✅ КД на Колесо Фортуны выключен: можно крутить без ограничения!"
+        ),
+    }
 
 
 @app.post("/api/admin/give_coins")
@@ -10318,6 +10377,49 @@ class FWheelRefBindRequest(BaseModel):
     ref_code: str
 
 
+class FWheelClaimCoinRequest(BaseModel):
+    initData: str
+    claim_id: str
+
+
+_FWHEEL_USER_LOCKS: dict[int, threading.Lock] = {}
+
+
+def _fwheel_user_lock(user_id: int) -> threading.Lock:
+    uid = int(user_id)
+    with _FWHEEL_LOCK:
+        lock = _FWHEEL_USER_LOCKS.get(uid)
+        if lock is None:
+            lock = threading.Lock()
+            _FWHEEL_USER_LOCKS[uid] = lock
+        return lock
+
+
+def _fwheel_bump_stats(user_id: int, username: str, first_name: str,
+                       coins_add: int = 0, bears_add: int = 0, hearts_add: int = 0) -> None:
+    """Обновить агрегат участника в fwheel_user_stats для онлайн-лидерборда."""
+    uid = int(user_id)
+    try:
+        res = (supabase.table("fwheel_user_stats")
+               .select("spins_total, coins_won, bears_won, hearts_won")
+               .eq("user_id", uid)
+               .limit(1)
+               .execute())
+        cur = (res.data or [{}])[0] if res.data else {}
+        supabase.table("fwheel_user_stats").upsert({
+            "user_id": uid,
+            "username": str(username or "").lstrip("@"),
+            "first_name": str(first_name or "").strip(),
+            "spins_total": int(cur.get("spins_total") or 0) + 1,
+            "coins_won": int(cur.get("coins_won") or 0) + max(0, int(coins_add or 0)),
+            "bears_won": int(cur.get("bears_won") or 0) + max(0, int(bears_add or 0)),
+            "hearts_won": int(cur.get("hearts_won") or 0) + max(0, int(hearts_add or 0)),
+            "last_spin_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        }, on_conflict="user_id").execute()
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("fwheel_user_stats upsert skipped: %s", exc)
+
+
 def _fwheel_bot_started_db(user_id: int) -> bool:
     if int(user_id) in _FWHEEL_BOT_STARTED:
         return True
@@ -10505,15 +10607,16 @@ async def fwheel_state(data: FWheelStateRequest):
     day_str = fortune_wheel.wheel_day()
 
     bot_started = await _fwheel_check_live_bot_session(uid)
+    cooldown_on = fwheel_cooldown_enabled()
     daily_used = await asyncio.to_thread(_fwheel_daily_used_today, uid, day_str)
     normal_spins, gold_spins = await asyncio.to_thread(_fwheel_read_user_bonus, uid)
     today_spins = await asyncio.to_thread(_fwheel_today_count, day_str)
     my_stats = await asyncio.to_thread(_fwheel_my_stats, uid)
     bot_username = await _resolve_bot_username()
 
-    daily_available = not daily_used
+    daily_available = (not daily_used) if cooldown_on else True
     total_available = (1 if daily_available else 0) + normal_spins + gold_spins
-    disabled = game_flags.is_disabled(supabase, "fwheel") and not is_admin_id(uid, ADMIN_IDS)
+    disabled = game_flags.closed(supabase, "fwheel") and not is_admin_id(uid, ADMIN_IDS)
     next_mode = "gold" if gold_spins > 0 else ("daily" if daily_available else ("bonus" if normal_spins > 0 else None))
 
     is_banned = False
@@ -10529,6 +10632,7 @@ async def fwheel_state(data: FWheelStateRequest):
         "bot_start_url": f"https://t.me/{bot_username}?start=fwheel_open",
         "ref_link": f"https://t.me/{bot_username}?start=fwheel_{uid}",
         "day": day_str,
+        "cooldown_enabled": cooldown_on,
         "daily_available": daily_available,
         "normal_spins": normal_spins,
         "gold_spins": gold_spins,
@@ -10582,118 +10686,120 @@ async def fwheel_spin(data: FWheelSpinRequest):
                 _FWHEEL_LAST_SPIN.pop(k, None)
 
     day_str = fortune_wheel.wheel_day()
-    daily_used = await asyncio.to_thread(_fwheel_daily_used_today, uid, day_str)
-    normal_spins, gold_spins = await asyncio.to_thread(_fwheel_read_user_bonus, uid)
-
-    if gold_spins > 0:
-        source = "gold"
-    elif not daily_used:
-        source = "daily"
-    elif normal_spins > 0:
-        source = "bonus"
-    else:
-        raise HTTPException(
-            status_code=400,
-            detail="На сегодня прокрутки закончились. Новое колесо откроется в 00:00 (МСК)",
-        )
-
-    sector = fortune_wheel.roll_sector(gold=(source == "gold"))
-    title = fortune_wheel.prize_title(sector)
     uname = str(user.get("username") or "").lstrip("@")
     fname = str(user.get("first_name") or "").strip()
+    cooldown_on = fwheel_cooldown_enabled()
 
-    # Убедимся, что пользователь есть в таблице users.
-    row = await asyncio.to_thread(_db_user, uid_str)
-    if row is None:
-        raise HTTPException(status_code=404, detail="Профиль не найден — сначала открой игру")
+    def _do_spin_sync():
+        with _fwheel_user_lock(uid):
+            daily_used = _fwheel_daily_used_today(uid, day_str)
+            normal_spins, gold_spins = _fwheel_read_user_bonus(uid)
 
-    rpc_ok = False
-    new_coins = int(row.get("coins") or 0)
-    new_inventory = parse_inventory(row.get("inventory"))
-    replayed = False
+            consume_bonus = None
+            if gold_spins > 0:
+                source = "gold"
+                consume_bonus = "gold"
+            elif not daily_used:
+                source = "daily"
+            elif not cooldown_on:
+                # КД выключен админом: крутить можно без лимита.
+                # В fwheel_spins пишем source='bonus', не трогая normal_spins,
+                # чтобы не нарушать уникальный индекс fwheel_spins_one_daily_idx.
+                source = "bonus"
+            elif normal_spins > 0:
+                source = "bonus"
+                consume_bonus = "normal"
+            else:
+                return {"error": (400, "На сегодня прокрутки закончились. Новое колесо откроется в 00:00 (МСК)")}
 
-    def _run_rpc():
-        return supabase.rpc("fwheel_spin_tx", {
-            "p_user_id": uid,
-            "p_username": uname,
-            "p_first_name": fname,
-            "p_spin_date": day_str,
-            "p_source": source,
-            "p_sector_index": int(sector["index"]),
-            "p_prize_kind": str(sector["kind"]),
-            "p_prize_item": sector.get("item_id"),
-            "p_prize_amount": int(sector.get("amount") or 0),
-            "p_prize_title": title,
-            "p_request_id": req_id,
-        }).execute()
+            row = _db_user(uid_str)
+            if row is None:
+                return {"error": (404, "Профиль не найден — сначала открой игру")}
 
-    try:
-        rpc_res = await asyncio.to_thread(_run_rpc)
-        rows = rpc_res.data if isinstance(rpc_res.data, list) else ([rpc_res.data] if rpc_res.data else [])
-        if rows:
-            tx = rows[0]
-            if not tx.get("ok"):
-                err_code = str(tx.get("code") or "")
-                if err_code in ("DAILY_USED", "NO_BONUS_SPIN", "NO_GOLD_SPIN"):
-                    raise HTTPException(
-                        status_code=400,
-                        detail="На сегодня прокрутки закончились. Новое колесо откроется в 00:00 (МСК)",
-                    )
-                raise HTTPException(status_code=400, detail=f"Не удалось прокрутить колесо ({err_code})")
-            rpc_ok = True
-            replayed = (tx.get("code") == "replayed")
-            new_coins = int(tx.get("coins") if tx.get("coins") is not None else new_coins)
-            normal_spins = int(tx.get("normal_spins") or 0)
-            gold_spins = int(tx.get("gold_spins") or 0)
-            sector = dict(fortune_wheel.SECTORS[int(tx.get("sector_index") or 0)])
-            source = str(tx.get("source") or source)
-            title = str(tx.get("prize_title") or fortune_wheel.prize_title(sector))
-            if sector["kind"] == "gift" and sector.get("item_id") and not replayed:
-                new_inventory.append(sector["item_id"])
-    except HTTPException:
-        raise
-    except Exception as exc:  # noqa: BLE001 — fallback если миграция ещё не применена
-        logger.warning("fwheel_spin_tx RPC unavailable, using fallback: %s", exc)
+            sector = fortune_wheel.roll_sector(gold=(source == "gold"))
+            title = fortune_wheel.prize_title(sector)
+            new_coins = int(row.get("coins") or 0)
+            new_inventory = parse_inventory(row.get("inventory"))
+            claim_obj = None
 
-    if not rpc_ok:
-        # Fallback без RPC: начисляем награду и пишем в таблицы напрямую.
-        if source == "gold":
-            gold_spins = max(0, gold_spins - 1)
-        elif source == "bonus":
-            normal_spins = max(0, normal_spins - 1)
-        if sector["kind"] == "coins":
-            new_coins = new_coins + int(sector.get("amount") or 0)
-            if not _db_update_user(uid_str, coins=new_coins):
-                raise HTTPException(status_code=500, detail="Не удалось начислить приз")
-        elif sector["kind"] == "gift" and sector.get("item_id"):
-            new_inventory.append(sector["item_id"])
-            if not _db_update_user(uid_str, inventory=json.dumps(new_inventory, ensure_ascii=False)):
-                raise HTTPException(status_code=500, detail="Не удалось начислить приз")
-        try:
-            await asyncio.to_thread(lambda: supabase.table("fwheel_bonus_spins").upsert({
-                "user_id": uid, "normal_spins": normal_spins, "gold_spins": gold_spins,
-                "updated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-            }, on_conflict="user_id").execute())
-        except Exception:
-            pass
-        try:
-            await asyncio.to_thread(lambda: supabase.table("fwheel_spins").insert({
-                "user_id": uid, "spin_date": day_str, "source": source,
-                "sector_index": int(sector["index"]), "prize_kind": sector["kind"],
-                "prize_item": sector.get("item_id"), "prize_amount": int(sector.get("amount") or 0),
-                "prize_title": title, "request_id": req_id,
-            }).execute())
-        except Exception:
-            pass
+            if consume_bonus == "gold":
+                gold_spins = max(0, gold_spins - 1)
+            elif consume_bonus == "normal":
+                normal_spins = max(0, normal_spins - 1)
 
-    if not replayed and sector["kind"] == "gift" and sector.get("item_id"):
+            if sector["kind"] == "coins":
+                # Задача 135: выигранные коины НЕ начисляются сразу на баланс —
+                # каждый выигрыш отдельным пунктом падает в Карман с кнопкой «Забрать».
+                token, claim_obj = fortune_wheel.make_coin_claim_token(int(sector.get("amount") or 0))
+                new_inventory.append(token)
+                if not _db_update_user(uid_str, inventory=json.dumps(new_inventory, ensure_ascii=False)):
+                    return {"error": (500, "Не удалось сохранить приз в Карман")}
+            elif sector["kind"] == "gift" and sector.get("item_id"):
+                # Медведь / Сердце сразу попадают в Карман и Профиль.
+                new_inventory.append(str(sector["item_id"]))
+                if not _db_update_user(uid_str, inventory=json.dumps(new_inventory, ensure_ascii=False)):
+                    return {"error": (500, "Не удалось начислить приз")}
+
+            if consume_bonus is not None:
+                try:
+                    supabase.table("fwheel_bonus_spins").upsert({
+                        "user_id": uid, "normal_spins": normal_spins, "gold_spins": gold_spins,
+                        "updated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                    }, on_conflict="user_id").execute()
+                except Exception:
+                    pass
+
+            try:
+                supabase.table("fwheel_spins").insert({
+                    "user_id": uid, "spin_date": day_str, "source": source,
+                    "sector_index": int(sector["index"]), "prize_kind": sector["kind"],
+                    "prize_item": sector.get("item_id"), "prize_amount": int(sector.get("amount") or 0),
+                    "prize_title": title, "request_id": req_id,
+                }).execute()
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("fwheel_spins insert skipped: %s", exc)
+
+            coins_stat = int(sector.get("amount") or 0) if sector["kind"] == "coins" else 0
+            bears_stat = 1 if sector.get("item_id") == fortune_wheel.ITEM_BEAR else 0
+            hearts_stat = 1 if sector.get("item_id") == fortune_wheel.ITEM_HEART else 0
+            _fwheel_bump_stats(uid, uname, fname, coins_stat, bears_stat, hearts_stat)
+
+            daily_avail = True if not cooldown_on else not (source == "daily" or daily_used)
+            return {
+                "sector": sector,
+                "source": source,
+                "title": title,
+                "new_coins": new_coins,
+                "new_inventory": new_inventory,
+                "claim_obj": claim_obj,
+                "normal_spins": normal_spins,
+                "gold_spins": gold_spins,
+                "daily_available": daily_avail,
+                "today_spins": _fwheel_today_count(day_str),
+            }
+
+    outcome = await asyncio.to_thread(_do_spin_sync)
+    if "error" in outcome:
+        code, detail = outcome["error"]
+        raise HTTPException(status_code=code, detail=detail)
+
+    sector = outcome["sector"]
+    source = outcome["source"]
+    title = outcome["title"]
+    new_coins = outcome["new_coins"]
+    new_inventory = outcome["new_inventory"]
+    claim_obj = outcome["claim_obj"]
+    normal_spins = outcome["normal_spins"]
+    gold_spins = outcome["gold_spins"]
+    daily_available = outcome["daily_available"]
+    today_spins = outcome["today_spins"]
+
+    if sector["kind"] == "gift" and sector.get("item_id"):
         asyncio.create_task(_fwheel_notify_admins_gift(
             uid, uname, fname, title, str(sector["item_id"])
         ))
 
-    daily_available = not (source == "daily" or daily_used)
     total_available = (1 if daily_available else 0) + normal_spins + gold_spins
-    today_spins = await asyncio.to_thread(_fwheel_today_count, day_str)
 
     result = {
         "ok": True,
@@ -10713,8 +10819,11 @@ async def fwheel_spin(data: FWheelSpinRequest):
         "prize_item": sector.get("item_id"),
         "prize_amount": int(sector.get("amount") or 0),
         "prize_title": title,
+        "claim": claim_obj,
+        "fwheel_claims": fortune_wheel.parse_coin_claims(new_inventory),
         "new_balance": new_coins,
         "inventory": new_inventory,
+        "cooldown_enabled": cooldown_on,
         "daily_available": daily_available,
         "normal_spins": normal_spins,
         "gold_spins": gold_spins,
@@ -10725,6 +10834,52 @@ async def fwheel_spin(data: FWheelSpinRequest):
     }
     idempotency_store(idem_key, uid, "fwheel_spin", result)
     return result
+
+
+@app.post("/api/fwheel/claim_coin")
+async def fwheel_claim_coin(data: FWheelClaimCoinRequest):
+    """Забрать один отдельный выигрыш коинов из Кармана на баланс игрока."""
+    user = verify_telegram_data(data.initData)
+    if not user:
+        raise HTTPException(status_code=401, detail="Invalid auth data")
+    uid = int(user["id"])
+    uid_str = str(uid)
+    check_ban(uid_str)
+    claim_id = str(data.claim_id or "").strip()
+    if not claim_id:
+        raise HTTPException(status_code=400, detail="Не указан идентификатор выигрыша")
+
+    def _claim_sync():
+        with _fwheel_user_lock(uid):
+            row = _db_user(uid_str)
+            if row is None:
+                return {"error": (404, "Профиль не найден")}
+            inv = parse_inventory(row.get("inventory"))
+            next_inv, claimed = fortune_wheel.pop_coin_claim(inv, claim_id)
+            if claimed is None:
+                return {"error": (409, "Этот выигрыш уже забран")}
+            amount = int(claimed["amount"])
+            new_coins = int(row.get("coins") or 0) + amount
+            if not _db_update_user(
+                uid_str,
+                coins=new_coins,
+                inventory=json.dumps(next_inv, ensure_ascii=False),
+            ):
+                return {"error": (500, "Не удалось зачислить коины — попробуй ещё раз")}
+            return {
+                "ok": True,
+                "claim_id": claimed["id"],
+                "amount": amount,
+                "new_balance": new_coins,
+                "inventory": next_inv,
+                "fwheel_claims": fortune_wheel.parse_coin_claims(next_inv),
+            }
+
+    res = await asyncio.to_thread(_claim_sync)
+    if "error" in res:
+        code, detail = res["error"]
+        raise HTTPException(status_code=code, detail=detail)
+    return res
 
 
 @app.post("/api/fwheel/leaderboard")

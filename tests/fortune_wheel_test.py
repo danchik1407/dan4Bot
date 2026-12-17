@@ -134,5 +134,41 @@ check("wheel_tick" in js_src and "wheel_start" in js_src and "wheel_win_big" in 
 check(".fw-side-line" in css_src and ".fw-chevrons" in css_src and "fwLivePulse" in css_src,
       "анимации синих линий, шевронов и LIVE-пимпочки есть в style.css")
 
+# 7) Задача 135: отдельные незабранные призы в Кармане, квадратики в Профиле, КД рулетки в админке, новые ставки капсул
+t1, c1 = fw.make_coin_claim_token(15, claim_id="c1", created_at=1000)
+t2, c2 = fw.make_coin_claim_token(150, claim_id="c2", created_at=1005)
+t3, c3 = fw.make_coin_claim_token(15, claim_id="c3", created_at=1010)
+inv_sample = ["capsule", t1, "wheel_bear", t2, t3]
+claims_parsed = fw.parse_coin_claims(inv_sample)
+check(len(claims_parsed) == 3, "выигрыши коинов не объединяются (3 отдельных пункта)")
+check([c["id"] for c in claims_parsed] == ["c3", "c2", "c1"], "новые выигрыши идут сверху в Кармане")
+next_inv, popped = fw.pop_coin_claim(inv_sample, "c2")
+check(popped is not None and popped["amount"] == 150, "pop_coin_claim забирает ровно выбранный выигрыш (150)")
+check(len(fw.parse_coin_claims(next_inv)) == 2 and "wheel_bear" in next_inv and "capsule" in next_inv,
+      "остальные выигрыши и предметы в инвентаре сохраняются")
+_, popped_again = fw.pop_coin_claim(next_inv, "c2")
+check(popped_again is None, "повторный забор того же claim_id не проходит")
+
+check("/api/fwheel/claim_coin" in api_src and "/api/admin/set_fwheel_cooldown" in api_src,
+      "эндпоинты /api/fwheel/claim_coin и /api/admin/set_fwheel_cooldown есть в api.py")
+check("game_flags.closed(supabase, \"fwheel\")" in api_src,
+      "в /api/fwheel/state исправлен вызов game_flags.closed")
+check('fwheel-win-close' not in html_src,
+      "в окне выигрыша колеса убрана кнопка «Забрать»")
+check('id="pocket-claims-list"' in html_src and 'id="profile-gifts-section"' in html_src,
+      "в Кармане есть список призов с колеса, а в Профиле — квадратики подарков")
+check('id="admin-fwheelcd-card"' in html_src and 'toggleFwheelCooldown' in js_src,
+      "в админ-панели добавлена кнопка КД на Колесо Фортуны")
+check("скоро будет доступно" in js_src.lower(),
+      "нажатие «Вывести» на подарках в профиле показывает «Скоро будет доступно»")
+check(shop_catalog.PASSIVE_INCOME_RATES == {
+    "capsule": 0.1,
+    "uniq_capsule": 0.25,
+    "ruby": 0.5,
+    "diamond": 1.0,
+    "galactic": 5.0,
+}, "новые почасовые ставки капсул (0.1 / 0.25 / 0.5 / 1 / 5) установлены")
+
 print(f"\nИТОГО: {OK} ok, {FAIL} fail")
 sys.exit(1 if FAIL else 0)
+

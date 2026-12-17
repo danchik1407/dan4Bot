@@ -244,3 +244,78 @@ def parse_ticket_args(raw_args: str) -> dict:
 def leaderboard_score(coins_won: int, bears_won: int = 0, hearts_won: int = 0) -> int:
     """Суммарный рейтинг «по выигранному» для сортировки участников."""
     return int(coins_won or 0) + (int(bears_won or 0) + int(hearts_won or 0)) * GIFT_SCORE_VALUE
+
+
+# ==================== НЕЗАБРАННЫЕ КОИНЫ В КАРМАНЕ ====================
+# Каждый выигрыш коинов с Колеса Фортуны хранится отдельным токеном
+# `fwcoin:<id>:<amount>:<ts>` в users.inventory: призы НЕ объединяются,
+# копятся отдельными строками с зелёной кнопкой «Забрать» в Кармане и
+# работают сразу без ручной миграции базы.
+COIN_CLAIM_PREFIX = "fwcoin:"
+
+
+def make_coin_claim_token(
+    amount: int,
+    claim_id: Optional[str] = None,
+    created_at: Optional[int] = None,
+) -> tuple[str, dict]:
+    """Сформировать токен отдельного незабранного выигрыша коинов."""
+    amt = max(0, int(amount or 0))
+    cid = re.sub(r"[^a-zA-Z0-9_-]", "", str(claim_id or "")) or secrets.token_hex(6)
+    ts = int(created_at if created_at is not None else datetime.datetime.now(datetime.timezone.utc).timestamp())
+    token = f"{COIN_CLAIM_PREFIX}{cid}:{amt}:{ts}"
+    return token, {"id": cid, "amount": amt, "created_at": ts}
+
+
+def parse_coin_claim_token(raw) -> Optional[dict]:
+    """Разобрать один токен `fwcoin:<id>:<amount>:<ts>` → dict или None."""
+    if not isinstance(raw, str) or not raw.startswith(COIN_CLAIM_PREFIX):
+        return None
+    parts = raw[len(COIN_CLAIM_PREFIX):].split(":")
+    if len(parts) < 2:
+        return None
+    cid = parts[0].strip()
+    if not cid:
+        return None
+    try:
+        amt = int(parts[1])
+    except (TypeError, ValueError):
+        return None
+    if amt <= 0:
+        return None
+    ts = 0
+    if len(parts) >= 3:
+        try:
+            ts = int(parts[2])
+        except (TypeError, ValueError):
+            ts = 0
+    return {"id": cid, "amount": amt, "created_at": ts}
+
+
+def parse_coin_claims(inventory) -> list[dict]:
+    """Извлечь все отдельные незабранные выигрыши коинов (новые сверху, без слияния)."""
+    claims: list[dict] = []
+    for entry in (inventory or []):
+        parsed = parse_coin_claim_token(entry)
+        if parsed is not None:
+            claims.append(parsed)
+    claims.reverse()
+    return claims
+
+
+def pop_coin_claim(inventory, claim_id: str) -> tuple[list, Optional[dict]]:
+    """Удалить ровно один незабранный выигрыш по claim_id и вернуть (новый_inv, claim)."""
+    target = str(claim_id or "").strip()
+    if not target:
+        return list(inventory or []), None
+    out: list = []
+    found: Optional[dict] = None
+    for entry in (inventory or []):
+        if found is None:
+            parsed = parse_coin_claim_token(entry)
+            if parsed is not None and parsed["id"] == target:
+                found = parsed
+                continue
+        out.append(entry)
+    return out, found
+

@@ -43,9 +43,11 @@ check("админу не показываются остатки", not ({"malach
 check("в витрине остались только 5 капсул", shop_ids == {
     "capsule", "uniq_capsule", "ruby", "diamond", "galactic"}, sorted(shop_ids))
 check("остались ровно 5 капсул в игре", set(shop.SHOP_ITEMS) == shop_ids, sorted(shop.SHOP_ITEMS))
-check("доход и цена остальных не изменились",
+check("доход и цена капсул соответствуют текущему балансу",
       shop.SHOP_ITEMS["galactic"]["price"] == 10000
-      and shop.PASSIVE_INCOME_RATES["galactic"] == 50.0
+      and shop.PASSIVE_INCOME_RATES == {
+          "capsule": 0.1, "uniq_capsule": 0.25, "ruby": 0.5, "diamond": 1.0, "galactic": 5.0,
+      }
       and shop.SHOP_ITEMS["diamond"]["price"] == 5000)
 
 print("\n— сервер —")

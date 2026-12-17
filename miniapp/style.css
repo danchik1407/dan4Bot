@@ -5427,4 +5427,294 @@ body.road-open #ny-catch-layer { display: none !important; }
     border-radius: 16px;
 }
 
+/* ==================== ЗАДАЧА 135: КАРМАН (ПРИЗЫ С КОЛЕСА) И ПРОФИЛЬ (ПОДАРКИ) ==================== */
+.pocket-claims-wrap[hidden] { display: none !important; }
+.pocket-claims-wrap {
+    margin-top: 14px;
+    margin-bottom: 10px;
+}
+.pocket-claims-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+.pocket-claim-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 11px 13px;
+    border-radius: 14px;
+    background: linear-gradient(135deg, rgba(22, 34, 62, 0.96), rgba(14, 24, 46, 0.96));
+    border: 1px solid rgba(52, 211, 153, 0.32);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+}
+.pocket-claim-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+}
+.pocket-claim-coin {
+    width: 38px;
+    height: 38px;
+    border-radius: 11px;
+    background: radial-gradient(circle at 35% 30%, rgba(251, 191, 36, 0.28), rgba(15, 23, 42, 0.85));
+    border: 1px solid rgba(251, 191, 36, 0.35);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+}
+.pocket-claim-coin img {
+    width: 24px;
+    height: 24px;
+    object-fit: contain;
+}
+.pocket-claim-info {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+.pocket-claim-amount {
+    font-size: 15px;
+    font-weight: 800;
+    color: #f8fafc;
+    line-height: 1.2;
+}
+.pocket-claim-meta {
+    font-size: 11.5px;
+    color: #94a3b8;
+    margin-top: 2px;
+}
+.pocket-claim-btn {
+    flex: 0 0 auto;
+    padding: 9px 16px;
+    border: none;
+    border-radius: 11px;
+    background: linear-gradient(135deg, #16a34a 0%, #22c55e 55%, #10b981 100%);
+    color: #ffffff;
+    font-size: 13px;
+    font-weight: 800;
+    letter-spacing: 0.2px;
+    cursor: pointer;
+    box-shadow: 0 4px 12px rgba(34, 197, 94, 0.38);
+    transition: transform 0.14s ease, filter 0.14s ease, opacity 0.14s ease;
+}
+.pocket-claim-btn:active {
+    transform: scale(0.95);
+    filter: brightness(0.95);
+}
+.pocket-claim-btn:disabled {
+    opacity: 0.6;
+    cursor: default;
+}
+
+/* --- Квадратики подарков в Профиле (Мишка + Сердце) --- */
+.profile-gifts-section {
+    margin-top: 18px;
+    text-align: left;
+}
+.profile-gifts-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    margin-bottom: 10px;
+}
+.profile-gifts-head h3 {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 800;
+    color: #f1f5f9;
+}
+.profile-gifts-sub {
+    font-size: 11.5px;
+    color: #94a3b8;
+    font-weight: 600;
+}
+.profile-gifts-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+}
+.profile-gift-tile {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: space-between;
+    aspect-ratio: 1 / 1;
+    padding: 12px 10px 10px;
+    border-radius: 18px;
+    background: linear-gradient(155deg, rgba(26, 36, 68, 0.92), rgba(13, 19, 38, 0.96));
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    overflow: hidden;
+    box-shadow: 0 8px 20px rgba(0, 0, 0, 0.28);
+}
+.profile-gift-tile.is-bear {
+    background: radial-gradient(circle at 50% 35%, rgba(251, 191, 36, 0.18), transparent 65%),
+                linear-gradient(155deg, rgba(35, 29, 52, 0.96), rgba(14, 19, 36, 0.98));
+    border-color: rgba(251, 191, 36, 0.34);
+}
+.profile-gift-tile.is-heart {
+    background: radial-gradient(circle at 50% 35%, rgba(244, 63, 94, 0.2), transparent 65%),
+                linear-gradient(155deg, rgba(44, 21, 44, 0.96), rgba(14, 19, 36, 0.98));
+    border-color: rgba(244, 63, 94, 0.34);
+}
+.profile-gift-tile.has-items.is-bear {
+    border-color: rgba(251, 191, 36, 0.65);
+    box-shadow: 0 8px 22px rgba(245, 158, 11, 0.22);
+}
+.profile-gift-tile.has-items.is-heart {
+    border-color: rgba(244, 63, 94, 0.65);
+    box-shadow: 0 8px 22px rgba(244, 63, 94, 0.22);
+}
+.profile-gift-count {
+    position: absolute;
+    top: 9px;
+    right: 9px;
+    z-index: 2;
+    min-width: 24px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    text-align: center;
+    font-size: 11.5px;
+    font-weight: 800;
+    color: #cbd5e1;
+    background: rgba(15, 23, 42, 0.8);
+    border: 1px solid rgba(148, 163, 184, 0.3);
+}
+.profile-gift-tile.has-items .profile-gift-count {
+    background: linear-gradient(135deg, #f59e0b, #fbbf24);
+    color: #1c1002;
+    border-color: rgba(254, 240, 138, 0.7);
+}
+.profile-gift-tile.has-items.is-heart .profile-gift-count {
+    background: linear-gradient(135deg, #e11d48, #fb7185);
+    color: #ffffff;
+    border-color: rgba(255, 228, 230, 0.7);
+}
+.profile-gift-stage {
+    position: relative;
+    width: 78px;
+    height: 78px;
+    margin-top: 6px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+.tg-gift-glow {
+    position: absolute;
+    inset: 4px;
+    border-radius: 50%;
+    filter: blur(12px);
+    opacity: 0.55;
+    pointer-events: none;
+}
+.profile-gift-tile.is-bear .tg-gift-glow {
+    background: radial-gradient(circle, rgba(251, 191, 36, 0.55), transparent 70%);
+}
+.profile-gift-tile.is-heart .tg-gift-glow {
+    background: radial-gradient(circle, rgba(244, 63, 94, 0.6), transparent 70%);
+}
+.tg-gift-img {
+    position: relative;
+    z-index: 1;
+    width: 68px;
+    height: 68px;
+    object-fit: contain;
+    user-select: none;
+    pointer-events: none;
+}
+.profile-gift-name {
+    font-size: 13px;
+    font-weight: 800;
+    color: #f8fafc;
+    margin-top: 2px;
+}
+.profile-gift-withdraw-btn {
+    width: 100%;
+    padding: 7px 10px;
+    margin-top: 4px;
+    border-radius: 10px;
+    border: 1px solid rgba(148, 163, 184, 0.28);
+    background: rgba(255, 255, 255, 0.08);
+    color: #e2e8f0;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: transform 0.14s ease, background 0.14s ease;
+}
+.profile-gift-withdraw-btn:active {
+    transform: scale(0.96);
+    background: rgba(255, 255, 255, 0.14);
+}
+
+/* --- Анимации подарков в стиле Telegram (Мишка с сердцем и Сердце) --- */
+.tg-bear-anim {
+    transform-origin: 50% 82%;
+    animation: tgBearCuddle 2.6s ease-in-out infinite;
+    will-change: transform;
+}
+@keyframes tgBearCuddle {
+    0%, 100% { transform: translateY(0) rotate(-3deg) scale(1, 1); }
+    22% { transform: translateY(-4px) rotate(3.5deg) scale(1.04, 0.97); }
+    46% { transform: translateY(0) rotate(-2deg) scale(0.98, 1.03); }
+    70% { transform: translateY(-5px) rotate(4deg) scale(1.05, 0.98); }
+}
+
+.tg-heart-anim {
+    transform-origin: 50% 54%;
+    animation: tgHeartBeat 1.55s ease-in-out infinite;
+    will-change: transform;
+}
+@keyframes tgHeartBeat {
+    0%, 100% { transform: scale(1) rotate(0deg); }
+    14% { transform: scale(1.13) rotate(-3deg); }
+    28% { transform: scale(0.98) rotate(1deg); }
+    42% { transform: scale(1.09) rotate(3deg); }
+    60% { transform: scale(1) rotate(0deg); }
+}
+
+/* Плавающие сердечки вокруг мишки */
+.tg-float-heart {
+    position: absolute;
+    z-index: 2;
+    font-size: 11px;
+    pointer-events: none;
+    opacity: 0;
+    animation: tgFloatHeart 2.8s ease-in-out infinite;
+}
+.tg-float-heart.h1 { left: 4px; top: 14px; animation-delay: 0s; }
+.tg-float-heart.h2 { right: 4px; top: 10px; font-size: 10px; animation-delay: 1.4s; }
+@keyframes tgFloatHeart {
+    0% { opacity: 0; transform: translateY(10px) scale(0.6); }
+    25% { opacity: 0.95; transform: translateY(-2px) scale(1); }
+    75% { opacity: 0.85; transform: translateY(-14px) scale(1.05); }
+    100% { opacity: 0; transform: translateY(-22px) scale(0.75); }
+}
+
+/* Искры вокруг сердца */
+.tg-spark {
+    position: absolute;
+    z-index: 2;
+    font-size: 11px;
+    color: #fda4af;
+    pointer-events: none;
+    animation: tgSparkTwinkle 2.1s ease-in-out infinite;
+}
+.tg-spark.s1 { left: 6px; top: 12px; animation-delay: 0.2s; }
+.tg-spark.s2 { right: 6px; bottom: 14px; color: #fde047; animation-delay: 1.1s; }
+@keyframes tgSparkTwinkle {
+    0%, 100% { opacity: 0.2; transform: scale(0.7) rotate(0deg); }
+    50% { opacity: 1; transform: scale(1.15) rotate(22deg); }
+}
+
+/* В кармане подарки (Мишка/Сердце) выглядят аккуратно и без кнопки вывода */
+.inv-item.is-gift-item {
+    border-color: rgba(251, 191, 36, 0.35);
+    background: linear-gradient(155deg, rgba(30, 26, 50, 0.92), rgba(16, 22, 42, 0.95));
+}
+
+
 

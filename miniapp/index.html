@@ -12,7 +12,7 @@
     <meta http-equiv="Pragma" content="no-cache">
     <meta http-equiv="Expires" content="0">
     <title>AURA GAME</title>
-    <link rel="stylesheet" href="style.css?v=aura-134">
+    <link rel="stylesheet" href="style.css?v=aura-135">
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
 </head>
 <body>
@@ -471,6 +471,12 @@
                 Лови снежинки в приложении — они летят сверху. Это просто коллекция:
                 их нельзя передать, обменять или потратить.
             </div>
+            <!-- Задача 135: отдельные незабранные выигрыши коинов с Колеса Фортуны.
+                 Выигрыши не объединяются — каждый идёт отдельной строкой с зелёной кнопкой «Забрать». -->
+            <div class="pocket-claims-wrap" id="pocket-claims-wrap" hidden>
+                <h3 class="pocket-title">🎡 Выигрыши с Колеса</h3>
+                <div class="pocket-claims-list" id="pocket-claims-list"></div>
+            </div>
             <h3 class="pocket-title">🎒 Инвентарь</h3>
             <div class="inventory-grid" id="pocket-inventory">
                 <div class="inv-empty">📦 Инвентарь пуст</div>
@@ -509,6 +515,40 @@
                     <div class="stat-box"><span class="stat-icon">🔑</span><span class="stat-value" id="profile-keys">0</span><span class="stat-label">Ключи</span></div>
                     <div class="stat-box"><span class="stat-icon">📅</span><span class="stat-value" id="profile-days">0</span><span class="stat-label">Дней с нами</span></div>
                 </div>
+
+                <!-- Задача 135: квадратики подарков (Мишка и Сердце) с количеством,
+                     анимацией в стиле Telegram-подарков и кнопкой «Вывести» → «Скоро будет доступно». -->
+                <div class="profile-gifts-section" id="profile-gifts-section">
+                    <div class="profile-gifts-head">
+                        <h3>🎁 Подарки</h3>
+                        <span class="profile-gifts-sub">Колесо Фортуны</span>
+                    </div>
+                    <div class="profile-gifts-grid">
+                        <div class="profile-gift-tile is-bear" id="profile-gift-bear">
+                            <span class="profile-gift-count" id="profile-bear-count">0</span>
+                            <div class="profile-gift-stage">
+                                <span class="tg-gift-glow"></span>
+                                <span class="tg-float-heart h1" aria-hidden="true">💗</span>
+                                <span class="tg-float-heart h2" aria-hidden="true">❤️</span>
+                                <img class="tg-gift-img tg-bear-anim" src="prize_bear.png?v=aura-135" alt="Мишка" draggable="false">
+                            </div>
+                            <div class="profile-gift-name">Мишка</div>
+                            <button type="button" class="profile-gift-withdraw-btn" onclick="profileGiftWithdraw('wheel_bear')">Вывести</button>
+                        </div>
+                        <div class="profile-gift-tile is-heart" id="profile-gift-heart">
+                            <span class="profile-gift-count" id="profile-heart-count">0</span>
+                            <div class="profile-gift-stage">
+                                <span class="tg-gift-glow"></span>
+                                <span class="tg-spark s1" aria-hidden="true">✦</span>
+                                <span class="tg-spark s2" aria-hidden="true">✦</span>
+                                <img class="tg-gift-img tg-heart-anim" src="prize_heart.png?v=aura-135" alt="Сердце" draggable="false">
+                            </div>
+                            <div class="profile-gift-name">Сердце</div>
+                            <button type="button" class="profile-gift-withdraw-btn" onclick="profileGiftWithdraw('wheel_heart')">Вывести</button>
+                        </div>
+                    </div>
+                </div>
+
                 <!-- Задача 106: карточку «Обращение к тебе» (кнопки Она / Он /
                      Не указывать) убрали — их не просили для всех. Пол бот
                      определяет сам по имени/нику, а если не понял — пишет
@@ -649,6 +689,19 @@
                 </div>
                 <button class="extra-btn" id="admin-lovecd-btn" type="button"
                         onclick="toggleLoveCooldown()">Выключить КД</button>
+            </div>
+
+            <!-- Задача 135: кнопка КД на Колесо Фортуны (халявная рулетка). -->
+            <div class="profile-extra admin-maint-card admin-fwheelcd-card" id="admin-fwheelcd-card" hidden>
+                <div class="extra-head">
+                    <span class="extra-title">🎡 КД на Колесо Фортуны</span>
+                    <span class="extra-value" id="admin-fwheelcd-state">включён · 1 раз/день</span>
+                </div>
+                <div class="extra-hint" id="admin-fwheelcd-hint">
+                    1 бесплатная прокрутка в сутки (сброс в 00:00 МСК). Нажми, чтобы выключить КД и разрешить крутить без лимита.
+                </div>
+                <button class="extra-btn" id="admin-fwheelcd-btn" type="button"
+                        onclick="toggleFwheelCooldown()">Выключить КД</button>
             </div>
 
             <!-- Задача 89: переключение оформления всей аппки. Кнопка одна —
@@ -1268,16 +1321,15 @@
         </section>
     </main>
 
-    <!-- Модалка выигрыша Колеса Фортуны + конфетти -->
+    <!-- Модалка выигрыша Колеса Фортуны + конфетти (показывается ~2.3 сек и исчезает сама, без кнопки «Забрать») -->
     <div class="fwheel-win-modal" id="fwheel-win-modal" aria-hidden="true" onclick="fwheelCloseWinModal(event)">
         <div class="fwheel-confetti" id="fwheel-confetti" aria-hidden="true"></div>
-        <div class="fwheel-win-card" onclick="event.stopPropagation()">
+        <div class="fwheel-win-card" onclick="fwheelCloseWinModal()">
             <div class="fwheel-win-glow" aria-hidden="true"></div>
             <div class="fwheel-win-badge" id="fwheel-win-badge">ВЫИГРЫШ</div>
             <div class="fwheel-win-icon" id="fwheel-win-icon">🎉</div>
             <div class="fwheel-win-title" id="fwheel-win-title">+15 коинов</div>
-            <div class="fwheel-win-sub" id="fwheel-win-sub">Начислено на баланс</div>
-            <button type="button" class="action-btn fwheel-win-close" onclick="fwheelCloseWinModal()">Забрать</button>
+            <div class="fwheel-win-sub" id="fwheel-win-sub">Приз добавлен в Карман</div>
         </div>
     </div>
 
@@ -1344,6 +1396,6 @@
          маленькой кнопкой ⚙️ рядом с ником в шапке (см. #admin-gear). -->
     </nav>
 
-    <script src="app.js?v=aura-134" defer></script>
+    <script src="app.js?v=aura-135" defer></script>
 </body>
 </html>

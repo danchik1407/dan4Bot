@@ -39,10 +39,10 @@ PURCHASES_TABLE = "shop_purchases"
 # api (начисление пассивки) и бота (`!аурапрофиль`) — задача 106.
 PASSIVE_INCOME_RATES = {
     "capsule": 0.1,
-    "uniq_capsule": 0.5,
-    "ruby": 5.0,
-    "diamond": 20.0,
-    "galactic": 50.0,
+    "uniq_capsule": 0.25,
+    "ruby": 0.5,
+    "diamond": 1.0,
+    "galactic": 5.0,
 }
 
 SHOP_ITEMS = {

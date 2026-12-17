@@ -270,7 +270,7 @@ let canPlay = false;                 // итоговое решение (пос�
 let maintenanceMessage = '';         // текст с сервера (если он его прислал)
 
 // ================= НОВАЯ ЭКОНОМИКА (задача 25) =================
-let passiveRates = { capsule: 0.1, uniq_capsule: 0.5, ruby: 5, diamond: 20, galactic: 50 };
+let passiveRates = { capsule: 0.1, uniq_capsule: 0.25, ruby: 0.5, diamond: 1, galactic: 5 };
 // Задача 32/91: доход копится всегда (даже когда аппка и Telegram закрыты) и
 // БЕЗ лимитов: потолка в 24 часа и ночной скидки больше нет — час стоит полную
 // ставку. Поле оставлено для совместимости (сервер присылает disabled: true).
@@ -711,6 +711,49 @@ function playSound(type) {
 }
 
 // ================= ОБЩИЕ =================
+let fwheelClaims = [];
+const fwheelClaimBusy = new Set();
+
+const FWHEEL_GIFT_CATALOG = {
+    wheel_bear: {
+        name: 'Мишка',
+        shortName: 'Мишка',
+        emoji: '🐻',
+        inventoryImage: 'prize_bear.png',
+    },
+    wheel_heart: {
+        name: 'Сердце',
+        shortName: 'Сердце',
+        emoji: '❤️',
+        inventoryImage: 'prize_heart.png',
+    },
+};
+
+function parseFwheelClaimsFromInventory(inv) {
+    const out = [];
+    (Array.isArray(inv) ? inv : []).forEach(entry => {
+        if (typeof entry !== 'string' || !entry.startsWith('fwcoin:')) return;
+        const parts = entry.slice(7).split(':');
+        if (parts.length < 2) return;
+        const id = parts[0].trim();
+        const amount = parseInt(parts[1], 10);
+        const created_at = parts.length >= 3 ? (parseInt(parts[2], 10) || 0) : 0;
+        if (id && Number.isFinite(amount) && amount > 0) {
+            out.push({ id, amount, created_at });
+        }
+    });
+    out.reverse();
+    return out;
+}
+
+function syncFwheelClaims(serverClaims, inv) {
+    if (Array.isArray(serverClaims)) {
+        fwheelClaims = serverClaims.filter(c => c && c.id && Number(c.amount) > 0);
+    } else {
+        fwheelClaims = parseFwheelClaimsFromInventory(inv !== undefined ? inv : inventory);
+    }
+}
+
 function updateUI() {
     const shown = balanceKnown ? balance : '…';
     document.getElementById('user-balance').innerText = shown;
@@ -720,13 +763,115 @@ function updateUI() {
     if (daysEl) daysEl.innerText = daysInGame;
     document.querySelectorAll('.game-balance-val').forEach(el => { el.innerText = shown; });
     // Задача 75: инвентарь в профиле больше не рисуем — он в «Кармане».
+    // Задача 135: в профиле показываем квадратики подарков (Мишка и Сердце) с их количеством.
+    renderProfileGifts();
     renderUpgrade();
     updateUpgradeStatsUI();
     renderPocket();
 }
 
+function renderProfileGifts() {
+    const bearCount = inventory.filter(x => x === 'wheel_bear').length;
+    const heartCount = inventory.filter(x => x === 'wheel_heart').length;
+    const bearEl = document.getElementById('profile-bear-count');
+    const heartEl = document.getElementById('profile-heart-count');
+    const bearTile = document.getElementById('profile-gift-bear');
+    const heartTile = document.getElementById('profile-gift-heart');
+    if (bearEl) bearEl.textContent = bearCount > 0 ? `×${bearCount}` : '0';
+    if (heartEl) heartEl.textContent = heartCount > 0 ? `×${heartCount}` : '0';
+    if (bearTile) bearTile.classList.toggle('has-items', bearCount > 0);
+    if (heartTile) heartTile.classList.toggle('has-items', heartCount > 0);
+}
+
+function profileGiftWithdraw(itemId) {
+    if (tg && tg.HapticFeedback) {
+        try { tg.HapticFeedback.impactOccurred('light'); } catch (e) {}
+    }
+    const label = itemId === 'wheel_heart' ? '❤️ Сердце' : '🐻 Мишка';
+    const msg = `${label}: вывод — скоро будет доступно!`;
+    if (tg && typeof tg.showAlert === 'function') {
+        tg.showAlert(msg);
+    } else {
+        fwheelShowToast(msg, 3000);
+    }
+}
+
+function formatClaimTime(ts) {
+    const num = Number(ts) || 0;
+    if (!num) return 'Колесо Фортуны';
+    try {
+        const d = new Date(num * 1000);
+        const hh = String(d.getHours()).padStart(2, '0');
+        const mm = String(d.getMinutes()).padStart(2, '0');
+        return `Колесо Фортуны · ${hh}:${mm}`;
+    } catch (e) {
+        return 'Колесо Фортуны';
+    }
+}
+
+function renderPocketClaims() {
+    const wrap = document.getElementById('pocket-claims-wrap');
+    const list = document.getElementById('pocket-claims-list');
+    if (!wrap || !list) return;
+    const claims = Array.isArray(fwheelClaims) ? fwheelClaims : [];
+    if (!claims.length) {
+        wrap.hidden = true;
+        list.innerHTML = '';
+        return;
+    }
+    wrap.hidden = false;
+    list.innerHTML = claims.map(item => {
+        const cid = escapeHtml(String(item.id || ''));
+        const amt = Math.max(0, Math.round(Number(item.amount) || 0));
+        const busy = fwheelClaimBusy.has(String(item.id || ''));
+        return `
+            <div class="pocket-claim-row" data-claim-id="${cid}">
+                <div class="pocket-claim-left">
+                    <span class="pocket-claim-coin"><img src="${COIN_IMG_SRC}" alt="коин"></span>
+                    <div class="pocket-claim-info">
+                        <span class="pocket-claim-amount">+${formatCoins(amt)} коинов</span>
+                        <span class="pocket-claim-meta">${escapeHtml(formatClaimTime(item.created_at))}</span>
+                    </div>
+                </div>
+                <button type="button" class="pocket-claim-btn" ${busy ? 'disabled' : ''}
+                        onclick="claimFwheelCoin('${cid}')">${busy ? 'Забираем…' : 'Забрать'}</button>
+            </div>
+        `;
+    }).join('');
+}
+
+async function claimFwheelCoin(claimId) {
+    const cid = String(claimId || '').trim();
+    if (!cid || fwheelClaimBusy.has(cid)) return;
+    fwheelClaimBusy.add(cid);
+    renderPocketClaims();
+    try {
+        const data = await apiPost('/api/fwheel/claim_coin', { claim_id: cid }, {
+            fallback: 'Не удалось забрать приз',
+        });
+        if (data && data.ok) {
+            playSound('coin');
+            if (tg && tg.HapticFeedback) {
+                try { tg.HapticFeedback.notificationOccurred('success'); } catch (e) {}
+            }
+            const nb = Number(data.new_balance);
+            if (Number.isFinite(nb)) { balance = nb; balanceKnown = true; }
+            if (Array.isArray(data.inventory)) inventory = data.inventory;
+            syncFwheelClaims(data.fwheel_claims, inventory);
+            updateUI();
+        }
+    } catch (e) {
+        if (tg && typeof tg.showAlert === 'function') {
+            tg.showAlert((e && e.message) || 'Не удалось забрать приз');
+        }
+    } finally {
+        fwheelClaimBusy.delete(cid);
+        renderPocketClaims();
+    }
+}
+
 // ================= КАРМАН (задача 72) =================
-// Один экран с имуществом: баланс, ключи, Love/Unlove и весь инвентарь —
+// Один экран с имуществом: баланс, ключи, Love/Unlove, незабранные призы и инвентарь —
 // ровно то, что бот показывает командой `карман`. Данные только с сервера.
 function renderPocket() {
     const coinsEl = document.getElementById('pocket-coins');
@@ -756,6 +901,7 @@ function renderPocket() {
         const count = Math.max(0, Number(snowflakes) || 0);
         snowEl.innerHTML = `${count} <span class="pocket-snow-icon">❄️</span>`;
     }
+    renderPocketClaims();
     const grid = document.getElementById('pocket-inventory');
     if (grid) grid.innerHTML = inventoryGridHtml();
 }
@@ -764,19 +910,20 @@ function renderPocket() {
 function inventoryGridHtml() {
     const counts = {};
     inventory.forEach(itemId => { counts[itemId] = (counts[itemId] || 0) + 1; });
-    // Задача 109: каталог инвентаря + витрина. Витрина выбрасывает распроданное,
-    // каталог инвентаря — нет; объединение нужно и для старых кэшей, где нового
-    // поля ещё нет (тогда работает ровно как раньше).
-    const catalog = Object.assign({}, SHOP_ITEMS, INVENTORY_ITEMS);
+    // Задача 109: каталог инвентаря + витрина + подарки Колеса (Мишка и Сердце).
+    // В кармане Мишка и Сердце показываются сразу без кнопки вывода.
+    const catalog = Object.assign({}, FWHEEL_GIFT_CATALOG, SHOP_ITEMS, INVENTORY_ITEMS);
     const owned = Object.entries(catalog).filter(([itemId]) => counts[itemId] > 0);
     if (!owned.length) return `<div class="inv-empty">📦 Инвентарь пуст</div>`;
     return owned.map(([itemId, item]) => {
         const art = inventoryImageFor(itemId, item);
+        const isGiftAnim = itemId === 'wheel_bear' || itemId === 'wheel_heart';
+        const imgCls = itemId === 'wheel_bear' ? ' class="tg-bear-anim"' : (itemId === 'wheel_heart' ? ' class="tg-heart-anim"' : '');
         const artHtml = art
-            ? `<div class="inv-art"><img src="${art}" alt="${escapeHtml(item.name)}" loading="lazy"></div>`
+            ? `<div class="inv-art${isGiftAnim ? ' is-tg-gift' : ''}"><img${imgCls} src="${art}" alt="${escapeHtml(item.name)}" loading="lazy"></div>`
             : `<div class="inv-emoji">${item.emoji || '💊'}</div>`;
         return `
-            <div class="inv-item">
+            <div class="inv-item${isGiftAnim ? ' is-gift-item' : ''}">
                 ${artHtml}
                 <span>${escapeHtml(item.shortName || item.name)} x${counts[itemId]}</span>
             </div>
@@ -826,6 +973,7 @@ function applyProfile(data) {
     }
     keys = Number(data.keys) || 0;
     inventory = Array.isArray(data.inventory) ? data.inventory : [];
+    syncFwheelClaims(data.fwheel_claims, inventory);
     lastChestTime = Number(data.last_chest) || 0;
     // Задача 43: «Дней в игре» — это дни с ПЕРВОГО ЗАХОДА В АППКУ.
     daysInGame = Math.max(0, Number(data.days_in_app != null ? data.days_in_app : data.days_in_game) || 0);
@@ -1443,9 +1591,11 @@ async function loadAdminLoveCooldown() {
     try {
         const data = await apiPost('/api/admin/game_settings', { initData: tg.initData });
         renderLoveCooldownCard(data);
+        renderFwheelCooldownCard(data);
     } catch (e) {
         // Не смогли прочитать — карточку не прячем, просто показываем последнее.
         renderLoveCooldownCard(null);
+        renderFwheelCooldownCard(null);
     }
 }
 
@@ -1473,12 +1623,69 @@ async function toggleLoveCooldown() {
     }
 }
 
+// ============ КД КОЛЕСА ФОРТУНЫ: КНОПКА АДМИНА (задача 135) ============
+let fwheelCooldownEnabled = true;
+let fwheelCooldownBusy = false;
+
+function renderFwheelCooldownCard(data) {
+    const card = document.getElementById('admin-fwheelcd-card');
+    if (!card) return;
+    if (!isAdmin) { card.hidden = true; return; }
+    card.hidden = false;
+    if (data && typeof data.fwheel_cooldown_enabled === 'boolean') {
+        fwheelCooldownEnabled = data.fwheel_cooldown_enabled;
+    }
+    const state = document.getElementById('admin-fwheelcd-state');
+    const hint = document.getElementById('admin-fwheelcd-hint');
+    const btn = document.getElementById('admin-fwheelcd-btn');
+    if (state) {
+        state.textContent = fwheelCooldownEnabled ? 'включён · 1 раз/день' : 'выключен · без КД';
+        state.classList.toggle('is-on', !fwheelCooldownEnabled);
+    }
+    if (hint) {
+        hint.textContent = fwheelCooldownEnabled
+            ? '1 бесплатная прокрутка в сутки (сброс в 00:00 МСК). Нажми, чтобы выключить КД и разрешить крутить без лимита.'
+            : 'КД выключен: халявную рулетку можно крутить без ограничения. Нажми, чтобы вернуть КД 1 раз/день.';
+    }
+    if (btn) {
+        btn.hidden = false;
+        btn.disabled = false;
+        btn.textContent = fwheelCooldownEnabled ? 'Выключить КД' : 'Включить КД';
+    }
+}
+
+async function toggleFwheelCooldown() {
+    if (!isAdmin) { tg.showAlert('КД Колеса переключает только админ'); return; }
+    if (fwheelCooldownBusy) return;
+    fwheelCooldownBusy = true;
+    const btn = document.getElementById('admin-fwheelcd-btn');
+    const want = !fwheelCooldownEnabled;
+    if (btn) { btn.disabled = true; btn.textContent = 'Сохраняем…'; }
+    try {
+        const data = await apiPost('/api/admin/set_fwheel_cooldown',
+            { initData: tg.initData, enabled: want });
+        fwheelCooldownEnabled = Boolean(data && data.fwheel_cooldown_enabled);
+        renderFwheelCooldownCard(data);
+        if (typeof fwheelLoadState === 'function') fwheelLoadState(true);
+        tg.showAlert(fwheelCooldownEnabled
+            ? '✅ КД на Колесо Фортуны включён: 1 бесплатная прокрутка в сутки.'
+            : '✅ КД на Колесо Фортуны выключен: можно крутить без лимита!');
+    } catch (e) {
+        tg.showAlert((e && e.message) || 'Не удалось переключить КД колеса');
+        renderFwheelCooldownCard(null);
+    } finally {
+        fwheelCooldownBusy = false;
+        if (btn) btn.disabled = false;
+    }
+}
+
 
 function renderAdminMaintenanceCard(data) {
     const card = document.getElementById('admin-maint-card');
     syncAdminNav();
-    // Задача 79: рядом с техработами — кнопка КД РП (только у админа).
+    // Задача 79/135: рядом с техработами — кнопки КД РП и КД Колеса (только у админа).
     renderLoveCooldownCard(null);
+    renderFwheelCooldownCard(null);
     if (!card) return;
     if (!isAdmin) { card.hidden = true; return; }
     card.hidden = false;
@@ -2334,12 +2541,24 @@ function applyPassivePending(payload) {
     renderPassiveCard();
 }
 
-// Формат накопленного: до 10 коинов показываем с десятыми («3.4»), дальше —
+// Формат почасовой ставки: целые без хвоста («1», «5»), дробные до сотых («0,1», «0,25», «0,5»).
+function formatPassiveRate(rate) {
+    const v = Math.max(0, Number(rate) || 0);
+    if (v <= 0) return '0';
+    if (Math.abs(v - Math.round(v)) < 1e-6) return formatCoins(Math.round(v));
+    const rounded = Math.round(v * 100) / 100;
+    return String(rounded).replace('.', ',');
+}
+
+// Формат накопленного: до 10 коинов показываем с дробной частью (до сотых), дальше —
 // целыми: игроку важна сумма, а не «130.123».
 function formatPassiveAmount(amount) {
     const value = Math.max(0, Number(amount) || 0);
     if (value <= 0) return '0';
-    if (value < 10) return value.toFixed(1).replace(/\.0$/, '');
+    if (value < 10) {
+        const rounded = Math.round(value * 100) / 100;
+        return String(rounded).replace('.', ',');
+    }
     return String(Math.floor(value));
 }
 
@@ -2392,13 +2611,14 @@ function renderPassiveCard() {
     // сервер капал коины.
     const localRate = passiveRateFor();
     const rate = Number(passivePending.rate) > 0 ? Number(passivePending.rate) : localRate;
+    const rateLabel = formatPassiveRate(rate);
     // Монета — наша картинка AG (coin.png), эмодзи больше не используем.
-    rateEl.innerHTML = `${rate.toFixed(1)} ${COIN_IMG} / час`;
+    rateEl.innerHTML = `${rateLabel} ${COIN_IMG} / час`;
     renderPassivePending();
     if (hintEl) {
         // Задача 91: доход идёт 24/7 без лимитов и ночных скидок.
         hintEl.textContent = rate > 0
-            ? `Твой инвентарь приносит ${rate.toFixed(1)} коинов каждый час. Доход копится 24/7, `
+            ? `Твой инвентарь приносит ${rateLabel} коинов каждый час. Доход копится 24/7, `
               + 'даже когда приложение и Telegram закрыты — и за любой офлайн, без потолка.'
             : 'Купи капсулы — они приносят коины каждый час, даже когда аппка закрыта.';
         // «Что мешает забрать» — прямо в подсказке, чтобы кнопка не выглядела сломанной.
@@ -3790,7 +4010,7 @@ async function loadShopItems() {
 function passiveIncomeLabel(itemId) {
     const rate = Number(passiveRates[itemId] || 0);
     if (!(rate > 0)) return '';
-    const value = rate < 1 ? rate.toFixed(1) : formatCoins(Math.round(rate));
+    const value = formatPassiveRate(rate);
     return `<small class="shop-income">приносит ${value} ${COIN_IMG}/час</small>`;
 }
 
@@ -10442,6 +10662,7 @@ const fwheel = {
     botStartUrl: '',
     refLink: '',
     dailyAvailable: true,
+    cooldownEnabled: true,
     normalSpins: 0,
     goldSpins: 0,
     totalSpinsAvailable: 1,
@@ -10455,6 +10676,7 @@ const fwheel = {
     timerId: 0,
     pollId: 0,
     toastTimer: 0,
+    winModalTimer: 0,
     // Мини-колесо на баннере
     miniTimer: 0,
     miniAngle: 0,
@@ -10713,6 +10935,10 @@ function fwheelDefaultNextResetTs() {
 function fwheelUpdateTimerTick() {
     const timerEl = document.getElementById('fwheel-timer');
     if (!timerEl) return;
+    if (fwheel.cooldownEnabled === false) {
+        timerEl.textContent = 'КД выключен · крути без лимита';
+        return;
+    }
     const targetTs = fwheel.nextResetTs || fwheelDefaultNextResetTs();
     const left = Math.max(0, Math.floor(targetTs - Date.now() / 1000));
     timerEl.textContent = `До нового колеса: ${fwheelFormatCountdown(left)}`;
@@ -10759,6 +10985,7 @@ async function fwheelLoadState(silent) {
             fwheel.botStarted = Boolean(data.bot_started);
             fwheel.botStartUrl = String(data.bot_start_url || '');
             fwheel.refLink = String(data.ref_link || '');
+            fwheel.cooldownEnabled = data.cooldown_enabled !== false;
             fwheel.dailyAvailable = Boolean(data.daily_available);
             fwheel.normalSpins = Number(data.normal_spins) || 0;
             fwheel.goldSpins = Number(data.gold_spins) || 0;
@@ -10889,9 +11116,9 @@ function fwheelShowWinModal(data) {
     if (badge) badge.textContent = data.source === 'gold' ? '🌟 ЗОЛОТАЯ ПРОКРУТКА' : (isBig ? '🔥 КРУПНЫЙ ПРИЗ' : '🎉 ВЫИГРЫШ');
     if (icon) {
         if (isGift && data.prize_item === 'wheel_bear') {
-            icon.innerHTML = `<img src="${miniappAsset('prize_bear.png')}" alt="Мишка">`;
+            icon.innerHTML = `<img class="tg-bear-anim" src="${miniappAsset('prize_bear.png')}" alt="Мишка">`;
         } else if (isGift && data.prize_item === 'wheel_heart') {
-            icon.innerHTML = `<img src="${miniappAsset('prize_heart.png')}" alt="Сердце">`;
+            icon.innerHTML = `<img class="tg-heart-anim" src="${miniappAsset('prize_heart.png')}" alt="Сердце">`;
         } else if (isGift) {
             icon.innerHTML = escapeHtml((data.sector && data.sector.emoji) || '🎁');
         } else {
@@ -10905,8 +11132,8 @@ function fwheelShowWinModal(data) {
     }
     if (sub) {
         sub.textContent = isGift
-            ? 'Подарок добавлен в твой Карман — администраторы уже получили заявку на выдачу!'
-            : 'Коины мгновенно зачислены на твой баланс.';
+            ? 'Подарок сразу появился в Кармане и Профиле!'
+            : 'Приз появился в Кармане — забери там!';
     }
 
     fwheelSpawnConfetti(isBig);
@@ -10916,10 +11143,20 @@ function fwheelShowWinModal(data) {
     }
     modal.classList.add('show');
     modal.setAttribute('aria-hidden', 'false');
+    // Показываем результат пару секунд, затем окно исчезает само (без кнопки «Забрать»).
+    if (fwheel.winModalTimer) clearTimeout(fwheel.winModalTimer);
+    fwheel.winModalTimer = setTimeout(() => {
+        fwheel.winModalTimer = 0;
+        fwheelCloseWinModal();
+    }, 2300);
 }
 
 function fwheelCloseWinModal(event) {
     if (event && event.target && event.target.id !== 'fwheel-win-modal') return;
+    if (fwheel.winModalTimer) {
+        clearTimeout(fwheel.winModalTimer);
+        fwheel.winModalTimer = 0;
+    }
     const modal = document.getElementById('fwheel-win-modal');
     const confetti = document.getElementById('fwheel-confetti');
     if (modal) {
@@ -10935,11 +11172,12 @@ async function fwheelSpin() {
         fwheelOpenBotStart();
         return;
     }
-    if (fwheel.totalSpinsAvailable <= 0) {
+    if (fwheel.cooldownEnabled !== false && fwheel.totalSpinsAvailable <= 0) {
         fwheelShowToast('На сегодня прокрутки закончились · Новое колесо в 00:00');
         return;
     }
 
+    fwheelCloseWinModal();
     fwheel.spinning = true;
     fwheelRenderControls();
     playSound('wheel_start');
@@ -10987,6 +11225,7 @@ async function fwheelSpin() {
             if (winSlice) winSlice.classList.add('is-winner');
         }
         fwheel.spinning = false;
+        fwheel.cooldownEnabled = data.cooldown_enabled !== false;
         fwheel.dailyAvailable = Boolean(data.daily_available);
         fwheel.normalSpins = Number(data.normal_spins) || 0;
         fwheel.goldSpins = Number(data.gold_spins) || 0;
@@ -10997,6 +11236,7 @@ async function fwheelSpin() {
         const nb = Number(data.new_balance);
         if (Number.isFinite(nb)) { balance = nb; balanceKnown = true; }
         if (Array.isArray(data.inventory)) inventory = data.inventory;
+        syncFwheelClaims(data.fwheel_claims, inventory);
         updateUI();
         fwheelRenderControls();
         fwheelShowWinModal(data);
