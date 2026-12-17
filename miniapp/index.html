@@ -12,7 +12,7 @@
     <meta http-equiv="Pragma" content="no-cache">
     <meta http-equiv="Expires" content="0">
     <title>AURA GAME</title>
-    <link rel="stylesheet" href="style.css?v=aura-139">
+    <link rel="stylesheet" href="style.css?v=aura-140">
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
 </head>
 <body>
@@ -277,7 +277,7 @@
                     <span class="game-chevron">›</span>
                 </div>
 
-                <div class="game-row game-row-road game-row--road" id="game-card-road" onclick="openRoad()" hidden>
+                <div class="game-row game-row-road game-row--road" id="game-card-road" onclick="openRoad()">
                     <span class="game-casino-badge game-casino-badge--amber">×145</span>
                     <span class="game-thumb game-thumb-road game-thumb-preview" aria-hidden="true">
                         <span class="mp-road" id="mp-road">
@@ -519,15 +519,19 @@
                 Лови снежинки в приложении — они летят сверху. Это просто коллекция:
                 их нельзя передать, обменять или потратить.
             </div>
-            <!-- Задача 135: отдельные незабранные выигрыши коинов с Колеса Фортуны.
-                 Выигрыши не объединяются — каждый идёт отдельной строкой с зелёной кнопкой «Забрать». -->
-            <div class="pocket-claims-wrap" id="pocket-claims-wrap" hidden>
-                <h3 class="pocket-title">🎡 Выигрыши с Колеса</h3>
-                <div class="pocket-claims-list" id="pocket-claims-list"></div>
-            </div>
-            <h3 class="pocket-title">🎒 Инвентарь</h3>
+            <h3 class="pocket-title pocket-title-top">🎒 Инвентарь</h3>
             <div class="inventory-grid" id="pocket-inventory">
                 <div class="inv-empty">📦 Инвентарь пуст</div>
+            </div>
+            <!-- Задача 135/140: отдельные незабранные выигрыши коинов с Колеса Фортуны
+                 + кнопка «Забрать всё» для мгновенного зачисления всех коинов разом. -->
+            <div class="pocket-claims-wrap" id="pocket-claims-wrap" hidden>
+                <div class="pocket-claims-head">
+                    <h3 class="pocket-title">🎡 Выигрыши с Колеса</h3>
+                    <button type="button" class="pocket-claim-all-btn" id="pocket-claim-all-btn"
+                            onclick="claimAllFwheelCoins()" hidden>Забрать всё</button>
+                </div>
+                <div class="pocket-claims-list" id="pocket-claims-list"></div>
             </div>
         </section>
 
@@ -1081,26 +1085,86 @@
             <div id="crash-history-bar" class="crash-history-bar"></div>
 
             <div id="crash-field" class="crash-field">
+                <div class="crash-nebula" aria-hidden="true"></div>
+                <div class="crash-grid" aria-hidden="true"></div>
                 <div id="crash-status" class="crash-status">Ожидание...</div>
                 <div id="crash-multiplier" class="crash-multiplier">x1.00</div>
-                <div id="crash-rocket" class="crash-rocket" style="left: 50px; bottom: 50px;">
-                    <svg class="rocket-svg" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg">
+                <div id="crash-rocket" class="crash-rocket" style="left: 34px; bottom: 38px;">
+                    <svg class="rocket-svg" viewBox="0 0 96 128" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
                         <defs>
-                            <linearGradient id="bodyGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#ffffff"/><stop offset="55%" stop-color="#d9e2ec"/><stop offset="100%" stop-color="#9aa5b1"/></linearGradient>
-                            <linearGradient id="noseGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#ff6b6b"/><stop offset="100%" stop-color="#c0392b"/></linearGradient>
-                            <linearGradient id="finGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#ff8a5c"/><stop offset="100%" stop-color="#c0392b"/></linearGradient>
-                            <radialGradient id="windowGrad" cx="50%" cy="50%" r="50%"><stop offset="0%" stop-color="#8fd6ff"/><stop offset="60%" stop-color="#3aa0ff"/><stop offset="100%" stop-color="#1e5fa8"/></radialGradient>
+                            <linearGradient id="rkBody" x1="0" y1="0" x2="1" y2="0">
+                                <stop offset="0%" stop-color="#c9d7ee"/>
+                                <stop offset="32%" stop-color="#ffffff"/>
+                                <stop offset="68%" stop-color="#dce7f7"/>
+                                <stop offset="100%" stop-color="#7c93b8"/>
+                            </linearGradient>
+                            <linearGradient id="rkNose" x1="0" y1="0" x2="1" y2="1">
+                                <stop offset="0%" stop-color="#ff5e7e"/>
+                                <stop offset="50%" stop-color="#e11d48"/>
+                                <stop offset="100%" stop-color="#881337"/>
+                            </linearGradient>
+                            <linearGradient id="rkFinL" x1="0" y1="0" x2="1" y2="1">
+                                <stop offset="0%" stop-color="#fb7185"/>
+                                <stop offset="55%" stop-color="#e11d48"/>
+                                <stop offset="100%" stop-color="#7f1d1d"/>
+                            </linearGradient>
+                            <linearGradient id="rkFinR" x1="1" y1="0" x2="0" y2="1">
+                                <stop offset="0%" stop-color="#f43f5e"/>
+                                <stop offset="60%" stop-color="#be123c"/>
+                                <stop offset="100%" stop-color="#6b1027"/>
+                            </linearGradient>
+                            <linearGradient id="rkNozzle" x1="0" y1="0" x2="1" y2="0">
+                                <stop offset="0%" stop-color="#334155"/>
+                                <stop offset="45%" stop-color="#94a3b8"/>
+                                <stop offset="100%" stop-color="#1e293b"/>
+                            </linearGradient>
+                            <radialGradient id="rkGlass" cx="38%" cy="32%" r="65%">
+                                <stop offset="0%" stop-color="#e0f7ff"/>
+                                <stop offset="38%" stop-color="#38bdf8"/>
+                                <stop offset="78%" stop-color="#1d4ed8"/>
+                                <stop offset="100%" stop-color="#0f172a"/>
+                            </radialGradient>
+                            <linearGradient id="rkBezel" x1="0" y1="0" x2="1" y2="1">
+                                <stop offset="0%" stop-color="#f8fafc"/>
+                                <stop offset="50%" stop-color="#94a3b8"/>
+                                <stop offset="100%" stop-color="#334155"/>
+                            </linearGradient>
+                            <linearGradient id="rkGlow" x1="0" y1="0" x2="0" y2="1">
+                                <stop offset="0%" stop-color="#38bdf8"/>
+                                <stop offset="100%" stop-color="#818cf8"/>
+                            </linearGradient>
                         </defs>
-                        <path d="M20 40 L10 54 L22 50 Z" fill="url(#finGrad)" stroke="#7a1f12" stroke-width="1"/>
-                        <path d="M44 40 L54 54 L42 50 Z" fill="url(#finGrad)" stroke="#7a1f12" stroke-width="1"/>
-                        <path d="M32 4 C22 12 20 26 20 40 L44 40 C44 26 42 12 32 4 Z" fill="url(#bodyGrad)" stroke="#4a5568" stroke-width="1.2"/>
-                        <path d="M32 4 C27 8 25 12 24 16 L40 16 C39 12 37 8 32 4 Z" fill="url(#noseGrad)"/>
-                        <circle cx="32" cy="24" r="5" fill="url(#windowGrad)" stroke="#0b3a66" stroke-width="1.2"/>
-                        <circle cx="30" cy="22" r="1.6" fill="#ffffff" opacity="0.7"/>
-                        <rect x="22" y="34" width="20" height="2" fill="#c0392b" opacity="0.8"/>
+                        <!-- Левое и правое аэродинамические крылья + боковые ускорители -->
+                        <path d="M27 72 L8 102 C6 105 9 109 13 107 L29 98 Z" fill="url(#rkFinL)" stroke="#4c0519" stroke-width="1.5" stroke-linejoin="round"/>
+                        <path d="M69 72 L88 102 C90 105 87 109 83 107 L67 98 Z" fill="url(#rkFinR)" stroke="#4c0519" stroke-width="1.5" stroke-linejoin="round"/>
+                        <path d="M25 82 L14 101" stroke="#fda4af" stroke-width="1.8" stroke-linecap="round" opacity="0.7"/>
+                        <path d="M71 82 L82 101" stroke="#fda4af" stroke-width="1.5" stroke-linecap="round" opacity="0.5"/>
+                        <!-- Сопло двигателя -->
+                        <path d="M35 98 L61 98 L65 111 C65 113 63 114 61 114 L35 114 C33 114 31 113 31 111 Z" fill="url(#rkNozzle)" stroke="#0f172a" stroke-width="1.5"/>
+                        <ellipse cx="48" cy="113" rx="13" ry="3.2" fill="#38bdf8" opacity="0.85"/>
+                        <ellipse cx="48" cy="113" rx="8" ry="2" fill="#ffffff"/>
+                        <!-- Основной корпус ракеты -->
+                        <path d="M48 6 C32 22 25 46 25 76 L29 99 L67 99 L71 76 C71 46 64 22 48 6 Z" fill="url(#rkBody)" stroke="#334155" stroke-width="1.8" stroke-linejoin="round"/>
+                        <!-- Обтекатель носа -->
+                        <path d="M48 6 C39 15 33 25 30 35 L66 35 C63 25 57 15 48 6 Z" fill="url(#rkNose)"/>
+                        <path d="M46 11 C40 18 36 25 34 33" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" opacity="0.48"/>
+                        <!-- Неоновая полоса и декоративные швы корпуса -->
+                        <path d="M29 36 L67 36" stroke="#38bdf8" stroke-width="2.4" opacity="0.95"/>
+                        <path d="M27 86 L69 86" stroke="#e11d48" stroke-width="3.2"/>
+                        <path d="M28 91 L68 91" stroke="#38bdf8" stroke-width="1.6" opacity="0.85"/>
+                        <!-- Блик на фюзеляже -->
+                        <path d="M36 42 C34 55 34 70 35 82" stroke="#ffffff" stroke-width="3" stroke-linecap="round" opacity="0.55"/>
+                        <!-- Иллюминатор-кабина -->
+                        <circle cx="48" cy="57" r="13.5" fill="url(#rkBezel)" stroke="#1e293b" stroke-width="1.4"/>
+                        <circle cx="48" cy="57" r="10.2" fill="url(#rkGlass)"/>
+                        <ellipse cx="44.2" cy="53" rx="3.8" ry="2.2" transform="rotate(-28 44.2 53)" fill="#ffffff" opacity="0.85"/>
+                        <circle cx="52.5" cy="61.5" r="1.4" fill="#bae6fd" opacity="0.8"/>
+                        <!-- Центральный киль-стабилизатор -->
+                        <path d="M48 76 L45 104 L51 104 Z" fill="url(#rkGlow)" stroke="#1e3a8a" stroke-width="1"/>
                     </svg>
-                    <div id="crash-flame" class="crash-flame"></div>
+                    <div id="crash-flame" class="crash-flame"><span class="crash-flame-core"></span></div>
                     <div class="crash-trail"></div>
+                    <div class="crash-trail crash-trail-2"></div>
                 </div>
                 <div id="crash-explosion" class="crash-explosion"></div>
             </div>
@@ -1410,6 +1474,6 @@
          маленькой кнопкой ⚙️ рядом с ником в шапке (см. #admin-gear). -->
     </nav>
 
-    <script src="app.js?v=aura-139" defer></script>
+    <script src="app.js?v=aura-140" defer></script>
 </body>
 </html>

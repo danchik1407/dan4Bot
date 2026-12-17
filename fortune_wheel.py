@@ -319,3 +319,18 @@ def pop_coin_claim(inventory, claim_id: str) -> tuple[list, Optional[dict]]:
         out.append(entry)
     return out, found
 
+
+def pop_all_coin_claims(inventory) -> tuple[list, list[dict], int]:
+    """Удалить все незабранные выигрыши коинов и вернуть (новый_inv, список_claims, сумма)."""
+    out: list = []
+    claimed: list[dict] = []
+    total = 0
+    for entry in (inventory or []):
+        parsed = parse_coin_claim_token(entry)
+        if parsed is not None:
+            claimed.append(parsed)
+            total += int(parsed.get("amount") or 0)
+        else:
+            out.append(entry)
+    return out, claimed, total
+

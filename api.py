@@ -91,7 +91,7 @@ async def _http_json(url, method: str = "GET", params=None, payload=None, timeou
 
 
 # Номер сборки: по нему из /api/health видно, что на сервисе НЕ старый код.
-API_BUILD = "2026-12-17-task139-balance-format-everywhere"
+API_BUILD = "2026-12-17-task140-pocket-road-mobile-rocket"
 
 # Момент старта процесса. По нему видно, что сервис только что «проснулся»:
 # Render на бесплатном тарифе усыпляет Web Service через 15 минут без входящих
@@ -5160,16 +5160,10 @@ async def mines_cashout(data: MinesCashout):
 #     и игрок вернётся в свой раунд, а не в пустоту;
 #   * один активный раунд на игрока — это уникальный индекс в базе.
 ROAD_TABLE = "road_rounds"
-# Задача 124: игра по умолчанию ТОЛЬКО для админов, и открыть её «случайно»
-# больше нельзя. Раньше это был ROAD_ADMIN_ONLY=0 — и если такая переменная
-# осталась в Render, игра открывалась всем, включая обычных игроков.
-# Теперь наоборот: открыть всем = явно поставить ROAD_OPEN_ALL=1.
-# Старую переменную игнорируем — она больше ничего не включает.
-ROAD_OPEN_ALL = _env_flag("ROAD_OPEN_ALL", False)
+# Задача 140: «Перейди дорогу» открыта и видна всем игрокам по умолчанию.
+# При необходимости вернуть только админам — поставить ROAD_OPEN_ALL=0 в env.
+ROAD_OPEN_ALL = _env_flag("ROAD_OPEN_ALL", True)
 ROAD_ADMIN_ONLY = not ROAD_OPEN_ALL
-if _env_flag("ROAD_ADMIN_ONLY", False):
-    logger.warning("road: ROAD_ADMIN_ONLY устарела и игнорируется — "
-                   "чтобы открыть игру всем, поставьте ROAD_OPEN_ALL=1")
 logger.info("road: игра %s", "открыта всем" if ROAD_OPEN_ALL else "только для админов")
 ROAD_SOON_TEXT = "Игра скоро откроется для всех"
 ROAD_RATE_LIMIT = 0.2           # секунд между действиями одного игрока
@@ -10912,6 +10906,52 @@ async def fwheel_claim_coin(data: FWheelClaimCoinRequest):
             }
 
     res = await asyncio.to_thread(_claim_sync)
+    if "error" in res:
+        code, detail = res["error"]
+        raise HTTPException(status_code=code, detail=detail)
+    return res
+
+
+class FWheelClaimAllRequest(BaseModel):
+    initData: str = ""
+
+
+@app.post("/api/fwheel/claim_all")
+async def fwheel_claim_all(data: FWheelClaimAllRequest):
+    """Забрать сразу все незабранные выигрыши коинов из Кармана на баланс игрока."""
+    user = verify_telegram_data(data.initData)
+    if not user:
+        raise HTTPException(status_code=401, detail="Invalid auth data")
+    uid = int(user["id"])
+    uid_str = str(uid)
+    check_ban(uid_str)
+
+    def _claim_all_sync():
+        with _fwheel_user_lock(uid):
+            row = _db_user(uid_str)
+            if row is None:
+                return {"error": (404, "Профиль не найден")}
+            inv = parse_inventory(row.get("inventory"))
+            next_inv, claimed, total_amount = fortune_wheel.pop_all_coin_claims(inv)
+            if not claimed or total_amount <= 0:
+                return {"error": (409, "Нет незабранных коинов")}
+            new_coins = int(row.get("coins") or 0) + int(total_amount)
+            if not _db_update_user(
+                uid_str,
+                coins=new_coins,
+                inventory=json.dumps(next_inv, ensure_ascii=False),
+            ):
+                return {"error": (500, "Не удалось зачислить коины — попробуй ещё раз")}
+            return {
+                "ok": True,
+                "count": len(claimed),
+                "amount": int(total_amount),
+                "new_balance": new_coins,
+                "inventory": next_inv,
+                "fwheel_claims": [],
+            }
+
+    res = await asyncio.to_thread(_claim_all_sync)
     if "error" in res:
         code, detail = res["error"]
         raise HTTPException(status_code=code, detail=detail)

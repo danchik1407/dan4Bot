@@ -815,21 +815,33 @@ function formatClaimTime(ts) {
     }
 }
 
+let fwheelClaimAllBusy = false;
+
 function renderPocketClaims() {
     const wrap = document.getElementById('pocket-claims-wrap');
     const list = document.getElementById('pocket-claims-list');
+    const allBtn = document.getElementById('pocket-claim-all-btn');
     if (!wrap || !list) return;
     const claims = Array.isArray(fwheelClaims) ? fwheelClaims : [];
     if (!claims.length) {
         wrap.hidden = true;
         list.innerHTML = '';
+        if (allBtn) allBtn.hidden = true;
         return;
     }
     wrap.hidden = false;
+    const totalAmt = claims.reduce((sum, item) => sum + Math.max(0, Math.round(Number(item.amount) || 0)), 0);
+    if (allBtn) {
+        allBtn.hidden = false;
+        allBtn.disabled = fwheelClaimAllBusy || fwheelClaimBusy.size > 0;
+        allBtn.textContent = fwheelClaimAllBusy
+            ? 'Забираем…'
+            : `Забрать всё (+${formatCoins(totalAmt)})`;
+    }
     list.innerHTML = claims.map(item => {
         const cid = escapeHtml(String(item.id || ''));
         const amt = Math.max(0, Math.round(Number(item.amount) || 0));
-        const busy = fwheelClaimBusy.has(String(item.id || ''));
+        const busy = fwheelClaimAllBusy || fwheelClaimBusy.has(String(item.id || ''));
         return `
             <div class="pocket-claim-row" data-claim-id="${cid}">
                 <div class="pocket-claim-left">
@@ -846,9 +858,42 @@ function renderPocketClaims() {
     }).join('');
 }
 
+async function claimAllFwheelCoins() {
+    if (fwheelClaimAllBusy || fwheelClaimBusy.size > 0) return;
+    if (!Array.isArray(fwheelClaims) || !fwheelClaims.length) return;
+    fwheelClaimAllBusy = true;
+    renderPocketClaims();
+    try {
+        const data = await apiPost('/api/fwheel/claim_all', {}, {
+            fallback: 'Не удалось забрать все призы',
+        });
+        if (data && data.ok) {
+            playSound('win');
+            if (tg && tg.HapticFeedback) {
+                try { tg.HapticFeedback.notificationOccurred('success'); } catch (e) {}
+            }
+            const nb = Number(data.new_balance);
+            if (Number.isFinite(nb)) { balance = nb; balanceKnown = true; }
+            if (Array.isArray(data.inventory)) inventory = data.inventory;
+            syncFwheelClaims(data.fwheel_claims || [], inventory);
+            updateUI();
+            if (typeof fwheelShowToast === 'function' && Number(data.amount) > 0) {
+                fwheelShowToast(`✅ Забрано +${formatCoins(Number(data.amount))} коинов!`, 2600);
+            }
+        }
+    } catch (e) {
+        if (tg && typeof tg.showAlert === 'function') {
+            tg.showAlert((e && e.message) || 'Не удалось забрать все призы');
+        }
+    } finally {
+        fwheelClaimAllBusy = false;
+        renderPocketClaims();
+    }
+}
+
 async function claimFwheelCoin(claimId) {
     const cid = String(claimId || '').trim();
-    if (!cid || fwheelClaimBusy.has(cid)) return;
+    if (!cid || fwheelClaimAllBusy || fwheelClaimBusy.has(cid)) return;
     fwheelClaimBusy.add(cid);
     renderPocketClaims();
     try {
@@ -8019,7 +8064,8 @@ function animateFlight() {
         isAnimatingFlight = true;
     }
 
-    const elapsed = (Date.now() / 1000) - flightStartTime;
+    const rawElapsed = (Date.now() / 1000) - (Number(flightStartTime) || (Date.now() / 1000));
+    const elapsed = Math.max(0, Number.isFinite(rawElapsed) ? rawElapsed : 0);
 
     let smoothMult = 1.0;
     if (elapsed <= 2.0) {
@@ -8029,9 +8075,11 @@ function animateFlight() {
         smoothMult = 1.2 + (elapsed - 2.0) * 0.15 + Math.pow(elapsed - 2.0, 1.2) * 0.05;
     }
 
-    if (smoothMult > currentCrashData.multiplier) {
-        smoothMult = currentCrashData.multiplier;
+    const serverMult = Number(currentCrashData.multiplier);
+    if (Number.isFinite(serverMult) && serverMult > 0 && smoothMult > serverMult) {
+        smoothMult = serverMult;
     }
+    if (!Number.isFinite(smoothMult) || smoothMult < 1) smoothMult = 1.0;
 
     if (multEl) {
         multEl.innerText = `x${smoothMult.toFixed(2)}`;
@@ -8046,12 +8094,14 @@ function animateFlight() {
 
     if (field && rocketEl) {
         const w = field.offsetWidth, h = field.offsetHeight;
-        const t = Math.min((smoothMult - 1) / 15, 1);
-        const x = 40 + Math.pow(t, 1.2) * (w - 100);
-        const y = 40 + Math.pow(t, 1.2) * (h - 100);
+        const t = Math.min((smoothMult - 1) / 14, 1);
+        const x = 32 + Math.pow(t, 1.15) * Math.max(40, w - 134);
+        const y = 34 + Math.pow(t, 1.2) * Math.max(40, h - 150);
+        const angle = 44 - t * 12;
         rocketEl.style.transition = 'none';
         rocketEl.style.left = x + 'px';
         rocketEl.style.bottom = y + 'px';
+        rocketEl.style.transform = `rotate(${angle.toFixed(1)}deg)`;
     }
 
     if (isAnimatingFlight) {
@@ -9100,8 +9150,8 @@ const ROAD_IMG = (() => {
 
 const road = {
     mounted: false,        // поле построено
-    available: false,      // игра открыта этому игроку
-    adminOnly: true,
+    available: true,       // игра открыта всем игрокам (задача 140)
+    adminOnly: false,
     isAdmin: false,
     config: [],            // [{id, title, steps, multipliers}]
     maxSteps: 20,
@@ -9480,7 +9530,7 @@ function roadApplyState(data, reqSeq, preserveActive) {
     if (!data || data.ok === false) return;
     road.stateLoaded = true;
     road.available = data.available !== false;
-    road.adminOnly = data.admin_only !== false;
+    road.adminOnly = Boolean(data.admin_only);
     road.isAdmin = Boolean(data.is_admin);
     roadApplyCardState();
     road.maxSteps = roadNumber(data.max_steps) || 20;
@@ -9533,11 +9583,8 @@ function roadIsAdminKnown() {
 }
 
 function roadApplyCardState() {
-    // Задача 125: пока игра закрыта обычному игроку, у него карточки НЕТ вообще.
-    // Задача 128: админу карточка видна ВСЕГДА (даже если /api/road_state не
-    // ответил) — заказчик: «добавь пофикшенную игру, только для админов видную».
-    // Состояние ещё не пришло (сервер молчит) — админу карточку всё равно
-    // показываем; если же сервер прямо сказал «закрыто», прячем у всех.
+    // Задача 140: «Перейди дорогу» видна и доступна всем игрокам (available=true по умолчанию).
+    // Прячем только если сервер явно закрыл доступ (available === false).
     const card = document.getElementById('game-card-road');
     const showForAdmin = !road.stateLoaded && roadIsAdminKnown();
     if (card) card.hidden = !(road.available || showForAdmin);
@@ -9553,6 +9600,7 @@ function roadRenderBalance() {
     const formatted = formatCoins(road.balance);
     const el = document.getElementById('road-balance');
     if (el) el.textContent = formatted;
+    if (!road.balanceLoaded || !roadScreenActive()) return;
     document.querySelectorAll('.game-balance-val').forEach(node => { node.textContent = formatted; });
     const topBal = document.getElementById('user-balance');
     if (topBal) topBal.textContent = formatted;
@@ -9664,6 +9712,7 @@ function roadPreload() {
 function roadLayout() {
     const stage = document.getElementById('road-stage');
     const world = document.getElementById('road-world');
+    const traffic = document.getElementById('road-traffic');
     if (!stage || !world) return;
     const W = stage.clientWidth || 380;
     const H = stage.clientHeight || 420;
@@ -9671,17 +9720,27 @@ function roadLayout() {
     road.stageH = H;
     road.laneW = Math.max(72, Math.round(W * 0.26));
     road.sideW = Math.max(76, Math.round(W * 0.28));
+    const carW = Math.round(road.laneW * 0.66);
+    const carH = Math.round(Math.min(road.laneW * 1.38, carW * 1.9));
     const heroSize = Math.max(54, Math.min(88, Math.round(W * 0.18)));
+    const totalW = road.sideW + Math.max(1, roadStepsFor()) * road.laneW;
     stage.style.setProperty('--lane', road.laneW + 'px');
     stage.style.setProperty('--side', road.sideW + 'px');
-    stage.style.setProperty('--car-w', Math.round(road.laneW * 0.66) + 'px');
+    stage.style.setProperty('--car-w', carW + 'px');
+    stage.style.setProperty('--car-h', carH + 'px');
     stage.style.setProperty('--hero-size', heroSize + 'px');
     stage.style.setProperty('--hatch-y', (ROAD_HATCH_FRACTION * 100) + '%');
+    // Задача 140: на iOS WebKit (Telegram iPhone) abspos flex-контейнер без явной
+    // ширины схлопывался до 78 px, из-за чего #road-traffic обрезал все машины.
+    world.style.width = totalW + 'px';
+    if (traffic) {
+        traffic.style.width = totalW + 'px';
+        traffic.style.height = H + 'px';
+    }
     road.heroY = Math.round(H * ROAD_HATCH_FRACTION);
     roadPlaceHero(road.heroLane, false);
     roadCamera(road.heroLane, false);
     if (road.traffic && road.traffic.length) {
-        const carW = road.laneW * 0.66;
         road.traffic.forEach(car => {
             car.x = roadLaneX(car.lane) - carW / 2;
         });
@@ -9803,10 +9862,20 @@ function roadPickDifficulty(id) {
 }
 
 // --------------------------------------------------------- трафик ----------
+let roadVisBound = false;
+
 function roadStartTraffic() {
     if (road.raf) cancelAnimationFrame(road.raf);
     road.lastTs = 0;
     road.spawnAcc = 0;
+    if (!roadVisBound && typeof document !== 'undefined' && document.addEventListener) {
+        roadVisBound = true;
+        document.addEventListener('visibilitychange', () => {
+            if (!document.hidden && roadScreenActive() && !road.raf) {
+                roadStartTraffic();
+            }
+        });
+    }
     // Сразу выпускаем 2 машины на видимые полосы, чтобы дорога «ожила» мгновенно.
     if (road.traffic.length === 0) {
         const firstVis = Math.max(1, road.heroLane + 1);
@@ -9847,17 +9916,33 @@ function roadClearPassedCars(maxPassedLane) {
     }
 }
 
+const ROAD_CAR_COLORS = ['#ef4444', '#3b82f6', '#94a3b8', '#f59e0b'];
+function roadCarFallbackSvg(color) {
+    return `<svg class="road-car-svg" viewBox="0 0 60 110" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">`
+        + `<rect x="8" y="6" width="44" height="98" rx="14" fill="${color}" stroke="#0f172a" stroke-width="3"/>`
+        + `<rect x="14" y="24" width="32" height="22" rx="6" fill="#0f172a" opacity="0.82"/>`
+        + `<rect x="16" y="54" width="28" height="28" rx="6" fill="#ffffff" opacity="0.16"/>`
+        + `<rect x="14" y="84" width="32" height="10" rx="4" fill="#0f172a" opacity="0.72"/>`
+        + `<rect x="12" y="96" width="11" height="5" rx="2" fill="#fef08a"/>`
+        + `<rect x="37" y="96" width="11" height="5" rx="2" fill="#fef08a"/>`
+        + `</svg>`;
+}
+
 function roadSpawnCar(lane, customSpeed, startY, isCrash) {
     const box = document.getElementById('road-traffic');
     if (!box) return null;
     if (!isCrash && lane <= road.heroLane) return null;
     const laneW = road.laneW || 96;
+    const idx = Math.floor(Math.random() * ROAD_IMG.cars.length);
     const el = document.createElement('div');
     el.className = 'road-car';
     const img = document.createElement('img');
-    img.src = ROAD_IMG.cars[Math.floor(Math.random() * ROAD_IMG.cars.length)];
+    img.src = ROAD_IMG.cars[idx];
     img.alt = '';
     img.draggable = false;
+    img.onerror = () => {
+        if (el.parentNode) el.innerHTML = roadCarFallbackSvg(ROAD_CAR_COLORS[idx % ROAD_CAR_COLORS.length]);
+    };
     el.appendChild(img);
     box.appendChild(el);
     const carW = laneW * 0.66;
