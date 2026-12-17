@@ -11175,39 +11175,43 @@ function fwheelRenderSvg() {
         let iconEl = '';
         if (s.kind === 'gift' && (s.item_id === 'wheel_bear' || s.item_id === 'wheel_heart')) {
             const imgHref = s.item_id === 'wheel_bear' ? miniappAsset('prize_bear.png') : miniappAsset('prize_heart.png');
-            const sz = 24;
+            const sz = 28;
             iconEl = `<image href="${imgHref}" x="${(ix - sz / 2).toFixed(1)}" y="${(iy - sz / 2).toFixed(1)}" `
-                + `width="${sz}" height="${sz}" preserveAspectRatio="xMidYMid meet" `
+                + `width="${sz}" height="${sz}" preserveAspectRatio="xMidYMid meet" filter="url(#fwIconShadow)" `
                 + `transform="rotate(${midAngle.toFixed(2)} ${ix.toFixed(1)} ${iy.toFixed(1)})"/>`;
         } else {
-            const sz = s.amount >= 150 ? 20 : 17;
+            const sz = s.amount >= 150 ? 25 : 22;
             iconEl = `<image href="${COIN_IMG_SRC}" x="${(ix - sz / 2).toFixed(1)}" y="${(iy - sz / 2).toFixed(1)}" `
-                + `width="${sz}" height="${sz}" preserveAspectRatio="xMidYMid meet" `
+                + `width="${sz}" height="${sz}" preserveAspectRatio="xMidYMid meet" filter="url(#fwIconShadow)" `
                 + `transform="rotate(${midAngle.toFixed(2)} ${ix.toFixed(1)} ${iy.toFixed(1)})"/>`;
         }
 
         slicesHtml += `<g class="fw-sector-slice" data-sector="${i}">`
-            + `<path d="${d}" fill="${s.color || '#1e3a5f'}" stroke="${strokeCol}" stroke-width="1.3"/>`
+            + `<path d="${d}" fill="${s.color || '#1e3a5f'}" stroke="${strokeCol}" stroke-width="1.35"/>`
             + iconEl
-            + `<text x="${tx.toFixed(1)}" y="${ty.toFixed(1)}" font-size="${s.kind === 'gift' ? 9.5 : 11.5}" font-weight="900" fill="#ffffff" `
+            + `<text x="${tx.toFixed(1)}" y="${ty.toFixed(1)}" font-size="${s.kind === 'gift' ? 10 : 12}" font-weight="900" fill="#ffffff" `
             + `text-anchor="middle" dominant-baseline="central" transform="rotate(${midAngle.toFixed(2)} ${tx.toFixed(1)} ${ty.toFixed(1)})">${label}</text>`
             + `</g>`;
     }
 
-    // Декоративные LED-лампочки по ободу колеса.
+    // Декоративные LED-лампочки по ободу колеса (переливаются во время вращения).
     let bulbsHtml = '';
     for (let i = 0; i < n; i++) {
         const ang = i * stepDeg - stepDeg / 2;
         const bx = cx + (r + 7) * Math.cos(toRad(ang));
         const by = cy + (r + 7) * Math.sin(toRad(ang));
         const col = i % 2 === 0 ? '#fde047' : '#7dd3fc';
-        bulbsHtml += `<circle cx="${bx.toFixed(1)}" cy="${by.toFixed(1)}" r="3.4" fill="${col}"/>`;
+        const cls = i % 2 === 0 ? 'fw-bulb-a' : 'fw-bulb-b';
+        bulbsHtml += `<circle class="${cls}" cx="${bx.toFixed(1)}" cy="${by.toFixed(1)}" r="3.6" fill="${col}"/>`;
     }
 
     svg.innerHTML = `<defs>`
         + `<radialGradient id="fwHubGrad" cx="50%" cy="40%" r="60%">`
         + `<stop offset="0%" stop-color="#1e3a8a"/><stop offset="100%" stop-color="#071022"/>`
-        + `</radialGradient></defs>`
+        + `</radialGradient>`
+        + `<filter id="fwIconShadow" x="-25%" y="-25%" width="150%" height="150%">`
+        + `<feDropShadow dx="0" dy="1.5" stdDeviation="1.4" flood-color="#000000" flood-opacity="0.6"/>`
+        + `</filter></defs>`
         + `<circle cx="${cx}" cy="${cy}" r="176" fill="#091326" stroke="#38bdf8" stroke-width="2"/>`
         + `<g id="fwheel-rotor" class="fwheel-rotor" style="transform:rotate(${fwheel.angleDeg}deg)">`
         + slicesHtml
@@ -11224,9 +11228,7 @@ function fwheelRenderControls() {
     const btn = document.getElementById('fwheel-spin-btn');
     const label = document.getElementById('fwheel-spin-label');
     const bonusNote = document.getElementById('fwheel-bonus-note');
-    const todayPill = document.getElementById('fwheel-today-pill');
 
-    if (todayPill) todayPill.textContent = `Сегодня прокрутили: ${fwheel.todaySpins}`;
     if (gate) gate.hidden = Boolean(fwheel.botStarted);
 
     if (btn && label) {
@@ -11411,23 +11413,26 @@ function closeFWheel() {
     fwheelRenderBanner();
 }
 
-function fwheelTriggerPointerTick(sectorIdx) {
+function fwheelTriggerPointerTick(sectorIdx, hard) {
     const ptr = document.getElementById('fwheel-pointer');
     if (ptr) {
-        ptr.classList.add('is-tick');
-        setTimeout(() => ptr.classList.remove('is-tick'), 65);
+        const cls = hard ? 'is-tick-hard' : 'is-tick';
+        ptr.classList.remove('is-tick', 'is-tick-hard');
+        void ptr.offsetWidth;
+        ptr.classList.add(cls);
+        setTimeout(() => ptr.classList.remove(cls), hard ? 110 : 62);
     }
     const svg = document.getElementById('fwheel-svg');
     if (svg) {
         const slice = svg.querySelector(`.fw-sector-slice[data-sector="${sectorIdx}"]`);
         if (slice) {
             slice.classList.add('is-flash');
-            setTimeout(() => slice.classList.remove('is-flash'), 110);
+            setTimeout(() => slice.classList.remove('is-flash'), hard ? 160 : 105);
         }
     }
     playSound('wheel_tick');
     if (tg && tg.HapticFeedback) {
-        try { tg.HapticFeedback.impactOccurred('light'); } catch (e) {}
+        try { tg.HapticFeedback.impactOccurred(hard ? 'medium' : 'light'); } catch (e) {}
     }
 }
 
@@ -11478,7 +11483,7 @@ function fwheelShowWinModal(data) {
     }
     if (sub) {
         sub.textContent = isGift
-            ? 'Подарок сразу появился в Кармане и Профиле!'
+            ? 'Подарок сразу появился в Кармане!'
             : 'Приз появился в Кармане — забери там!';
     }
 
@@ -11549,16 +11554,21 @@ async function fwheelSpin() {
     const desiredMod = (360 - (targetIndex * stepDeg)) % 360;
     const currentMod = ((fwheel.angleDeg % 360) + 360) % 360;
     let delta = (desiredMod - currentMod + 360) % 360;
-    if (delta < 30) delta += 360;
-    const fullTurns = 6 + Math.floor(Math.random() * 2); // 6–7 полных оборотов
-    const jitter = (Math.random() - 0.5) * (stepDeg * 0.42);
+    if (delta < 36) delta += 360;
+    // Длинное зрелищное вращение (8.6 сек, 10–12 оборотов): разгон с лёгким замахом →
+    // длинный интригующий доворот по секторам → мягкая фиксация на выигрыше.
+    const fullTurns = 10 + Math.floor(Math.random() * 3);
+    const jitter = (Math.random() - 0.5) * (stepDeg * 0.36);
     const startAngle = fwheel.angleDeg;
-    const targetAngle = startAngle + fullTurns * 360 + delta + jitter;
-    const duration = 5000;
+    const totalDelta = fullTurns * 360 + delta + jitter;
+    const targetAngle = startAngle + totalDelta;
+    const duration = 8600;
     const t0 = performance.now();
 
+    const stage = document.getElementById('fwheel-stage');
     const rotor = document.getElementById('fwheel-rotor');
     const svg = document.getElementById('fwheel-svg');
+    if (stage) stage.classList.add('is-spinning');
     if (svg) svg.querySelectorAll('.fw-sector-slice.is-winner').forEach(el => el.classList.remove('is-winner'));
 
     let lastSectorUnderPtr = -1;
@@ -11566,6 +11576,7 @@ async function fwheelSpin() {
     const finishSpin = () => {
         fwheel.angleDeg = targetAngle;
         if (rotor) rotor.style.transform = `rotate(${fwheel.angleDeg}deg)`;
+        if (stage) stage.classList.remove('is-spinning');
         if (svg) {
             const winSlice = svg.querySelector(`.fw-sector-slice[data-sector="${targetIndex}"]`);
             if (winSlice) winSlice.classList.add('is-winner');
@@ -11576,7 +11587,6 @@ async function fwheelSpin() {
         fwheel.normalSpins = Number(data.normal_spins) || 0;
         fwheel.goldSpins = Number(data.gold_spins) || 0;
         fwheel.totalSpinsAvailable = Number(data.total_spins_available) || 0;
-        fwheel.todaySpins = Number(data.today_spins) || fwheel.todaySpins;
         if (Number(data.next_reset_ts) > 0) fwheel.nextResetTs = Number(data.next_reset_ts);
 
         const nb = Number(data.new_balance);
@@ -11585,24 +11595,41 @@ async function fwheelSpin() {
         syncFwheelClaims(data.fwheel_claims, inventory);
         updateUI();
         fwheelRenderControls();
-        fwheelShowWinModal(data);
         fwheelLoadLeaderboard(true);
+        // Небольшая пауза 420мс, чтобы игрок успел увидеть остановившийся выигрышный сектор.
+        setTimeout(() => fwheelShowWinModal(data), 420);
     };
 
     const tick = (now) => {
         const elapsed = now - t0;
         const p = Math.min(1, elapsed / duration);
-        // Плавное замедление ease-out quartic (быстрый старт → долгий напряжённый доворот).
-        const eased = 1 - Math.pow(1 - p, 4);
-        const cur = startAngle + (targetAngle - startAngle) * eased;
+        let cur;
+        if (p < 0.045) {
+            // Фаза 1: короткий физический «замах» назад (−7°) перед стартом.
+            const w = p / 0.045;
+            cur = startAngle - 7.5 * Math.sin(w * Math.PI);
+        } else if (p < 0.965) {
+            // Фаза 2: мощный бросок и долгое напряжённое замедление (degree 4.7).
+            const u = (p - 0.045) / (0.965 - 0.045);
+            const eased = 1 - Math.pow(1 - u, 4.7);
+            cur = startAngle + (totalDelta + 2.4) * eased;
+        } else {
+            // Фаза 3: лёгкая упругая доводка стрелки в финальную позицию (+2.4° → 0°).
+            const s = (p - 0.965) / 0.035;
+            const settle = 2.4 * (1 - s) * Math.cos(s * Math.PI * 0.5);
+            cur = targetAngle + settle;
+        }
         fwheel.angleDeg = cur;
         if (rotor) rotor.style.transform = `rotate(${cur}deg)`;
 
-        const norm = (((360 - (cur % 360)) % 360) + 360) % 360;
-        const under = Math.floor(((norm + stepDeg / 2) % 360) / stepDeg) % n;
-        if (under !== lastSectorUnderPtr) {
-            lastSectorUnderPtr = under;
-            fwheelTriggerPointerTick(under);
+        if (p >= 0.045) {
+            const norm = (((360 - (cur % 360)) % 360) + 360) % 360;
+            const under = Math.floor(((norm + stepDeg / 2) % 360) / stepDeg) % n;
+            if (under !== lastSectorUnderPtr) {
+                lastSectorUnderPtr = under;
+                // В финальной четверти (медленный докат) стрелка глубже отгибается от каждого штифта.
+                fwheelTriggerPointerTick(under, p > 0.72);
+            }
         }
 
         if (p < 1) {
@@ -11629,30 +11656,43 @@ function fwheelSetSort(sortBy) {
 function fwheelRenderLeaderboard() {
     const list = document.getElementById('fwheel-lb-list');
     const more = document.getElementById('fwheel-lb-more');
-    const todayPill = document.getElementById('fwheel-today-pill');
-    if (todayPill) todayPill.textContent = `Сегодня прокрутили: ${fwheel.todaySpins}`;
     if (!list) return;
 
     if (!fwheel.lbItems.length) {
         list.innerHTML = '<div class="fwheel-lb-empty">Пока никто не крутил — стань первым!</div>';
     } else {
+        const bearSrc = miniappAsset('prize_bear.png');
+        const heartSrc = miniappAsset('prize_heart.png');
         list.innerHTML = fwheel.lbItems.map(item => {
-            const wonParts = [];
-            if (Number(item.coins_won) > 0) wonParts.push(`${formatCoins(Number(item.coins_won))} 🪙`);
-            if (Number(item.bears_won) > 0) wonParts.push(`${formatCoins(Number(item.bears_won))} 🐻`);
-            if (Number(item.hearts_won) > 0) wonParts.push(`${formatCoins(Number(item.hearts_won))} ❤️`);
-            const wonText = wonParts.length ? wonParts.join(' + ') : '0 🪙';
+            const rankNum = Number(item.rank) || 0;
+            const rankCls = rankNum === 1 ? ' rank-1' : (rankNum === 2 ? ' rank-2' : (rankNum === 3 ? ' rank-3' : ''));
+            const rankLabel = rankNum === 1 ? '🥇' : (rankNum === 2 ? '🥈' : (rankNum === 3 ? '🥉' : String(rankNum)));
+            const chips = [];
+            const coinsWon = Number(item.coins_won) || 0;
+            const bearsWon = Number(item.bears_won) || 0;
+            const heartsWon = Number(item.hearts_won) || 0;
+            if (coinsWon > 0 || (!bearsWon && !heartsWon)) {
+                chips.push(`<span class="fwheel-prize-chip is-coins"><img class="fwheel-prize-coin" src="${COIN_IMG_SRC}" alt="AG"><span>${formatCoins(coinsWon)}</span></span>`);
+            }
+            if (bearsWon > 0) {
+                chips.push(`<span class="fwheel-prize-chip is-bear"><img class="fwheel-prize-icon" src="${bearSrc}" alt="Мишка"><span>×${formatCoins(bearsWon)}</span></span>`);
+            }
+            if (heartsWon > 0) {
+                chips.push(`<span class="fwheel-prize-chip is-heart"><img class="fwheel-prize-icon" src="${heartSrc}" alt="Сердце"><span>×${formatCoins(heartsWon)}</span></span>`);
+            }
             const avatar = item.avatar_url
                 ? `${API_URL}${item.avatar_url}`
                 : miniappAsset('avatar_placeholder.svg');
-            return `<div class="fwheel-lb-row${item.is_me ? ' is-me' : ''}">`
+            return `<div class="fwheel-lb-row${rankCls}${item.is_me ? ' is-me' : ''}">`
+                + `<div class="fwheel-lb-top">`
                 + `<div class="fwheel-lb-user">`
-                + `<span class="fwheel-lb-rank">${item.rank}</span>`
+                + `<span class="fwheel-lb-rank">${rankLabel}</span>`
                 + `<img class="fwheel-lb-avatar" src="${avatar}" alt="" loading="lazy" onerror="this.src='${miniappAsset('avatar_placeholder.svg')}'">`
                 + `<span class="fwheel-lb-name">${escapeHtml(item.display_name || 'Игрок')}</span>`
                 + `</div>`
-                + `<div class="fwheel-lb-spins">${formatCoins(Number(item.spins_total) || 0)}</div>`
-                + `<div class="fwheel-lb-won">${wonText}</div>`
+                + `<div class="fwheel-lb-spins">🎡 ${formatCoins(Number(item.spins_total) || 0)}</div>`
+                + `</div>`
+                + `<div class="fwheel-lb-won">${chips.join('')}</div>`
                 + `</div>`;
         }).join('');
     }
@@ -11670,7 +11710,6 @@ async function fwheelLoadLeaderboard(reset) {
             limit: 50,
         }, { silent: true });
         if (data && data.ok) {
-            fwheel.todaySpins = Number(data.today_spins) || 0;
             const rows = Array.isArray(data.items) ? data.items : [];
             if (reset) {
                 fwheel.lbItems = rows;
@@ -11723,13 +11762,17 @@ async function fwheelBoot() {
     fwheelRenderBanner();
     fwheelStartMiniLoop();
     const { openNow, refCode } = fwheelDeepLinkParams();
+    let refPending = false;
     if (refCode && tg && tg.initData) {
-        apiPost('/api/fwheel/ref_bind', { ref_code: refCode }, { silent: true }).catch(() => {});
+        try {
+            const bindRes = await apiPost('/api/fwheel/ref_bind', { ref_code: refCode }, { silent: true });
+            refPending = Boolean(bindRes && bindRes.pending);
+        } catch (e) {}
     }
     await fwheelLoadState(true);
     if (openNow) {
         openFWheel({
-            toast: refCode ? 'По ссылке от тебя доступна доп. прокрутка' : '',
+            toast: refPending ? 'Прокрути колесо 1 раз — и другу начислится +1 прокрутка!' : '',
         });
     }
 }

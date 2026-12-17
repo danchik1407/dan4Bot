@@ -4987,10 +4987,19 @@ body.road-open #ny-catch-layer { display: none !important; }
 }
 .fwheel-halo {
     position: absolute;
-    inset: -10px;
+    inset: -12px;
     border-radius: 50%;
     background: radial-gradient(circle, rgba(56, 189, 248, 0.28) 45%, rgba(59, 130, 246, 0) 72%);
     pointer-events: none;
+    transition: transform 0.35s ease, opacity 0.35s ease;
+}
+.fwheel-stage.is-spinning .fwheel-halo {
+    background: radial-gradient(circle, rgba(251, 191, 36, 0.36) 38%, rgba(56, 189, 248, 0.28) 58%, rgba(59, 130, 246, 0) 76%);
+    animation: fwHaloSpin 0.85s ease-in-out infinite;
+}
+@keyframes fwHaloSpin {
+    0%, 100% { transform: scale(1); opacity: 0.82; }
+    50%      { transform: scale(1.07); opacity: 1; }
 }
 .fwheel-pointer {
     position: absolute;
@@ -5001,10 +5010,14 @@ body.road-open #ny-catch-layer { display: none !important; }
     z-index: 6;
     filter: drop-shadow(0 6px 10px rgba(0, 0, 0, 0.65));
     pointer-events: none;
-    transition: transform 0.06s ease-out;
+    transition: transform 0.055s cubic-bezier(0.22, 1, 0.36, 1);
 }
 .fwheel-pointer.is-tick {
     transform: translateX(-50%) rotate(-18deg);
+}
+.fwheel-pointer.is-tick-hard {
+    transform: translateX(-50%) rotate(-29deg);
+    transition: transform 0.075s cubic-bezier(0.22, 1, 0.36, 1);
 }
 .fwheel-wheel-box {
     width: 100%;
@@ -5015,6 +5028,23 @@ body.road-open #ny-catch-layer { display: none !important; }
     box-shadow:
         0 18px 46px rgba(0, 0, 0, 0.65),
         0 0 28px rgba(56, 189, 248, 0.3);
+    transition: box-shadow 0.35s ease;
+}
+.fwheel-stage.is-spinning .fwheel-wheel-box {
+    box-shadow:
+        0 18px 50px rgba(0, 0, 0, 0.72),
+        0 0 38px rgba(251, 191, 36, 0.45),
+        0 0 18px rgba(56, 189, 248, 0.55);
+}
+.fwheel-stage.is-spinning .fw-bulb-a {
+    animation: fwBulbBlink 0.34s ease-in-out infinite alternate;
+}
+.fwheel-stage.is-spinning .fw-bulb-b {
+    animation: fwBulbBlink 0.34s ease-in-out 0.17s infinite alternate;
+}
+@keyframes fwBulbBlink {
+    0%   { opacity: 0.35; }
+    100% { opacity: 1; filter: drop-shadow(0 0 5px #fde047); }
 }
 .fwheel-svg {
     width: 100%;
@@ -5031,10 +5061,15 @@ body.road-open #ny-catch-layer { display: none !important; }
     transition: filter 0.1s ease;
 }
 .fw-sector-slice.is-flash {
-    filter: brightness(1.55) drop-shadow(0 0 8px rgba(255, 255, 255, 0.75));
+    filter: brightness(1.58) drop-shadow(0 0 9px rgba(255, 255, 255, 0.8));
 }
 .fw-sector-slice.is-winner {
-    filter: brightness(1.65) drop-shadow(0 0 12px rgba(251, 191, 36, 0.95));
+    animation: fwWinSlicePulse 0.55s ease-in-out 3;
+    filter: brightness(1.72) drop-shadow(0 0 14px rgba(251, 191, 36, 0.98));
+}
+@keyframes fwWinSlicePulse {
+    0%, 100% { filter: brightness(1.55) drop-shadow(0 0 10px rgba(251, 191, 36, 0.8)); }
+    50%      { filter: brightness(1.92) drop-shadow(0 0 18px rgba(254, 240, 138, 1)); }
 }
 
 /* Кнопка «Крутить» + таймер */
@@ -5135,13 +5170,14 @@ body.road-open #ny-catch-layer { display: none !important; }
     color: #fff;
 }
 
-/* Онлайн-список участников */
+/* Постоянный лидерборд Колеса Фортуны */
 .fwheel-board {
     margin-top: 18px;
     padding: 14px;
     border-radius: 18px;
-    background: rgba(15, 23, 42, 0.72);
-    border: 1px solid rgba(96, 165, 250, 0.22);
+    background: linear-gradient(180deg, rgba(15, 23, 42, 0.86) 0%, rgba(10, 16, 30, 0.92) 100%);
+    border: 1px solid rgba(96, 165, 250, 0.26);
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.42);
 }
 .fwheel-board-head {
     display: flex;
@@ -5154,17 +5190,18 @@ body.road-open #ny-catch-layer { display: none !important; }
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    font-size: 14px;
-    font-weight: 800;
+    font-size: 15px;
+    font-weight: 900;
+    letter-spacing: 0.2px;
 }
-.fwheel-today-pill {
+.fwheel-perm-pill {
     font-size: 11px;
-    font-weight: 700;
-    padding: 4px 9px;
+    font-weight: 800;
+    padding: 4px 10px;
     border-radius: 999px;
-    background: rgba(56, 189, 248, 0.16);
-    color: #7dd3fc;
-    border: 1px solid rgba(56, 189, 248, 0.3);
+    background: linear-gradient(135deg, rgba(251, 191, 36, 0.2), rgba(56, 189, 248, 0.16));
+    color: #fde68a;
+    border: 1px solid rgba(251, 191, 36, 0.38);
 }
 .fwheel-sort-tabs {
     display: grid;
@@ -5182,14 +5219,14 @@ body.road-open #ny-catch-layer { display: none !important; }
     cursor: pointer;
 }
 .fwheel-sort-btn.active {
-    background: rgba(56, 189, 248, 0.2);
-    border-color: rgba(56, 189, 248, 0.55);
+    background: rgba(56, 189, 248, 0.22);
+    border-color: rgba(56, 189, 248, 0.58);
     color: #fff;
 }
 .fwheel-lb-cols {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) 64px 104px;
-    gap: 8px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
     padding: 4px 8px 6px;
     font-size: 10px;
     font-weight: 700;
@@ -5197,75 +5234,170 @@ body.road-open #ny-catch-layer { display: none !important; }
     letter-spacing: 0.6px;
     color: var(--text-muted);
 }
-.fwheel-lb-cols span:nth-child(2),
-.fwheel-lb-cols span:nth-child(3) { text-align: right; }
 .fwheel-lb-list {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 9px;
 }
 .fwheel-lb-empty {
     text-align: center;
-    padding: 18px 8px;
+    padding: 20px 8px;
     font-size: 12px;
     color: var(--text-muted);
 }
 .fwheel-lb-row {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) 64px 104px;
-    align-items: center;
-    gap: 8px;
-    padding: 8px;
-    border-radius: 12px;
-    background: rgba(255, 255, 255, 0.04);
-    border: 1px solid rgba(255, 255, 255, 0.05);
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+    padding: 11px 12px;
+    border-radius: 15px;
+    background: linear-gradient(180deg, rgba(30, 41, 59, 0.72) 0%, rgba(15, 23, 42, 0.85) 100%);
+    border: 1px solid rgba(148, 163, 184, 0.16);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.08),
+        0 6px 16px rgba(0, 0, 0, 0.32);
+}
+.fwheel-lb-row.rank-1 {
+    background: linear-gradient(145deg, rgba(251, 191, 36, 0.18) 0%, rgba(15, 23, 42, 0.9) 65%);
+    border-color: rgba(251, 191, 36, 0.45);
+}
+.fwheel-lb-row.rank-2 {
+    background: linear-gradient(145deg, rgba(203, 213, 225, 0.15) 0%, rgba(15, 23, 42, 0.9) 65%);
+    border-color: rgba(203, 213, 225, 0.36);
+}
+.fwheel-lb-row.rank-3 {
+    background: linear-gradient(145deg, rgba(249, 115, 22, 0.16) 0%, rgba(15, 23, 42, 0.9) 65%);
+    border-color: rgba(249, 115, 22, 0.38);
 }
 .fwheel-lb-row.is-me {
-    background: rgba(56, 189, 248, 0.16);
-    border-color: rgba(56, 189, 248, 0.55);
+    background: linear-gradient(145deg, rgba(56, 189, 248, 0.24) 0%, rgba(15, 23, 42, 0.92) 70%);
+    border-color: rgba(56, 189, 248, 0.65);
+    box-shadow:
+        inset 0 1px 0 rgba(186, 230, 253, 0.24),
+        0 6px 18px rgba(56, 189, 248, 0.22);
+}
+.fwheel-lb-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
 }
 .fwheel-lb-user {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 9px;
     min-width: 0;
+    flex: 1;
 }
 .fwheel-lb-rank {
-    width: 20px;
+    min-width: 26px;
+    height: 26px;
+    padding: 0 5px;
+    border-radius: 9px;
     flex-shrink: 0;
-    font-size: 11px;
-    font-weight: 800;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 12px;
+    font-weight: 900;
     color: #93c5fd;
-    text-align: center;
+    background: rgba(56, 189, 248, 0.12);
+    border: 1px solid rgba(56, 189, 248, 0.25);
+}
+.fwheel-lb-row.rank-1 .fwheel-lb-rank {
+    background: linear-gradient(135deg, #fde047, #f59e0b);
+    color: #1c1003;
+    border-color: rgba(254, 240, 138, 0.85);
+    box-shadow: 0 2px 10px rgba(245, 158, 11, 0.45);
+}
+.fwheel-lb-row.rank-2 .fwheel-lb-rank {
+    background: linear-gradient(135deg, #f1f5f9, #94a3b8);
+    color: #0f172a;
+    border-color: rgba(241, 245, 249, 0.8);
+}
+.fwheel-lb-row.rank-3 .fwheel-lb-rank {
+    background: linear-gradient(135deg, #fdba74, #ea580c);
+    color: #1c0a02;
+    border-color: rgba(253, 186, 116, 0.8);
 }
 .fwheel-lb-avatar {
-    width: 28px;
-    height: 28px;
+    width: 34px;
+    height: 34px;
     border-radius: 50%;
     object-fit: cover;
     flex-shrink: 0;
     background: rgba(255, 255, 255, 0.08);
+    border: 1.5px solid rgba(148, 197, 255, 0.35);
 }
 .fwheel-lb-name {
-    font-size: 12px;
-    font-weight: 700;
-    color: #fff;
+    font-size: 13.5px;
+    font-weight: 800;
+    color: #f8fafc;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
 }
 .fwheel-lb-spins {
-    text-align: right;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 5px 10px;
+    border-radius: 10px;
+    background: rgba(15, 23, 42, 0.72);
+    border: 1px solid rgba(148, 163, 184, 0.24);
     font-size: 13px;
-    font-weight: 800;
+    font-weight: 900;
     color: #e2e8f0;
+    font-variant-numeric: tabular-nums;
 }
 .fwheel-lb-won {
-    text-align: right;
-    font-size: 11px;
-    font-weight: 700;
-    color: #fde68a;
-    line-height: 1.25;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding-top: 2px;
+}
+.fwheel-prize-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 11px;
+    border-radius: 12px;
+    white-space: nowrap;
+    font-size: 14px;
+    font-weight: 900;
+    letter-spacing: 0.2px;
+    font-variant-numeric: tabular-nums;
+    background: linear-gradient(180deg, rgba(51, 65, 85, 0.75) 0%, rgba(15, 23, 42, 0.92) 100%);
+    border: 1px solid rgba(148, 197, 255, 0.28);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.18),
+        0 4px 10px rgba(0, 0, 0, 0.38);
+    color: #f8fafc;
+}
+.fwheel-prize-chip.is-coins {
+    background: linear-gradient(180deg, rgba(37, 99, 235, 0.34) 0%, rgba(15, 23, 42, 0.94) 100%);
+    border-color: rgba(96, 165, 250, 0.45);
+    color: #e0f2fe;
+}
+.fwheel-prize-chip.is-bear {
+    background: linear-gradient(180deg, rgba(217, 119, 6, 0.34) 0%, rgba(28, 18, 8, 0.92) 100%);
+    border-color: rgba(251, 191, 36, 0.48);
+    color: #fef3c7;
+}
+.fwheel-prize-chip.is-heart {
+    background: linear-gradient(180deg, rgba(225, 29, 72, 0.34) 0%, rgba(30, 10, 20, 0.92) 100%);
+    border-color: rgba(251, 113, 133, 0.5);
+    color: #ffe4e6;
+}
+.fwheel-prize-coin,
+.fwheel-prize-icon {
+    width: 22px;
+    height: 22px;
+    object-fit: contain;
+    flex-shrink: 0;
+    filter: drop-shadow(0 2px 5px rgba(0, 0, 0, 0.55));
 }
 .fwheel-lb-more {
     width: 100%;

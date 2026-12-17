@@ -5801,8 +5801,31 @@ async def _mark_bot_started(user_id: int, username: str = "", first_name: str = 
             asyncio.create_task(_ping())
 
 
-async def handle_fwheel_start(message: Message, raw_arg: str) -> bool:
-    """Обработка deep-link Колеса Фортуны (`fwheel_<referrer_id>` или `fwheel_open`)."""
+async def _user_existed_before_start(user_id: int) -> bool:
+    """True если пользователь уже был в боте (есть в users / fwheel_spins / fwheel_referrals)."""
+    uid = int(user_id)
+
+    def _check() -> bool:
+        for table, col in (("users", "user_id"), ("fwheel_spins", "user_id"), ("fwheel_referrals", "referred_id")):
+            try:
+                res = supabase.table(table).select(col).eq(col, uid).limit(1).execute()
+                if res.data:
+                    return True
+            except Exception:  # noqa: BLE001
+                continue
+        return False
+
+    return await asyncio.to_thread(_check)
+
+
+async def handle_fwheel_start(message: Message, raw_arg: str, is_new_user: bool = False) -> bool:
+    """Обработка deep-link Колеса Фортуны (`fwheel_<referrer_id>` или `fwheel_open`).
+
+    Правило реферала:
+    - Если приглашённый уже был в боте ранее — реферал НЕ засчитывается.
+    - Если пользователь новый — фиксируем pending-привязку; +1 прокрутка начисляется
+      рефереру только после того, как друг прокрутит Колесо Фортуны первый раз.
+    """
     arg = str(raw_arg or "").strip()
     if not arg:
         return False
@@ -5824,59 +5847,60 @@ async def handle_fwheel_start(message: Message, raw_arg: str) -> bool:
         return False
     uid = int(actor.id)
 
-    granted = False
-    already = False
-    ref_normal_spins = 0
-    if referrer_id != uid:
-        def _grant():
-            return supabase.rpc("fwheel_grant_referral", {
-                "p_referred_id": uid,
-                "p_referrer_id": referrer_id,
-            }).execute()
+    pending_saved = False
+    already_existed = not is_new_user
+    if referrer_id != uid and is_new_user:
+        pending_key = f"fwheel_ref_pending:{uid}"
 
-        try:
-            res = await asyncio.to_thread(_grant)
-            rows = res.data if isinstance(res.data, list) else ([res.data] if res.data else [])
-            if rows:
-                row = rows[0]
-                granted = bool(row.get("ok"))
-                already = (row.get("code") == "ALREADY_REFERRED")
-                ref_normal_spins = int(row.get("normal_spins") or 1)
-        except Exception as exc:  # noqa: BLE001 — fallback через API
-            logger.warning("fwheel_grant_referral DB RPC failed: %s", exc)
-            init_data = _referral_start_init_data(uid, getattr(actor, "username", "") or "",
-                                                  getattr(actor, "first_name", "") or "")
-            if init_data and API_URL:
-                try:
-                    timeout = aiohttp.ClientTimeout(total=8)
-                    async with aiohttp.ClientSession(timeout=timeout) as session:
-                        async with session.post(f"{API_URL.rstrip('/')}/api/fwheel/ref_bind",
-                                                json={"initData": init_data, "ref_code": f"fwheel_{referrer_id}"}) as resp:
-                            r = await resp.json(content_type=None)
-                            granted = bool(r.get("granted"))
-                            already = bool(r.get("already"))
-                except Exception:
-                    pass
-
-        if granted:
+        def _save_pending() -> bool:
             try:
-                await bot.send_message(
-                    referrer_id,
-                    "🎡 <b>Новая прокрутка Колеса Фортуны!</b>\n\n"
-                    "Друг перешёл по твоей ссылке — тебе мгновенно открылась "
-                    "<b>+1 доп. прокрутка</b>.\n"
-                    f"Бонусных прокруток на счёте: <b>{ref_normal_spins}</b>.",
-                    parse_mode="HTML",
-                    reply_markup=fwheel_keyboard("fwheel=1"),
-                )
+                ex_ref = (supabase.table("fwheel_referrals").select("referred_id")
+                          .eq("referred_id", uid).limit(1).execute().data) or []
+                if ex_ref:
+                    return False
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                ex_p = (supabase.table("game_settings").select("value")
+                        .eq("key", pending_key).limit(1).execute().data) or []
+                if ex_p and ex_p[0].get("value"):
+                    return False
+                payload = json.dumps({
+                    "referred_id": uid,
+                    "referrer_id": int(referrer_id),
+                    "status": "pending",
+                    "created_at": datetime.now(timezone.utc).isoformat(),
+                    "username": str(getattr(actor, "username", "") or "").lstrip("@"),
+                    "first_name": str(getattr(actor, "first_name", "") or "").strip(),
+                }, ensure_ascii=False)
+                supabase.table("game_settings").upsert(
+                    {"key": pending_key, "value": payload},
+                    on_conflict="key",
+                ).execute()
+                return True
             except Exception as exc:  # noqa: BLE001
-                logger.debug("Не удалось уведомить реферера %s: %s", referrer_id, exc)
+                logger.warning("fwheel pending referral save failed for %s: %s", uid, exc)
+                return False
 
-    note = ("🎁 По ссылке друга у тебя сразу открыто Колесо Фортуны — другу начислена +1 доп. прокрутка!"
-            if granted else
-            "🎡 Колесо Фортуны ждёт тебя! Жми кнопку ниже, чтобы сразу открыть рулетку.")
-    if already:
-        note = "🎡 Ты уже переходил по приглашению — жми кнопку ниже, чтобы открыть Колесо Фортуны!"
+        pending_saved = await asyncio.to_thread(_save_pending)
+
+    if referrer_id == uid:
+        note = "🎡 Это твоя собственная пригласительная ссылка! Жми кнопку ниже, чтобы открыть Колесо Фортуны."
+    elif pending_saved:
+        note = (
+            "🎁 Ты перешёл по приглашению друга!\n\n"
+            "Открой Колесо Фортуны и <b>прокрути его 1 раз</b> — "
+            "сразу после этого твоему другу начислится <b>+1 доп. прокрутка</b>."
+        )
+    elif already_existed:
+        note = (
+            "🎡 Колесо Фортуны открыто!\n\n"
+            "Ты уже был(а) в боте ранее, поэтому бонус за приглашение не засчитывается — "
+            "но ты можешь крутить колесо как обычно."
+        )
+    else:
+        note = "🎡 Колесо Фортуны ждёт тебя! Жми кнопку ниже, чтобы сразу открыть рулетку."
+
     await message.answer(
         f"🎡 <b>Колесо Фортуны AURA GAME</b>\n\n{note}",
         parse_mode="HTML",
@@ -6054,7 +6078,9 @@ async def cmd_start(message: Message):
     сообщения не может вести на удалённый сервис.
     """
     actor = message_actor(message)
+    existed_before = True
     if actor is not None and message.chat.type == "private":
+        existed_before = await _user_existed_before_start(int(actor.id))
         await _mark_bot_started(
             int(actor.id),
             getattr(actor, "username", "") or "",
@@ -6066,7 +6092,7 @@ async def cmd_start(message: Message):
     raw_arg = parts[1].strip() if len(parts) > 1 else ""
 
     # Deep-link Колеса Фортуны: `/start fwheel_<referrer_id>` или `fwheel_open`.
-    if raw_arg and await handle_fwheel_start(message, raw_arg):
+    if raw_arg and await handle_fwheel_start(message, raw_arg, is_new_user=(not existed_before)):
         return
 
     # Задача 60: deep-link `start=ref_<id>` — обычное приглашение.

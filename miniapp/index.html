@@ -12,7 +12,7 @@
     <meta http-equiv="Pragma" content="no-cache">
     <meta http-equiv="Expires" content="0">
     <title>AURA GAME</title>
-    <link rel="stylesheet" href="style.css?v=aura-142">
+    <link rel="stylesheet" href="style.css?v=aura-143">
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
 </head>
 <body>
@@ -1393,7 +1393,7 @@
                 <div class="fwheel-ref-card">
                     <div class="fwheel-ref-text">
                         <b>+1 прокрутка за друга</b>
-                        <span>Друг нажал /start по твоей ссылке — прокрутка сразу твоя</span>
+                        <span>Новый друг нажал /start по твоей ссылке и прокрутил колесо — +1 прокрутка твоя</span>
                     </div>
                     <div class="fwheel-ref-actions">
                         <button type="button" class="fwheel-ref-btn fwheel-ref-share" onclick="fwheelShareLink()">Пригласить</button>
@@ -1405,8 +1405,8 @@
             <div class="fwheel-board" id="fwheel-board">
                 <div class="fwheel-board-head">
                     <div class="fwheel-board-title">
-                        <span>👥 Участники онлайн</span>
-                        <span class="fwheel-today-pill" id="fwheel-today-pill">Сегодня прокрутили: 0</span>
+                        <span>🏆 Лидерборд колеса</span>
+                        <span class="fwheel-perm-pill">За всё время</span>
                     </div>
                     <div class="fwheel-sort-tabs">
                         <button type="button" class="fwheel-sort-btn active" id="fwheel-sort-spins" onclick="fwheelSetSort('spins')">По прокруткам</button>
@@ -1414,12 +1414,11 @@
                     </div>
                 </div>
                 <div class="fwheel-lb-cols">
-                    <span>Игрок</span>
-                    <span>Прокруток</span>
-                    <span>Выиграно</span>
+                    <span>Игрок и награды</span>
+                    <span>Прокрутов</span>
                 </div>
                 <div class="fwheel-lb-list" id="fwheel-lb-list">
-                    <div class="fwheel-lb-empty">Загрузка участников…</div>
+                    <div class="fwheel-lb-empty">Загрузка лидерборда…</div>
                 </div>
                 <button type="button" class="fwheel-lb-more" id="fwheel-lb-more" onclick="fwheelLoadMore()" hidden>Показать ещё</button>
             </div>
@@ -1501,6 +1500,6 @@
          маленькой кнопкой ⚙️ рядом с ником в шапке (см. #admin-gear). -->
     </nav>
 
-    <script src="app.js?v=aura-142" defer></script>
+    <script src="app.js?v=aura-143" defer></script>
 </body>
 </html>

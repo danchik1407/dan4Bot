@@ -124,10 +124,16 @@ check(html_src.index('id="fwheel-banner"') < html_src.index("openGame('mines')")
       "баннер Колеса Фортуны стоит НАД кнопкой «Мины»")
 check('id="screen-fwheel"' in html_src and 'fwheel-live-badge' in html_src,
       "экран Колеса Фортуны и LIVE-индикатор есть в index.html")
-check("До нового колеса:" in html_src and "Сегодня прокрутили:" in html_src,
-      "таймер и счётчик сегодняшних прокруток есть на экране колеса")
-check("По ссылке от тебя доступна доп. прокрутка" in js_src,
-      "toast при переходе по deep-link присутствует")
+check("До нового колеса:" in html_src and "Сегодня прокрутили:" not in html_src,
+      "таймер есть на экране колеса, а «Сегодня прокрутили» убрано")
+check("Прокрути колесо 1 раз — и другу начислится +1 прокрутка!" in js_src,
+      "toast при переходе по deep-link приглашает прокрутить колесо 1 раз")
+check("_user_existed_before_start" in bot_src and "_fwheel_complete_pending_referral_sync" in api_src,
+      "реферал Колеса: проверка новизны в боте и начисление только после первого прокрута")
+check("rows = [r for r in rows if not is_admin_id(r.get(\"user_id\"), ADMIN_IDS)]" in api_src,
+      "админы исключены из постоянного лидерборда Колеса")
+check("const duration = 8600;" in js_src and "fwheel-prize-coin" in js_src and "🪙" not in js_src.split("function fwheelRenderLeaderboard")[1].split("async function fwheelLoadLeaderboard")[0],
+      "анимация колеса увеличена (8.6 сек), а в лидерборде фирменная AG-монета без жёлтой 🪙")
 check("Завтра в 00:00" in js_src, "состояние баннера «Завтра в 00:00» присутствует")
 check("wheel_tick" in js_src and "wheel_start" in js_src and "wheel_win_big" in js_src,
       "звуки Колеса Фортуны добавлены в playSound")

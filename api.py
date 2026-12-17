@@ -92,7 +92,7 @@ async def _http_json(url, method: str = "GET", params=None, payload=None, timeou
 
 
 # Номер сборки: по нему из /api/health видно, что на сервисе НЕ старый код.
-API_BUILD = "2026-12-17-task142-fast-shop-gift-withdraw"
+API_BUILD = "2026-12-17-task143-wheel-polish"
 
 # Момент старта процесса. По нему видно, что сервис только что «проснулся»:
 # Render на бесплатном тарифе усыпляет Web Service через 15 минут без входящих
@@ -10446,8 +10446,10 @@ def _fwheel_user_lock(user_id: int) -> threading.Lock:
 
 def _fwheel_bump_stats(user_id: int, username: str, first_name: str,
                        coins_add: int = 0, bears_add: int = 0, hearts_add: int = 0) -> None:
-    """Обновить агрегат участника в fwheel_user_stats для онлайн-лидерборда."""
+    """Обновить агрегат участника в fwheel_user_stats для постоянного лидерборда колеса (без админов)."""
     uid = int(user_id)
+    if is_admin_id(uid, ADMIN_IDS):
+        return
     try:
         res = (supabase.table("fwheel_user_stats")
                .select("spins_total, coins_won, bears_won, hearts_won")
@@ -10616,13 +10618,89 @@ async def _fwheel_notify_admins_gift(user_id: int, username: str, first_name: st
             logger.warning("fwheel admin notify failed (%s): %s", admin_id, exc)
 
 
+FWHEEL_PENDING_REF_PREFIX = "fwheel_ref_pending:"
+
+
+def _fwheel_complete_pending_referral_sync(user_id: int) -> tuple[bool, Optional[int], int]:
+    """Засчитать приглашение Колеса Фортуны ПОСЛЕ первого прокрута нового друга.
+
+    Возвращает `(granted, referrer_id, referrer_normal_spins)`.
+    Гарантирует однократность: статус в `game_settings` меняется на `rewarded`,
+    плюс `fwheel_referrals` имеет PK на `referred_id`.
+    """
+    uid = int(user_id)
+    key = f"{FWHEEL_PENDING_REF_PREFIX}{uid}"
+    try:
+        rows = (supabase.table("game_settings").select("value")
+                .eq("key", key).limit(1).execute().data) or []
+    except Exception:  # noqa: BLE001
+        return False, None, 0
+    if not rows or not rows[0].get("value"):
+        return False, None, 0
+    try:
+        rec = json.loads(str(rows[0]["value"]))
+    except Exception:  # noqa: BLE001
+        return False, None, 0
+    if not isinstance(rec, dict) or rec.get("status") != "pending":
+        return False, None, 0
+    referrer_id = _safe_int(rec.get("referrer_id"), 0)
+    if not referrer_id or referrer_id == uid:
+        return False, None, 0
+
+    granted = False
+    new_normal = 1
+    try:
+        res = supabase.rpc("fwheel_grant_referral", {
+            "p_referred_id": uid,
+            "p_referrer_id": referrer_id,
+        }).execute()
+        rlist = res.data if isinstance(res.data, list) else ([res.data] if res.data else [])
+        if rlist:
+            row = rlist[0]
+            granted = bool(row.get("ok"))
+            new_normal = int(row.get("normal_spins") or 1)
+    except Exception as exc:  # noqa: BLE001 — прямой фолбэк если RPC недоступна
+        logger.debug("fwheel_grant_referral RPC fallback on spin (%s): %s", uid, exc)
+        try:
+            ex = (supabase.table("fwheel_referrals").select("referred_id")
+                  .eq("referred_id", uid).limit(1).execute().data) or []
+            if not ex:
+                supabase.table("fwheel_referrals").insert({
+                    "referred_id": uid,
+                    "referrer_id": referrer_id,
+                }).execute()
+                cur_norm, cur_gold = _fwheel_read_user_bonus(referrer_id)
+                new_normal = cur_norm + 1
+                supabase.table("fwheel_bonus_spins").upsert({
+                    "user_id": referrer_id,
+                    "normal_spins": new_normal,
+                    "gold_spins": cur_gold,
+                    "updated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                }, on_conflict="user_id").execute()
+                granted = True
+        except Exception as exc2:  # noqa: BLE001
+            logger.warning("fwheel referral direct grant failed (%s -> %s): %s", uid, referrer_id, exc2)
+
+    try:
+        rec["status"] = "rewarded" if granted else "skipped"
+        rec["completed_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        supabase.table("game_settings").upsert(
+            {"key": key, "value": json.dumps(rec, ensure_ascii=False)},
+            on_conflict="key",
+        ).execute()
+    except Exception:  # noqa: BLE001
+        pass
+
+    return (granted, referrer_id if granted else None, new_normal if granted else 0)
+
+
 async def _fwheel_notify_referrer_bonus(referrer_id: int, normal_spins: int) -> None:
     if not BOT_TOKEN:
         return
     text = (
         "🎡 <b>Новая прокрутка Колеса Фортуны!</b>\n\n"
-        "Твой друг перешёл по реферальной ссылке — тебе мгновенно начислена "
-        "<b>+1 доп. прокрутка</b>.\n"
+        "Приглашённый друг нажал /start по твоей ссылке и прокрутил колесо — "
+        "тебе начислена <b>+1 доп. прокрутка</b>.\n"
         f"Доступно бонусных прокруток: <b>{normal_spins}</b>."
     )
     try:
@@ -10813,6 +10891,10 @@ async def fwheel_spin(data: FWheelSpinRequest):
             hearts_stat = 1 if sector.get("item_id") == fortune_wheel.ITEM_HEART else 0
             _fwheel_bump_stats(uid, uname, fname, coins_stat, bears_stat, hearts_stat)
 
+            # Если игрок пришёл как новый реферал по ссылке друга — начисляем другу +1 прокрутку
+            # именно сейчас, после первого прокрута колеса.
+            ref_granted, ref_id, ref_norm = _fwheel_complete_pending_referral_sync(uid)
+
             daily_avail = True if not cooldown_on else not (source == "daily" or daily_used)
             return {
                 "sector": sector,
@@ -10825,6 +10907,9 @@ async def fwheel_spin(data: FWheelSpinRequest):
                 "gold_spins": gold_spins,
                 "daily_available": daily_avail,
                 "today_spins": _fwheel_today_count(day_str),
+                "ref_granted": ref_granted,
+                "ref_referrer_id": ref_id,
+                "ref_normal_spins": ref_norm,
             }
 
     outcome = await asyncio.to_thread(_do_spin_sync)
@@ -10842,6 +10927,12 @@ async def fwheel_spin(data: FWheelSpinRequest):
     gold_spins = outcome["gold_spins"]
     daily_available = outcome["daily_available"]
     today_spins = outcome["today_spins"]
+
+    if outcome.get("ref_granted") and outcome.get("ref_referrer_id"):
+        asyncio.create_task(_fwheel_notify_referrer_bonus(
+            int(outcome["ref_referrer_id"]),
+            int(outcome.get("ref_normal_spins") or 1),
+        ))
 
     if sector["kind"] == "gift" and sector.get("item_id"):
         asyncio.create_task(_fwheel_notify_admins_gift(
@@ -10987,8 +11078,6 @@ async def fwheel_leaderboard(data: FWheelLeaderboardRequest):
     sort_by = "won" if str(data.sort or "").lower() == "won" else "spins"
     offset = max(0, int(data.offset or 0))
     limit = max(1, min(100, int(data.limit or 50)))
-    day_str = fortune_wheel.wheel_day()
-    today_spins = await asyncio.to_thread(_fwheel_today_count, day_str)
 
     def _fetch():
         res = (supabase.table("fwheel_user_stats")
@@ -11002,6 +11091,9 @@ async def fwheel_leaderboard(data: FWheelLeaderboardRequest):
     except Exception as exc:  # noqa: BLE001
         logger.debug("fwheel leaderboard fetch error: %s", exc)
         rows = []
+
+    # Админов из статистики прокрутов Колеса убираем полностью.
+    rows = [r for r in rows if not is_admin_id(r.get("user_id"), ADMIN_IDS)]
 
     if sort_by == "won":
         rows.sort(
@@ -11045,7 +11137,7 @@ async def fwheel_leaderboard(data: FWheelLeaderboardRequest):
     return {
         "ok": True,
         "sort": sort_by,
-        "today_spins": today_spins,
+        "permanent": True,
         "total": total,
         "offset": offset,
         "limit": limit,
@@ -11056,35 +11148,44 @@ async def fwheel_leaderboard(data: FWheelLeaderboardRequest):
 
 @app.post("/api/fwheel/ref_bind")
 async def fwheel_ref_bind(data: FWheelRefBindRequest):
+    """Проверка статуса реферальной ссылки Колеса Фортуны (бонус начисляется ТОЛЬКО после первого прокрута нового друга)."""
     user = verify_telegram_data(data.initData)
     if not user:
         raise HTTPException(status_code=401, detail="Invalid auth data")
     uid = int(user["id"])
     referrer_id = fortune_wheel.parse_fwheel_ref_code(data.ref_code)
     if not referrer_id or referrer_id == uid:
-        return {"ok": False, "granted": False, "already": False, "detail": "Некорректная ссылка"}
+        return {"ok": False, "granted": False, "pending": False, "already": False, "detail": "Некорректная ссылка"}
 
-    def _grant():
-        return supabase.rpc("fwheel_grant_referral", {
-            "p_referred_id": uid,
-            "p_referrer_id": referrer_id,
-        }).execute()
+    def _inspect():
+        key = f"{FWHEEL_PENDING_REF_PREFIX}{uid}"
+        try:
+            prows = (supabase.table("game_settings").select("value")
+                     .eq("key", key).limit(1).execute().data) or []
+            if prows and prows[0].get("value"):
+                rec = json.loads(str(prows[0]["value"]))
+                st = str(rec.get("status") or "")
+                if st == "pending":
+                    return {"ok": True, "granted": False, "pending": True, "already": False,
+                            "referrer_id": _safe_int(rec.get("referrer_id"), referrer_id)}
+                if st == "rewarded":
+                    return {"ok": True, "granted": False, "pending": False, "already": True,
+                            "referrer_id": _safe_int(rec.get("referrer_id"), referrer_id)}
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            ex = (supabase.table("fwheel_referrals").select("referred_id")
+                  .eq("referred_id", uid).limit(1).execute().data) or []
+            if ex:
+                return {"ok": True, "granted": False, "pending": False, "already": True,
+                        "referrer_id": referrer_id}
+        except Exception:  # noqa: BLE001
+            pass
+        # Пользователь уже был в боте ранее и не зафиксирован как новый при /start — не засчитываем.
+        return {"ok": True, "granted": False, "pending": False, "already": False,
+                "existing_user": True, "referrer_id": referrer_id}
 
-    try:
-        res = await asyncio.to_thread(_grant)
-        rows = res.data if isinstance(res.data, list) else ([res.data] if res.data else [])
-        if rows:
-            row = rows[0]
-            if row.get("ok"):
-                normal = int(row.get("normal_spins") or 1)
-                asyncio.create_task(_fwheel_notify_referrer_bonus(referrer_id, normal))
-                return {"ok": True, "granted": True, "already": False,
-                        "referrer_id": referrer_id, "referrer_normal_spins": normal}
-            return {"ok": True, "granted": False, "already": row.get("code") == "ALREADY_REFERRED",
-                    "referrer_id": referrer_id}
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("fwheel_grant_referral RPC failed: %s", exc)
-    return {"ok": False, "granted": False, "already": False, "detail": "Не удалось начислить бонус"}
+    return await asyncio.to_thread(_inspect)
 
 
 # ==================== ВЫВОД ПОДАРКОВ (МИШКА / СЕРДЦЕ) ЗА ЗВЁЗДЫ БОТА ====================
