@@ -241,6 +241,81 @@ def parse_ticket_args(raw_args: str) -> dict:
     }
 
 
+# ==================== ВЫДАЧА ПРОКРУТОК АДМИНОМ ====================
+# Задача 132: админская команда «прокрутка @user» выдаёт доп. прокрутку сразу,
+# без кода-билета и без активации игроком. Механика колеса не меняется: это те
+# же самые бонусные прокрутки (fwheel_bonus_spins), что и за билет/реферала.
+MAX_GRANT_SPINS = 100
+
+GOLD_WORDS = ("gold", "golden", "золото", "золотой", "золотая", "золотые", "голд")
+NORMAL_WORDS = ("normal", "обычная", "обычную", "обычный", "простая", "простой")
+
+
+def parse_grant_spins_args(raw_args: str) -> dict:
+    """Разобрать параметры команды «прокрутка @user [кол-во] [золотая]».
+
+    Примеры:
+      прокрутка @user            — 1 обычная прокрутка
+      прокрутка @user 3          — 3 обычные
+      прокрутка 123456789 2      — 2 обычные по числовому id
+      прокрутка @user 1 золотая  — 1 золотая (гарантированный крупный сектор)
+
+    Возвращает {"count", "kind", "target"}; count уже ограничен 1..MAX_GRANT_SPINS.
+    """
+    tokens = [t.strip() for t in str(raw_args or "").split() if t.strip()]
+    count: Optional[int] = None
+    target: Optional[str] = None
+    kind = "normal"
+
+    for tok in tokens:
+        low = tok.lower().replace("ё", "е")
+        if low in GOLD_WORDS:
+            kind = "gold"
+            continue
+        if low in NORMAL_WORDS:
+            kind = "normal"
+            continue
+        if tok.startswith("@") and len(tok) > 1:
+            if target is None:
+                target = tok
+            continue
+        if tok.isdigit():
+            num = int(tok)
+            # Число от 10000 — это Telegram ID, а не количество: id игроков
+            # восьмизначные, а больше 100 прокруток за раз всё равно нельзя.
+            if target is None and num >= 10000:
+                target = str(num)
+            elif count is None:
+                count = num
+            elif target is None:
+                target = str(num)
+            continue
+        if target is None:
+            target = tok
+
+    if count is None:
+        count = 1
+    count = max(1, min(int(MAX_GRANT_SPINS), int(count)))
+
+    return {"count": count, "kind": kind, "target": target}
+
+
+def grant_spins_text(count: int, kind: str = "normal") -> str:
+    """Подпись для ответа админу: «1 обычная прокрутка» / «3 золотые прокрутки»."""
+    cnt = max(1, int(count or 1))
+    if str(kind or "").strip().lower() == "gold":
+        if cnt % 10 == 1 and cnt % 100 != 11:
+            return f"{cnt} золотая прокрутка"
+        if 2 <= cnt % 10 <= 4 and not (12 <= cnt % 100 <= 14):
+            return f"{cnt} золотые прокрутки"
+        return f"{cnt} золотых прокруток"
+    if cnt % 10 == 1 and cnt % 100 != 11:
+        return f"{cnt} обычная прокрутка"
+    if 2 <= cnt % 10 <= 4 and not (12 <= cnt % 100 <= 14):
+        return f"{cnt} обычные прокрутки"
+    return f"{cnt} обычных прокруток"
+
+
 def leaderboard_score(coins_won: int, bears_won: int = 0, hearts_won: int = 0) -> int:
     """Суммарный рейтинг «по выигранному» для сортировки участников."""
     return int(coins_won or 0) + (int(bears_won or 0) + int(hearts_won or 0)) * GIFT_SCORE_VALUE

@@ -942,7 +942,8 @@ async def cmd_admin_help(message: Message):
         "• <code>!создать промокод</code> — пошагово: тип награды, количество, активации\n"
         "• <code>+промокод ЛЕТО 100 500</code> — быстро на коины (100 активаций, 500 коинов)\n"
         "• <code>-удалить промокод ЛЕТО</code> — удалить\n"
-        "• <code>/plus_bilet 1 @user</code> (или <code>+билет 1 @user [gold] [24h]</code>) — создать билет на прокрутку Колеса Фортуны\n\n"
+        "• <code>/plus_bilet 1 @user</code> (или <code>+билет 1 @user [gold] [24h]</code>) — создать билет на прокрутку Колеса Фортуны\n"
+        "• <code>прокрутка @user</code> (или <code>+прокрутка @user 3 золотая</code>, <code>спин</code>, ответом на сообщение) — выдать прокрутку Колеса сразу, без кода\n\n"
         "💗 <b>Отношения (кулдаун — 5 часов, общий для всех РП):</b>\n"
         "• после действия бот пишет, сколько ждать\n"
         "• КД один на игрока: использовал «обнять» — остальные команды ждут те же 5 часов\n"
@@ -5316,7 +5317,7 @@ async def cmd_admin_panel(message: Message):
         "Игры: <code>игры</code>, <code>выключить игру мины</code>, "
         "<code>включить игру мины</code>\n"
         "Команды: <code>+пополнить карман @user 500</code>, <code>!апбан @user причина</code>, "
-        "<code>разбан @user</code>"
+        "<code>разбан @user</code>, <code>прокрутка @user</code> (прокрутка Колеса)"
     )
     await message.answer(text, parse_mode="HTML", reply_markup=_admin_keyboard())
 
@@ -6100,6 +6101,182 @@ async def cmd_admin_plus_bilet(message: Message):
         f"Передай игроку команду:\n<code>билет {ticket_code}</code>",
         parse_mode="HTML",
     )
+
+
+# ==================== ВЫДАЧА ПРОКРУТОК КОЛЕСА (АДМИН) ====================
+# Задача 132: «прокрутка @user» — выдать доп. прокрутку Колеса Фортуны сразу,
+# без билета и без активации игроком. Механика игры НЕ меняется: пишем в ту же
+# таблицу fwheel_bonus_spins, из которой колесо берёт бонусные прокрутки
+# (source = 'bonus' обычная, 'gold' золотая) — см. fwheel_spin_tx.
+SPIN_GRANT_FIRST_WORDS = ("прокрутка", "+прокрутка", "прокрутки", "+прокрутки",
+                          "прокрутку", "+прокрутку", "спин", "+спин", "спины")
+
+
+def _is_spin_grant_command(text) -> bool:
+    """«прокрутка …», «+прокрутка …», «спин …» — админская выдача прокруток."""
+    low = strip_prefix(text).lower().replace("ё", "е").strip()
+    if not low:
+        return False
+    return low.split(maxsplit=1)[0] in SPIN_GRANT_FIRST_WORDS
+
+
+def _spin_grant_read_user_sync(user_id: int):
+    """Игрок по числовому id (только чтение — новых строк не создаём)."""
+    res = (supabase.table("users")
+           .select("user_id, username, first_name")
+           .eq("user_id", int(user_id)).limit(1).execute())
+    return res.data[0] if res.data else None
+
+
+def _spin_grant_read_bonus_sync(user_id: int) -> tuple[int, int]:
+    res = (supabase.table("fwheel_bonus_spins")
+           .select("normal_spins, gold_spins")
+           .eq("user_id", int(user_id)).limit(1).execute())
+    row = (res.data or [{}])[0] if res.data else {}
+    return max(0, int(row.get("normal_spins") or 0)), max(0, int(row.get("gold_spins") or 0))
+
+
+def _spin_grant_sync(user_id: int, normal: int, gold: int) -> tuple[int, int, str]:
+    """Выдать прокрутки. Возвращает (всего_обычных, всего_золотых, как_выдали).
+
+    Сначала атомарный RPC fwheel_grant_spins (миграция
+    20261228000000_fwheel_grant_spins.sql). Если функции в базе ещё нет —
+    обычный upsert, как в api.py для рефералов: команда должна работать и до
+    применения миграции. А вот если функция ЕСТЬ и ответила ошибкой
+    (например, NOTHING_TO_GRANT), это уже не «нет миграции» — говорим админу.
+    """
+    rows = None
+    try:
+        res = supabase.rpc("fwheel_grant_spins", {
+            "p_user_id": int(user_id),
+            "p_normal": max(0, int(normal)),
+            "p_gold": max(0, int(gold)),
+        }).execute()
+        rows = res.data if isinstance(res.data, list) else ([res.data] if res.data else [])
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("fwheel_grant_spins RPC недоступен, выдаём напрямую: %s", exc)
+        rows = None
+
+    if rows:
+        if rows[0].get("ok"):
+            return (int(rows[0].get("normal_spins") or 0),
+                    int(rows[0].get("gold_spins") or 0), "rpc")
+        raise RuntimeError(str(rows[0].get("code") or "RPC_ERROR"))
+
+    cur_normal, cur_gold = _spin_grant_read_bonus_sync(user_id)
+    new_normal = cur_normal + max(0, int(normal))
+    new_gold = cur_gold + max(0, int(gold))
+    supabase.table("fwheel_bonus_spins").upsert({
+        "user_id": int(user_id),
+        "normal_spins": new_normal,
+        "gold_spins": new_gold,
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }, on_conflict="user_id").execute()
+    return new_normal, new_gold, "upsert"
+
+
+@dp.message(Command("spin"))
+@dp.message(Command("prokrutka"))
+@dp.message(F.text.func(_is_spin_grant_command))
+async def cmd_admin_grant_spins(message: Message):
+    """Админская команда «прокрутка @user [кол-во] [золотая]» (или ответом)."""
+    if not is_admin(message.from_user.id):
+        return await message.answer("❌ Команда доступна только администраторам бота.")
+    try:
+        await message.delete()
+    except Exception:
+        pass
+
+    raw = strip_prefix(message_text(message)).strip()
+    parts = raw.split(maxsplit=1)
+    arg_str = parts[1].strip() if len(parts) > 1 else ""
+
+    reply_user = None
+    if message.reply_to_message and message.reply_to_message.from_user:
+        reply_user = message.reply_to_message.from_user
+
+    if not arg_str and reply_user is None:
+        return await message.answer(
+            "🎡 <b>Выдать прокрутки Колеса Фортуны</b>\n\n"
+            "Формат: <code>прокрутка @user [кол-во] [золотая]</code>\n"
+            "Примеры:\n"
+            "• <code>прокрутка @user</code> — 1 обычная прокрутка\n"
+            "• <code>прокрутка @user 3</code> — 3 обычные\n"
+            "• ответом на сообщение: <code>прокрутка 2</code>\n"
+            "• <code>прокрутка @user золотая</code> — золотая (крупный сектор)\n\n"
+            f"Или билетом с кодом: <code>/plus_bilet 1 @user</code> "
+            f"(максимум за раз — {fortune_wheel.MAX_GRANT_SPINS})",
+            parse_mode="HTML",
+        )
+
+    parsed = fortune_wheel.parse_grant_spins_args(arg_str)
+    count = int(parsed["count"])
+    kind = str(parsed["kind"])
+
+    if reply_user is not None:
+        target_id = int(reply_user.id)
+        target_username = (reply_user.username or "").strip()
+    else:
+        raw_target = str(parsed["target"] or "").strip()
+        if not raw_target:
+            return await message.answer(
+                "❌ Кому выдать? Формат: <code>прокрутка @user [кол-во] [золотая]</code> "
+                "или ответом на сообщение игрока.",
+                parse_mode="HTML",
+            )
+        if raw_target.isdigit():
+            target_id = int(raw_target)
+            row = await asyncio.to_thread(_spin_grant_read_user_sync, target_id)
+            if not row:
+                return await message.answer(
+                    f"❌ Игрока с id <code>{target_id}</code> нет в базе.", parse_mode="HTML")
+            target_username = str(row.get("username") or "").strip()
+        else:
+            found = await get_user_global(raw_target)
+            if not found:
+                return await message.answer(
+                    f"❌ Игрок {safe_text(raw_target)} не найден в базе.", parse_mode="HTML")
+            target_id = int(found.id)
+            target_username = str(getattr(found, "username", "") or "").strip()
+
+    normal = count if kind != "gold" else 0
+    gold = count if kind == "gold" else 0
+
+    try:
+        total_normal, total_gold, how = await asyncio.to_thread(
+            _spin_grant_sync, target_id, normal, gold)
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("Не удалось выдать прокрутки Колеса (%s): %s", target_id, exc)
+        return await message.answer(
+            f"❌ Не удалось выдать прокрутки: <code>{safe_text(str(exc)[:180])}</code>\n"
+            "Проверь, что применена миграция <code>20261228000000_fwheel_grant_spins.sql</code> "
+            "и что таблица <code>fwheel_bonus_spins</code> существует.",
+            parse_mode="HTML",
+        )
+
+    await message.answer(
+        "🎡 <b>Прокрутки Колеса Фортуны выданы!</b>\n\n"
+        f"👤 Кому: {_player_mention(target_id, target_username or f'id{target_id}')}\n"
+        f"➕ Начислено: <b>{fortune_wheel.grant_spins_text(count, kind)}</b>\n"
+        f"📦 Всего у игрока: <b>{total_normal + total_gold}</b> "
+        f"(обычных: {total_normal}, золотых: {total_gold})\n\n"
+        "Прокрутки уже доступны в колесе — код игроку не нужен.",
+        parse_mode="HTML",
+    )
+
+    # Игроку — короткое уведомление, если бот может ему написать.
+    try:
+        await bot.send_message(
+            target_id,
+            "🎡 <b>Тебе начислили прокрутку Колеса Фортуны!</b>\n\n"
+            f"Доступно: <b>{total_normal + total_gold}</b> "
+            f"(обычных: {total_normal}, золотых: {total_gold})\n"
+            "Открывай колесо и крути 🎉",
+            parse_mode="HTML",
+            reply_markup=fwheel_keyboard("fwheel=1"),
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Не удалось уведомить игрока %s о прокрутке: %s", target_id, exc)
 
 
 async def _try_activate_fwheel_ticket(message: Message, raw_code: str, silent_not_found: bool = True) -> bool:
