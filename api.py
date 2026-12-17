@@ -91,7 +91,7 @@ async def _http_json(url, method: str = "GET", params=None, payload=None, timeou
 
 
 # Номер сборки: по нему из /api/health видно, что на сервисе НЕ старый код.
-API_BUILD = "2026-12-17-task140-pocket-road-mobile-rocket"
+API_BUILD = "2026-12-17-task141-crash-smooth-mult"
 
 # Момент старта процесса. По нему видно, что сервис только что «проснулся»:
 # Render на бесплатном тарифе усыпляет Web Service через 15 минут без входящих
@@ -4888,6 +4888,8 @@ def _crash_response(initData: str):
     if crash_state["status"] == "crashed":
         crash_point_to_send = round(crash_state["crash_point"], 2)
 
+    now_ts = time.time()
+    elapsed_sec = max(0.0, now_ts - float(crash_state.get("status_start") or now_ts))
     return {
         "status": crash_state["status"], "timer": crash_state["timer"],
         "multiplier": crash_state["multiplier"],
@@ -4896,6 +4898,8 @@ def _crash_response(initData: str):
         "players": players_sorted, "history": _refresh_crash_history()[:CRASH_HISTORY_LIMIT],
         "my_status": my_status, "my_bet": my_bet, "my_cashout_mult": my_cashout, "my_win": my_win,
         "status_start": crash_state["status_start"],
+        "server_time": now_ts,
+        "elapsed": round(elapsed_sec, 4),
     }
 
 

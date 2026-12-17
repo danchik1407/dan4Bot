@@ -575,6 +575,9 @@ let crashStateUpdatedAt = 0;
 let animFrameId = null;
 let isAnimatingFlight = false;
 let flightStartTime = 0;
+let flightAnchorPerf = 0;
+let crashDisplayedMult = 1.0;
+let crashFlightRoundId = null;
 
 // ================= ЗВУКИ =================
 const AudioContextClass = window.AudioContext || window.webkitAudioContext;
@@ -8047,7 +8050,49 @@ async function crashAction() {
     isProcessing = false;
 }
 
-// ИДЕАЛЬНО ПЛАВНАЯ АНИМАЦИЯ
+function crashMultForElapsed(elapsed) {
+    const e = Math.max(0, Number.isFinite(elapsed) ? elapsed : 0);
+    if (e <= 2.0) {
+        const t = e / 2.0;
+        return 1.0 + (t * t) * 0.2;
+    }
+    return 1.2 + (e - 2.0) * 0.15 + Math.pow(e - 2.0, 1.2) * 0.05;
+}
+
+function crashSyncFlightAnchor(state, receivedAtPerf) {
+    if (!state || state.status !== 'flying') return;
+    let serverElapsed = Number(state.elapsed);
+    if (!Number.isFinite(serverElapsed) || serverElapsed < 0) {
+        const srvNow = Number(state.server_time);
+        const srvStart = Number(state.status_start);
+        if (Number.isFinite(srvNow) && Number.isFinite(srvStart)) {
+            serverElapsed = Math.max(0, srvNow - srvStart);
+        } else if (Number.isFinite(srvStart)) {
+            serverElapsed = Math.max(0, (Date.now() / 1000) - srvStart);
+        } else {
+            serverElapsed = 0;
+        }
+    }
+    const impliedAnchor = receivedAtPerf - serverElapsed * 1000;
+    const isNewRound = (state.round_id != null && state.round_id !== crashFlightRoundId);
+    if (!flightAnchorPerf || isNewRound) {
+        crashFlightRoundId = state.round_id != null ? state.round_id : crashFlightRoundId;
+        flightAnchorPerf = impliedAnchor;
+        const srvMult = Number(state.multiplier);
+        const base = Math.max(1.0, crashMultForElapsed(serverElapsed), Number.isFinite(srvMult) ? srvMult : 1.0);
+        crashDisplayedMult = isNewRound ? base : Math.max(crashDisplayedMult, base);
+    } else {
+        // Плавная подстройка часов без скачков: компенсируем дрейф сети мягко.
+        const diffMs = impliedAnchor - flightAnchorPerf;
+        if (Math.abs(diffMs) > 2500) {
+            flightAnchorPerf = impliedAnchor;
+        } else {
+            flightAnchorPerf += diffMs * 0.22;
+        }
+    }
+}
+
+// ИДЕАЛЬНО ПЛАВНАЯ 60 FPS АНИМАЦИЯ БЕЗ РЫВКОВ МЕЖДУ ПОЛЛАМИ
 function animateFlight() {
     if (!currentCrashData || currentCrashData.status !== 'flying') {
         isAnimatingFlight = false;
@@ -8059,31 +8104,28 @@ function animateFlight() {
     const rocketEl = el('crash-rocket');
     const field = el('crash-field');
 
-    if (!isAnimatingFlight && currentCrashData.status_start) {
-        flightStartTime = currentCrashData.status_start;
-        isAnimatingFlight = true;
+    const nowPerf = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+    if (!flightAnchorPerf) {
+        crashSyncFlightAnchor(currentCrashData, nowPerf);
     }
 
-    const rawElapsed = (Date.now() / 1000) - (Number(flightStartTime) || (Date.now() / 1000));
-    const elapsed = Math.max(0, Number.isFinite(rawElapsed) ? rawElapsed : 0);
-
-    let smoothMult = 1.0;
-    if (elapsed <= 2.0) {
-        const t = elapsed / 2.0;
-        smoothMult = 1.0 + (t ** 2) * 0.2;
-    } else {
-        smoothMult = 1.2 + (elapsed - 2.0) * 0.15 + Math.pow(elapsed - 2.0, 1.2) * 0.05;
+    const elapsed = Math.max(0, (nowPerf - flightAnchorPerf) / 1000);
+    const targetMult = crashMultForElapsed(elapsed);
+    // Множитель никогда не «замирает» в ожидании следующего ответа сервера и не прыгает назад.
+    if (Number.isFinite(targetMult) && targetMult >= crashDisplayedMult) {
+        crashDisplayedMult += (targetMult - crashDisplayedMult) * 0.38;
+        if (targetMult - crashDisplayedMult < 0.002) crashDisplayedMult = targetMult;
     }
-
-    const serverMult = Number(currentCrashData.multiplier);
-    if (Number.isFinite(serverMult) && serverMult > 0 && smoothMult > serverMult) {
-        smoothMult = serverMult;
-    }
-    if (!Number.isFinite(smoothMult) || smoothMult < 1) smoothMult = 1.0;
+    const smoothMult = Math.max(1.0, Number.isFinite(crashDisplayedMult) ? crashDisplayedMult : 1.0);
 
     if (multEl) {
         multEl.innerText = `x${smoothMult.toFixed(2)}`;
         multEl.style.color = smoothMult > 2 ? '#ffcc00' : '#fff';
+    }
+
+    const livePill = el('crash-live-pill');
+    if (livePill) {
+        livePill.innerText = `x${smoothMult.toFixed(2)}`;
     }
 
     const btn = el('crash-btn');
@@ -8120,8 +8162,12 @@ async function pollCrashStateOnce() {
     if (!document.getElementById('screen-crash').classList.contains('active')) return;
     try {
         const url = `${API_URL}/api/crash_state?initData=${encodeURIComponent(tg.initData || '')}`;
+        const reqStartedPerf = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
         const res = await fetch(url);
         const state = await res.json().catch(() => ({}));
+        const receivedPerf = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+        // Компенсируем половину RTT, чтобы локальный полёт шёл вровень с сервером.
+        const halfRttMs = Math.min(400, Math.max(0, (receivedPerf - reqStartedPerf) / 2));
         // Тихий выход: кратковременные 5xx/429 от Render — это не ошибка игрока,
         // а console.error каждые 400 мс забивал консоль и мешал искать настоящие баги.
         if (!res.ok || !state.status) {
@@ -8144,11 +8190,14 @@ async function pollCrashStateOnce() {
 
         if (state.status === 'waiting') {
             if (isAnimatingFlight) { cancelAnimationFrame(animFrameId); isAnimatingFlight = false; }
+            flightAnchorPerf = 0;
+            crashDisplayedMult = 1.0;
+            crashFlightRoundId = state.round_id || null;
 
             statusEl.innerText = `Ставки: ${state.timer} сек`; statusEl.style.color = '#ffcc00';
             multEl.innerText = 'x1.00'; multEl.style.color = '#fff';
             betContainer.style.display = 'block';
-            rocketEl.style.left = '40px'; rocketEl.style.bottom = '40px'; rocketEl.style.transform = 'rotate(45deg)'; rocketEl.style.opacity = '1';
+            rocketEl.style.left = '34px'; rocketEl.style.bottom = '38px'; rocketEl.style.transform = 'rotate(44deg)'; rocketEl.style.opacity = '1';
             document.getElementById('crash-flame').style.display = 'block'; document.getElementById('crash-explosion').style.display = 'none';
 
             if (state.my_status === 'none') { btn.disabled = false; btn.innerText = 'Поставить ставку'; btn.style.background = '#007aff'; }
@@ -8156,16 +8205,20 @@ async function pollCrashStateOnce() {
 
         } else if (state.status === 'ready') {
             if (isAnimatingFlight) { cancelAnimationFrame(animFrameId); isAnimatingFlight = false; }
+            flightAnchorPerf = 0;
+            crashDisplayedMult = 1.0;
+            crashFlightRoundId = state.round_id || null;
 
             statusEl.innerText = `Готовность: ${state.timer} сек`; statusEl.style.color = '#ff9500';
             multEl.innerText = 'x1.00'; multEl.style.color = '#fff';
             betContainer.style.display = 'none';
-            rocketEl.style.left = '40px'; rocketEl.style.bottom = '40px';
+            rocketEl.style.left = '34px'; rocketEl.style.bottom = '38px'; rocketEl.style.transform = 'rotate(44deg)';
             btn.disabled = true; btn.innerText = `Готовность ${state.timer}...`; btn.style.background = '#555';
 
         } else if (state.status === 'flying') {
             statusEl.innerText = 'Идёт полет...'; statusEl.style.color = '#34c759';
             betContainer.style.display = 'none';
+            crashSyncFlightAnchor(state, receivedPerf - halfRttMs);
 
             if (!isAnimatingFlight) {
                 isAnimatingFlight = true;
@@ -8183,6 +8236,7 @@ async function pollCrashStateOnce() {
 
         } else if (state.status === 'crashed') {
             if (isAnimatingFlight) { cancelAnimationFrame(animFrameId); isAnimatingFlight = false; }
+            flightAnchorPerf = 0;
 
             statusEl.innerText = 'КРАШ!'; statusEl.style.color = '#ff3b30';
             multEl.innerText = `x${(state.crash_point || 0).toFixed(2)}`; multEl.style.color = '#ff3b30';
@@ -8210,7 +8264,10 @@ async function pollCrashStateOnce() {
             firstDiv.style.fontWeight = '900';
             if (state.status === 'waiting') firstDiv.innerText = 'Ожидание';
             else if (state.status === 'ready') firstDiv.innerText = 'Готовность';
-            else if (state.status === 'flying') firstDiv.innerText = `x${state.multiplier.toFixed(2)}`;
+            else if (state.status === 'flying') {
+                firstDiv.id = 'crash-live-pill';
+                firstDiv.innerText = `x${Math.max(1.0, crashDisplayedMult || Number(state.multiplier) || 1).toFixed(2)}`;
+            }
             else if (state.status === 'crashed') { firstDiv.innerText = `x${state.crash_point.toFixed(2)}`; firstDiv.style.background = '#ff3b30'; firstDiv.style.color = '#fff'; }
             historyEl.appendChild(firstDiv);
 
