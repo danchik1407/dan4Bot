@@ -755,13 +755,21 @@ function syncFwheelClaims(serverClaims, inv) {
 }
 
 function updateUI() {
-    const shown = balanceKnown ? balance : '…';
-    document.getElementById('user-balance').innerText = shown;
-    document.getElementById('profile-coins').innerText = shown;
-    document.getElementById('profile-keys').innerText = keys;
+    const shown = balanceKnown ? formatCoins(balance) : '…';
+    const userBalEl = document.getElementById('user-balance');
+    if (userBalEl) userBalEl.innerText = shown;
+    const profCoinsEl = document.getElementById('profile-coins');
+    if (profCoinsEl) {
+        profCoinsEl.innerText = shown;
+        profCoinsEl.style.fontSize = shown.length >= 13 ? '12.5px' : (shown.length >= 10 ? '14px' : (shown.length >= 8 ? '16px' : ''));
+    }
+    const keysEl = document.getElementById('profile-keys');
+    if (keysEl) keysEl.innerText = formatCoins(keys);
     const daysEl = document.getElementById('profile-days');
-    if (daysEl) daysEl.innerText = daysInGame;
+    if (daysEl) daysEl.innerText = formatCoins(daysInGame);
     document.querySelectorAll('.game-balance-val').forEach(el => { el.innerText = shown; });
+    const roadBalEl = document.getElementById('road-balance');
+    if (roadBalEl && balanceKnown) roadBalEl.textContent = shown;
     // Задача 75/136: подарки (Мишка/Сердце) показываются только в «Кармане», когда реально выпали.
     renderUpgrade();
     updateUpgradeStatsUI();
@@ -1065,7 +1073,7 @@ async function diagnoseProfile() {
         });
         if (!res.ok) return '';
         const data = await res.json().catch(() => ({}));
-        if (data && data.ok && data.row) return `сервер видит ${data.row.coins} коинов`;
+        if (data && data.ok && data.row) return `сервер видит ${formatCoins(data.row.coins)} коинов`;
         return (data && data.reason) ? String(data.reason) : '';
     } catch (e) { return ''; }
 }
@@ -2645,7 +2653,7 @@ async function claimPassiveIncome(options) {
         if (data.accrued > 0) {
             playSound('coin');
             if (!silent) {
-                tg.showAlert(`💤 Пассивный доход: +${data.accrued} коинов за всё прошедшее время`);
+                tg.showAlert(`💤 Пассивный доход: +${formatCoins(data.accrued)} коинов за всё прошедшее время`);
             }
             balance = Number(data.new_balance) || balance;
             balanceKnown = true;
@@ -3315,7 +3323,7 @@ function chestRouletteItemHtml(kind, amount) {
         return `<img class="cap-img" src="${CHEST_CAPSULE_IMG}" alt="капсула" loading="lazy">` +
                '<span>Капсула</span>';
     }
-    return `${COIN_IMG}<span>${amount}</span>`;
+    return `${COIN_IMG}<span>${formatCoins(amount)}</span>`;
 }
 
 // Подпись капсулы для окна награды: картинка маленькая, поэтому и в тексте.
@@ -3698,8 +3706,7 @@ function caseCoinImg(cls) {
 }
 
 function caseFormatCoins(amount) {
-    const n = Number(amount) || 0;
-    return n >= 10000 ? n.toLocaleString('ru-RU').replace(/\u00a0/g, ' ') : String(n);
+    return formatCoins(amount);
 }
 
 function casePrizeName(reward) {
@@ -3862,7 +3869,7 @@ async function openAgCase() {
     if (caseOpening) return;
     const price = Number(caseInfo && caseInfo.price) || 1500;
     if (balanceKnown && balance < price) {
-        return tg.showAlert(`Кейс стоит ${price} коинов, у вас ${balance}. Не хватает ${price - balance}`);
+        return tg.showAlert(`Кейс стоит ${formatCoins(price)} коинов, у вас ${formatCoins(balance)}. Не хватает ${formatCoins(price - balance)}`);
     }
     if (caseAutoCloseTimer) {
         clearTimeout(caseAutoCloseTimer);
@@ -9492,15 +9499,16 @@ function roadApplyState(data, reqSeq, preserveActive) {
     const protectRound = isStale || road.busy || road.stepInFlight || road.auto.running
         || (preserveActive && hasLocalActive && !data.round);
 
+    const hasServerBal = data && data.balance !== undefined && data.balance !== null;
     if (!protectRound) {
-        road.balance = roadNumber(data.balance);
+        if (hasServerBal) { road.balance = roadNumber(data.balance); road.balanceLoaded = true; }
         road.round = data.round || null;
     } else if (!hasLocalActive && !road.busy && !road.stepInFlight && data.round && data.round.status === 'active') {
-        road.balance = roadNumber(data.balance);
+        if (hasServerBal) { road.balance = roadNumber(data.balance); road.balanceLoaded = true; }
         road.round = data.round;
     }
     roadBuildDifficulty();
-    roadRenderBalance();
+    if (hasServerBal || road.balanceLoaded) roadRenderBalance();
     roadRenderDebug();
     roadRulesTable(data);
     roadRenderBuild();
@@ -9542,10 +9550,12 @@ function roadApplyCardState() {
 }
 
 function roadRenderBalance() {
+    const formatted = formatCoins(road.balance);
     const el = document.getElementById('road-balance');
-    if (el) el.textContent = formatCoins(road.balance);
-    const header = document.querySelector('.game-balance-val');
-    if (header) header.textContent = formatCoins(road.balance);
+    if (el) el.textContent = formatted;
+    document.querySelectorAll('.game-balance-val').forEach(node => { node.textContent = formatted; });
+    const topBal = document.getElementById('user-balance');
+    if (topBal) topBal.textContent = formatted;
 }
 
 // ------------------------------------------------------------- поле --------
@@ -11198,7 +11208,7 @@ function fwheelShowWinModal(data) {
     if (title) {
         title.textContent = isGift
             ? String(data.prize_title || 'Подарок')
-            : `+${Number(data.prize_amount) || 0} коинов`;
+            : `+${formatCoins(Number(data.prize_amount) || 0)} коинов`;
     }
     if (sub) {
         sub.textContent = isGift
@@ -11362,9 +11372,9 @@ function fwheelRenderLeaderboard() {
     } else {
         list.innerHTML = fwheel.lbItems.map(item => {
             const wonParts = [];
-            if (Number(item.coins_won) > 0) wonParts.push(`${Number(item.coins_won)} 🪙`);
-            if (Number(item.bears_won) > 0) wonParts.push(`${Number(item.bears_won)} 🐻`);
-            if (Number(item.hearts_won) > 0) wonParts.push(`${Number(item.hearts_won)} ❤️`);
+            if (Number(item.coins_won) > 0) wonParts.push(`${formatCoins(Number(item.coins_won))} 🪙`);
+            if (Number(item.bears_won) > 0) wonParts.push(`${formatCoins(Number(item.bears_won))} 🐻`);
+            if (Number(item.hearts_won) > 0) wonParts.push(`${formatCoins(Number(item.hearts_won))} ❤️`);
             const wonText = wonParts.length ? wonParts.join(' + ') : '0 🪙';
             const avatar = item.avatar_url
                 ? `${API_URL}${item.avatar_url}`
@@ -11375,7 +11385,7 @@ function fwheelRenderLeaderboard() {
                 + `<img class="fwheel-lb-avatar" src="${avatar}" alt="" loading="lazy" onerror="this.src='${miniappAsset('avatar_placeholder.svg')}'">`
                 + `<span class="fwheel-lb-name">${escapeHtml(item.display_name || 'Игрок')}</span>`
                 + `</div>`
-                + `<div class="fwheel-lb-spins">${Number(item.spins_total) || 0}</div>`
+                + `<div class="fwheel-lb-spins">${formatCoins(Number(item.spins_total) || 0)}</div>`
                 + `<div class="fwheel-lb-won">${wonText}</div>`
                 + `</div>`;
         }).join('');

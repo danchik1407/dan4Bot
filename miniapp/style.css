@@ -55,10 +55,10 @@ body { background: var(--bg); color: var(--text); padding-bottom: 90px; overflow
 }
 .profile-badge img { width: 28px; height: 28px; border-radius: 50%; display: block; object-fit: cover; }
 .profile-badge span { font-weight: 700; font-size: 15px; font-style: italic; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.balance-badge { display: flex; align-items: center; flex: 0 0 auto; background: #1a2b4c; border: 1px solid #2a4b8c; padding: 6px 6px 6px 12px; border-radius: 20px; }
-.balance-badge #user-balance { white-space: nowrap; font-variant-numeric: tabular-nums; }
-.balance-badge span { font-weight: 800; font-size: 15px; margin-right: 8px; }
-.plus-btn { background: var(--accent); color: white; border: none; border-radius: 50%; width: 22px; height: 22px; font-weight: 800; cursor: pointer; display: flex; justify-content: center; align-items: center; font-size: 16px; }
+.balance-badge { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; background: #1a2b4c; border: 1px solid #2a4b8c; padding: 6px 7px 6px 11px; border-radius: 20px; }
+.balance-badge #user-balance { white-space: nowrap; font-variant-numeric: tabular-nums; letter-spacing: 0.25px; }
+.balance-badge span { font-weight: 800; font-size: 14.5px; margin-right: 2px; }
+.plus-btn { background: var(--accent); color: white; border: none; border-radius: 50%; width: 22px; height: 22px; font-weight: 800; cursor: pointer; display: flex; justify-content: center; align-items: center; font-size: 16px; flex: 0 0 auto; }
 
 main { padding: 0 16px; }
 /* Задача 43: вкладки открывались «как будто с пингом» — виновата была
@@ -956,10 +956,11 @@ html.ny .up-circle-spinning .up-arrow::before { background: #fff; }
     flex: 0 0 auto;
 }
 /* Контекстные множители: icon-места чуть крупнее текста. */
-.balance-badge .coin-img { width: 1.15em; height: 1.15em; margin: 0 0.1em 0 0; }
+.balance-badge .coin-img { width: 1.18em; height: 1.18em; margin: 0; }
 #passive-rate .coin-img, .extra-value .coin-img { width: 1.05em; height: 1.05em; margin: 0 1px; }
 .up-slot-icon .coin-img { width: 1em; height: 1em; margin: 0; filter: drop-shadow(0 0 16px rgba(59, 130, 246, 0.55)); }
 .game-balance-badge .coin-img { width: 1.1em; height: 1.1em; margin: 0; }
+.game-balance-val, #profile-coins { font-variant-numeric: tabular-nums; letter-spacing: 0.25px; white-space: nowrap; }
 .stat-icon .coin-img { width: 1.35em; height: 1.35em; margin: 0; }
 .up-from-emoji .coin-img { width: 1.1em; height: 1.1em; margin: 0; }
 .up-to-tile-icon .coin-img { width: 1.5em; height: 1.5em; margin: 0; }
@@ -1065,7 +1066,8 @@ body.maintenance { overflow: hidden; }
 
 /* Три блока статистики в профиле (баланс / ключи / дни) должны влезать в строку. */
 .stats-row { flex-wrap: wrap; }
-.stats-row .stat-box { min-width: 88px; padding: 12px 8px; }
+.stats-row .stat-box { min-width: 0; padding: 12px 6px; overflow: hidden; }
+.stats-row .stat-box:first-child { flex: 1.45; }
 .stats-row .stat-label { font-size: 11px; text-align: center; }
 
 /* ================= БАННЕР СИНХРОНИЗАЦИИ ================= */

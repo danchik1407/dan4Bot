@@ -1804,10 +1804,13 @@ async def cmd_admin_withdraw(message: Message):
     except:
         return await message.answer("❌ Укажи число.")
     user = await get_user(target.id, target.username)
-    if user["coins"] < amount: return await message.answer(f"❌ У пользователя только {user['coins']} коинов")
+    if user["coins"] < amount:
+        return await message.answer(f"❌ У пользователя только {user['coins']:,} коинов".replace(",", " "))
     await update_user(target.id, coins=user["coins"] - amount)
+    amt_s = f"{amount:,}".replace(",", " ")
+    rem_s = f"{user['coins'] - amount:,}".replace(",", " ")
     await message.answer(
-        f"💸 <b>Коины списаны!</b>\n👤 У кого: @{target.username}\n➖ Снято: <b>{amount}</b> коинов\nОстаток: <b>{user['coins'] - amount}</b> коинов",
+        f"💸 <b>Коины списаны!</b>\n👤 У кого: @{target.username}\n➖ Снято: <b>{amt_s}</b> коинов\nОстаток: <b>{rem_s}</b> коинов",
         parse_mode="HTML")
 
 
@@ -1833,8 +1836,10 @@ async def cmd_admin_add(message: Message):
         return await message.answer("❌ Укажи число.")
     user = await get_user(target.id, target.username)
     await update_user(target.id, coins=user["coins"] + amount)
+    amt_s = f"{amount:,}".replace(",", " ")
+    bal_s = f"{user['coins'] + amount:,}".replace(",", " ")
     await message.answer(
-        f"💰 <b>Карман пополнен!</b>\n👤 Кому: @{safe_text(target.username)}{_crown_suffix(target.id)}\n➕ Начислено: <b>{amount}</b> коинов\n📊 Баланс: <b>{user['coins'] + amount}</b> коинов",
+        f"💰 <b>Карман пополнен!</b>\n👤 Кому: @{safe_text(target.username)}{_crown_suffix(target.id)}\n➕ Начислено: <b>{amt_s}</b> коинов\n📊 Баланс: <b>{bal_s}</b> коинов",
         parse_mode="HTML")
 
 
@@ -1879,12 +1884,15 @@ async def cmd_transfer(message: Message):
     if today != last_reset: daily_sent = 0
 
     if int(message.from_user.id) not in ADMIN_IDS:
+        lim_s = f"{DAILY_TRANSFER_LIMIT:,}".replace(",", " ")
+        sent_s = f"{daily_sent:,}".replace(",", " ")
         if amount > DAILY_TRANSFER_LIMIT: return await message.answer(
-            f"❌ Максимальная сумма перевода {DAILY_TRANSFER_LIMIT} коинов")
+            f"❌ Максимальная сумма перевода {lim_s} коинов")
         if daily_sent + amount > DAILY_TRANSFER_LIMIT: return await message.answer(
-            f"❌ Превышен дневной лимит переводов ({DAILY_TRANSFER_LIMIT} коинов). Вы уже отправили сегодня: {daily_sent} коинов")
+            f"❌ Превышен дневной лимит переводов ({lim_s} коинов). Вы уже отправили сегодня: {sent_s} коинов")
 
-    if user["coins"] < amount: return await message.answer(f"❌ Недостаточно коинов. У тебя: {user['coins']} коинов")
+    if user["coins"] < amount:
+        return await message.answer(f"❌ Недостаточно коинов. У тебя: {user['coins']:,} коинов".replace(",", " "))
 
     target_user = await get_user(target.id, target.username)
     new_daily_sent = daily_sent + amount
@@ -2268,11 +2276,13 @@ async def cmd_promo(message: Message):
         inventory.extend([item_id] * amount)
         await update_user(message.from_user.id, inventory=json.dumps(inventory, ensure_ascii=False))
         reward_text = f"{item['emoji']} <b>{item['name']}</b> × {amount}"
-        balance_text = f"\n💰 Баланс: <b>{user['coins']}</b> коинов"
+        bal_s = f"{int(user.get('coins') or 0):,}".replace(",", " ")
+        balance_text = f"\n💰 Баланс: <b>{bal_s}</b> коинов"
     else:
         await update_user(message.from_user.id, coins=user["coins"] + amount)
         reward_text = f"<b>{coin_amount(amount)}</b>"
-        balance_text = f"\n💰 Новый баланс: <b>{user['coins'] + amount}</b> коинов"
+        bal_s = f"{int(user.get('coins') or 0) + amount:,}".replace(",", " ")
+        balance_text = f"\n💰 Новый баланс: <b>{bal_s}</b> коинов"
 
     # Отметку «этот игрок уже активировал» пишем отдельно от выдачи награды:
     # если база её не примет (RLS), награда всё равно должна остаться у игрока,
@@ -2313,11 +2323,14 @@ async def cmd_pocket(message: Message):
 
     inv = parse_inventory(user.get("inventory"))
     name = _player_mention(target.id, getattr(target, "username", None))
-    text = f"💰 <b>Карман {name}</b>\n\n👛 Баланс: <b>{user['coins']}</b> коинов\n"
+    coins_str = f"{int(user.get('coins') or 0):,}".replace(",", " ")
+    text = f"💰 <b>Карман {name}</b>\n\n👛 Баланс: <b>{coins_str}</b> коинов\n"
     # Задача 72: «в кармане» теперь видно и любовь — ❤️ Love у пары или
     # 💔 Unlove у одиночки. Раньше эти числа жили только в «любовь инфа».
     love_line = await _pocket_love_line(target.id)
-    if user.get("keys", 0) > 0: text += f"🔑 Ключи: <b>{user['keys']}</b>\n"
+    if user.get("keys", 0) > 0:
+        keys_str = f"{int(user.get('keys') or 0):,}".replace(",", " ")
+        text += f"🔑 Ключи: <b>{keys_str}</b>\n"
     if love_line: text += love_line
     # Задача 93: снежинки видны и в кармане бота — та же коллекция, что в аппке.
     # Это декор: передавать/покупать/обменивать нельзя, поэтому просто число.
