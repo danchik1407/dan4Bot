@@ -192,6 +192,16 @@ for preview_id in ("mp-mines", "mp-crash", "mp-arena", "mp-road", "mp-upgrade"):
     check(f'id="{preview_id}"' in html_src, f"превью-анимация {preview_id} добавлена в главное меню")
 check("initMenuPreviews" in js_src, "контроллер превью-анимаций меню добавлен в app.js")
 
+# 9) Задача 146: синхронизация рефералов Колеса Фортуны с профилем и статистикой без дублей
+check("def _merge_referral_rows(" in api_src and "def _sync_fwheel_referral_to_referrals_sync(" in api_src,
+      "функции объединения и синхронизации рефералов Колеса с профилем добавлены в api.py")
+check("_sync_fwheel_referral_to_referrals_sync(uid, referrer_id)" in api_src,
+      "_fwheel_complete_pending_referral_sync синхронизирует новых рефералов в referrals")
+check("def _merge_profile_referrals_bot(" in bot_src and 'fwheel_referrals' in bot_src,
+      "!аурапрофиль и статистика бота учитывают fwheel_referrals без дублей")
+check("data.fwheel_count" in js_src and "Из них по ссылке Колеса Фортуны" in js_src,
+      "карточка рефералов в профиле Mini App отображает учтённые рефералы Колеса")
+
 print(f"\nИТОГО: {OK} ok, {FAIL} fail")
 sys.exit(1 if FAIL else 0)
 

@@ -5267,7 +5267,17 @@ def _admin_stats_sync():
     except Exception:
         pass
     try:
-        data["referrals"] = len(supabase.table("referrals").select("referred_id").execute().data or [])
+        ref_ids = set()
+        for tbl in ("referrals", "fwheel_referrals"):
+            try:
+                rows = supabase.table(tbl).select("referred_id").execute().data or []
+                for row in rows:
+                    rid = row.get("referred_id")
+                    if rid is not None:
+                        ref_ids.add(int(rid))
+            except Exception:
+                continue
+        data["referrals"] = len(ref_ids)
     except Exception:
         pass
     return data
@@ -5977,11 +5987,16 @@ async def _mark_bot_started(user_id: int, username: str = "", first_name: str = 
 
 
 async def _user_existed_before_start(user_id: int) -> bool:
-    """True если пользователь уже был в боте (есть в users / fwheel_spins / fwheel_referrals)."""
+    """True если пользователь уже был в боте (есть в users / fwheel_spins / fwheel_referrals / referrals)."""
     uid = int(user_id)
 
     def _check() -> bool:
-        for table, col in (("users", "user_id"), ("fwheel_spins", "user_id"), ("fwheel_referrals", "referred_id")):
+        for table, col in (
+            ("users", "user_id"),
+            ("fwheel_spins", "user_id"),
+            ("fwheel_referrals", "referred_id"),
+            ("referrals", "referred_id"),
+        ):
             try:
                 res = supabase.table(table).select(col).eq(col, uid).limit(1).execute()
                 if res.data:
@@ -6598,11 +6613,41 @@ async def cmd_tag(message: Message):
 _AURA_PROFILE_ALIASES = ("аурапрофиль", "auraprofile", "аура профиль")
 
 
+def _merge_profile_referrals_bot(ref_rows: list, fw_rows: list) -> tuple[int, int, int]:
+    """Вернуть `(total_invited, earned_coins, fwheel_invited)` без дублей по `referred_id`."""
+    seen: set[int] = set()
+    earned = 0
+    for ref in (ref_rows or []):
+        rid = ref.get("referred_id")
+        if rid is not None:
+            try:
+                seen.add(int(rid))
+            except (TypeError, ValueError):
+                pass
+        if str(ref.get("status") or "paid").lower() in ("paid", "ok", "done"):
+            try:
+                earned += int(ref.get("reward") or 0)
+            except (TypeError, ValueError):
+                pass
+    fw_seen: set[int] = set()
+    for fw in (fw_rows or []):
+        rid = fw.get("referred_id")
+        if rid is None:
+            continue
+        try:
+            rid_i = int(rid)
+        except (TypeError, ValueError):
+            continue
+        fw_seen.add(rid_i)
+        seen.add(rid_i)
+    return len(seen), earned, len(fw_seen)
+
+
 def _aura_profile_sync(uid: int) -> dict:
     """Сырьё для таблицы профиля: всё, что можно прочитать без сети."""
     data = {
         "user_id": int(uid), "coins": 0, "keys": 0, "days": 0,
-        "inventory": [], "ref_invited": 0, "ref_earned": 0,
+        "inventory": [], "ref_invited": 0, "ref_earned": 0, "ref_fwheel": 0,
         "snowflakes": 0, "board_earned": None, "board_place": None,
         "stats": {},
     }
@@ -6637,15 +6682,22 @@ def _aura_profile_sync(uid: int) -> dict:
         data["stats"] = player_stats.read_stats(supabase, int(uid)) or {}
     except Exception as exc:  # noqa: BLE001
         logger.info("Аурапрофиль: статистика недоступна (%s)", exc)
+    refs = []
+    fw_refs = []
     try:
-        refs = (supabase.table("referrals").select("reward, status")
+        refs = (supabase.table("referrals").select("referred_id, reward, status")
                 .eq("referrer_id", int(uid)).limit(5000).execute().data) or []
-        data["ref_invited"] = len(refs)
-        data["ref_earned"] = sum(
-            int(ref.get("reward") or 0) for ref in refs
-            if str(ref.get("status") or "paid").lower() in ("paid", "ok", "done"))
     except Exception:  # noqa: BLE001 — таблицы может не быть
         pass
+    try:
+        fw_refs = (supabase.table("fwheel_referrals").select("referred_id")
+                   .eq("referrer_id", int(uid)).limit(5000).execute().data) or []
+    except Exception:  # noqa: BLE001
+        pass
+    total_inv, total_earned, fw_inv = _merge_profile_referrals_bot(refs, fw_refs)
+    data["ref_invited"] = total_inv
+    data["ref_earned"] = total_earned
+    data["ref_fwheel"] = fw_inv
     try:
         data["snowflakes"] = _snowflakes_count_sync(int(uid), data.get("inventory"))
     except Exception:  # noqa: BLE001
@@ -6742,7 +6794,9 @@ async def cmd_aura_profile(message: Message):
                _stat("best_dice_win"), _stat("best_upgrade_win"))
     lines.append(f"🏆 Лучший занос: <b>{best:,}</b> коинов".replace(",", " "))
     lines.append(f"💤 Пассив: <b>{rate:g}</b> коинов/час")
-    lines.append(f"👥 Рефералы: приглашено <b>{detail.get('ref_invited', 0)}</b> · "
+    ref_fw = int(detail.get("ref_fwheel") or 0)
+    fw_note = f" (🎡 {ref_fw})" if ref_fw > 0 else ""
+    lines.append(f"👥 Рефералы: приглашено <b>{detail.get('ref_invited', 0)}</b>{fw_note} · "
                  f"заработано <b>{detail.get('ref_earned', 0):,}</b>".replace(",", " "))
     if detail.get("board_place"):
         lines.append(f"🎄 Лидерборд: <b>#{detail['board_place']}</b> · "

@@ -2957,9 +2957,13 @@ function renderReferralStats() {
     const countEl = document.getElementById('ref-count');
     const earnedEl = document.getElementById('ref-earned');
     const linkEl = document.getElementById('ref-link');
+    const detailEl = document.getElementById('ref-detail');
     if (countEl) countEl.textContent = String(referralStats.count || 0);
     if (earnedEl) earnedEl.textContent = String(formatCoins(referralStats.earned || 0));
     if (linkEl && !linkEl.value && referralStats.link) linkEl.value = referralStats.link;
+    if (detailEl && !detailEl.textContent && Number(referralStats.fwheel_count) > 0) {
+        detailEl.textContent = `🎡 Из них по ссылке Колеса Фортуны: ${Number(referralStats.fwheel_count)}`;
+    }
 }
 
 async function loadReferralStats() {
@@ -2985,8 +2989,18 @@ async function loadReferralStats() {
             ? data.link.replace('{bot}', botName)
             : `https://t.me/${botName}?startapp=${referralCodeFor(user && user.id)}`;
         if (linkEl) linkEl.value = link;
-        if (detailEl) detailEl.textContent = data.available === false ? (data.detail || '') : '';
+        const fwCount = Number(data.fwheel_count) || 0;
+        if (detailEl) {
+            if (data.available === false) {
+                detailEl.textContent = data.detail || '';
+            } else if (fwCount > 0) {
+                detailEl.textContent = `🎡 Из них по ссылке Колеса Фортуны: ${fwCount}`;
+            } else {
+                detailEl.textContent = '';
+            }
+        }
         referralStats = {count: Number(data.count) || 0,
+                         fwheel_count: fwCount,
                          earned: Number(data.earned_paid != null ? data.earned_paid : data.earned) || 0,
                          link: link};
         renderReferralRules(data.reward_rules);

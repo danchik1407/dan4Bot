@@ -92,7 +92,7 @@ async def _http_json(url, method: str = "GET", params=None, payload=None, timeou
 
 
 # Номер сборки: по нему из /api/health видно, что на сервисе НЕ старый код.
-API_BUILD = "2026-12-19-task145-fwheel-2stars"
+API_BUILD = "2026-12-19-task146-referral-profile-sync"
 
 # Момент старта процесса. По нему видно, что сервис только что «проснулся»:
 # Render на бесплатном тарифе усыпляет Web Service через 15 минут без входящих
@@ -1746,6 +1746,7 @@ DAY_SECONDS = 86400.0
 
 # ==================== РЕФЕРАЛЬНАЯ СИСТЕМА ====================
 REFERRALS_TABLE = "referrals"
+FWHEEL_REFERRALS_TABLE = "fwheel_referrals"
 REFERRAL_REWARD_BASE = 500          # обычный реферал
 REFERRAL_REWARD_NFT2 = 800          # реферал с 2+ NFT
 REFERRAL_REWARD_PREMIUM = 2000      # premium с рейтингом и 1+ NFT
@@ -8564,32 +8565,126 @@ def _referral_parse_code(raw) -> Optional[int]:
     return _safe_int(text, None)
 
 
-def _referral_rows_for_referrer(user_id, limit: int = 100):
+def _merge_referral_rows(base_rows: list, fw_rows: list) -> list:
+    """Объединить обычные рефералы (`referrals`) и рефералы Колеса (`fwheel_referrals`).
+
+    Дедупликация идёт строго по `referred_id`: один приглашённый друг никогда
+    не считается дважды, даже если попал в обе таблицы. Рефералы Колеса без
+    записи в `referrals` считаются подтверждёнными (`status='paid'`, `reward=0`,
+    `source='fwheel'`), так как строка в `fwheel_referrals` появляется только
+    после фактического начисления реферальной прокрутки.
+    """
+    by_referred: dict[int, dict] = {}
+    ordered_keys: list[int] = []
+    for row in (base_rows or []):
+        rid = _safe_int(row.get("referred_id"), None)
+        if rid is None:
+            continue
+        item = dict(row)
+        item["referred_id"] = rid
+        item["referrer_id"] = _safe_int(row.get("referrer_id"), 0)
+        item["reward"] = _safe_int(row.get("reward"), 0)
+        item["status"] = str(row.get("status") or "pending")
+        item.setdefault("source", "app")
+        by_referred[rid] = item
+        ordered_keys.append(rid)
+
+    for fw in (fw_rows or []):
+        rid = _safe_int(fw.get("referred_id"), None)
+        if rid is None:
+            continue
+        referrer = _safe_int(fw.get("referrer_id"), 0)
+        if rid in by_referred:
+            existing = by_referred[rid]
+            # Если строка уже была синхронизирована из Колеса (reward == 0) —
+            # помечаем как 'fwheel', иначе игрок получил и монеты, и прокрутку.
+            if existing.get("reward", 0) == 0 and existing.get("status") == "paid":
+                existing["source"] = "fwheel"
+            else:
+                existing["source"] = "both"
+            if not existing.get("created_at") and fw.get("created_at"):
+                existing["created_at"] = fw.get("created_at")
+            continue
+        by_referred[rid] = {
+            "referred_id": rid,
+            "referrer_id": referrer,
+            "reward": 0,
+            "status": "paid",
+            "created_at": fw.get("created_at") or None,
+            "source": "fwheel",
+        }
+        ordered_keys.append(rid)
+
+    merged = [by_referred[rid] for rid in ordered_keys]
+    merged.sort(key=lambda r: str(r.get("created_at") or ""), reverse=True)
+    return merged
+
+
+def _fwheel_referral_rows_for_referrer(user_id, limit: int = 200):
+    try:
+        res = (supabase.table(FWHEEL_REFERRALS_TABLE)
+               .select("referred_id, referrer_id, created_at")
+               .eq("referrer_id", int(user_id)).limit(limit).execute())
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("fwheel_referrals недоступна для %s: %s", user_id, exc)
+        return "error"
+    return res.data or []
+
+
+def _referral_rows_for_referrer(user_id, limit: int = 200):
+    base_err = False
+    base_rows = []
     try:
         res = (supabase.table(REFERRALS_TABLE).select("*")
                .eq("referrer_id", int(user_id)).limit(limit).execute())
+        base_rows = res.data or []
     except Exception as exc:  # noqa: BLE001
         logger.warning("referrals недоступна: %s", exc)
+        base_err = True
+
+    fw_rows = _fwheel_referral_rows_for_referrer(user_id, limit=limit)
+    fw_err = (fw_rows == "error")
+    if base_err and fw_err:
         return "error"
-    return res.data or []
+    return _merge_referral_rows(base_rows, [] if fw_err else fw_rows)
+
+
+def _all_merged_referral_rows(limit: int = 20000) -> list:
+    base_rows = []
+    fw_rows = []
+    try:
+        base_rows = (supabase.table(REFERRALS_TABLE)
+                     .select("referrer_id, referred_id, reward, status, created_at")
+                     .limit(limit).execute().data) or []
+    except Exception as exc:  # noqa: BLE001
+        logger.info("Рефералы: таблица referrals недоступна (%s)", exc)
+    try:
+        fw_rows = (supabase.table(FWHEEL_REFERRALS_TABLE)
+                   .select("referrer_id, referred_id, created_at")
+                   .limit(limit).execute().data) or []
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Рефералы: таблица fwheel_referrals недоступна (%s)", exc)
+    return _merge_referral_rows(base_rows, fw_rows)
 
 
 def _referral_stats(user_id) -> dict:
     rows = _referral_rows_for_referrer(user_id)
     if rows == "error":
         return {"available": False, "count": 0, "earned": 0, "invited": [],
+                "fwheel_count": 0,
                 "detail": "Примените миграцию 20261109000000_economy_social.sql"}
     # Задача 43: «Заработано» — все начисления по рефералам (в т.ч. ожидающие
     # подтверждения), иначе цифра оставалась нулём даже после прихода друга.
     earned = sum(_safe_int(row.get("reward"), 0) for row in rows)
-    paid = sum(_safe_int(row.get("reward"), 0) for row in rows
-               if (row.get("status") or "") == "paid")
+    paid_rows = [row for row in rows if str(row.get("status") or "").lower() in ("paid", "ok", "done")]
+    paid = sum(_safe_int(row.get("reward"), 0) for row in paid_rows)
+    fwheel_count = sum(1 for row in rows if row.get("source") in ("fwheel", "both"))
     return {
         "available": True,
         "count": len(rows),
-        "paid_count": sum(1 for row in rows if (row.get("status") or "") == "paid"),
-        "pending": max(0, len(rows) - sum(1 for row in rows
-                                           if (row.get("status") or "") == "paid")),
+        "paid_count": len(paid_rows),
+        "pending": max(0, len(rows) - len(paid_rows)),
+        "fwheel_count": fwheel_count,
         "earned": earned,
         "earned_paid": paid,
         # Сколько дают за друга — те же числа, что платит сервер (никаких
@@ -8598,7 +8693,8 @@ def _referral_stats(user_id) -> dict:
                          "premium": REFERRAL_REWARD_PREMIUM},
         "invited": [{"user_id": row.get("referred_id"),
                      "reward": _safe_int(row.get("reward"), 0),
-                     "status": row.get("status") or "pending"} for row in rows[:20]],
+                     "status": row.get("status") or "pending",
+                     "source": row.get("source") or "app"} for row in rows[:20]],
         # Шаблон оставлен для старого клиента: /api/referrals подменяет его
         # готовой ссылкой на настоящего бота.
         "link": f"https://t.me/{{bot}}?startapp=ref_{int(user_id)}",
@@ -8626,6 +8722,14 @@ async def referral_bind(data: ReferralBindRequest):
         raise HTTPException(status_code=503, detail=(
             "Таблица referrals не создана. Примените миграцию "
             "supabase/migrations/20261109000000_economy_social.sql")) from exc
+    # Если игрок уже пришёл и засчитан по ссылке Колеса Фортуны — повторно не привязываем.
+    try:
+        fw_res = (supabase.table(FWHEEL_REFERRALS_TABLE).select("referred_id")
+                  .eq("referred_id", uid).limit(1).execute())
+        if fw_res.data:
+            return {"ok": True, "already": True, "detail": "Приглашение уже учтено"}
+    except Exception:  # noqa: BLE001
+        pass
     # Задача 60: не привязываем «по кругу» — если пригласивший сам пришёл по
     # ссылке этого игрока, получается вечный обмен наградами. Проверяем один
     # запрос в обе стороны.
@@ -8702,7 +8806,13 @@ async def referral_check(data: UserAuth):
             "reward": reward, "status": "paid", "paid_at": _now_iso(),
         }).eq("referred_id", uid).execute()
     except Exception as exc:  # noqa: BLE001
-        logger.warning("Не удалось отметить реферальную награду: %s", exc)
+        logger.warning("Не удалось отметить реферальную награду (с paid_at): %s", exc)
+        try:
+            supabase.table(REFERRALS_TABLE).update({
+                "reward": reward, "status": "paid",
+            }).eq("referred_id", uid).execute()
+        except Exception as exc2:  # noqa: BLE001
+            logger.warning("Не удалось отметить реферальную награду: %s", exc2)
 
     # Пригласивший узнаёт о награде в личке бота, а не «где-то в приложении».
     await _send_user_dm(
@@ -9190,13 +9300,7 @@ async def admin_referrals_top(data: UserAuth):
     сумма его наград (reward) по подтверждённым приглашениям.
     """
     _require_admin_api(data.initData)
-    rows = []
-    try:
-        rows = (supabase.table(REFERRALS_TABLE)
-                .select("referrer_id, referred_id, reward, status")
-                .limit(20000).execute().data) or []
-    except Exception as exc:  # noqa: BLE001 — таблицы может не быть
-        logger.info("Рефералы: статистика недоступна (%s)", exc)
+    rows = _all_merged_referral_rows(limit=20000)
     agg = {}
     for row in rows:
         referrer = _safe_int(row.get("referrer_id"), 0)
@@ -9485,13 +9589,14 @@ def _admin_user_card(user_id, coins=None) -> dict:
             card["banned"] = bool(rows)
     except Exception:  # noqa: BLE001
         pass
-    # Рефералы: сколько пригласил и кто именно (после подтверждения — «оплачен»).
+    # Рефералы: сколько пригласил и кто именно (включая рефералов Колеса Фортуны).
     try:
         if uid is not None:
-            rows = (supabase.table(REFERRALS_TABLE).select("*")
-                    .eq("referrer_id", uid).order("created_at", desc=True).limit(50).execute().data or [])
+            rows = _referral_rows_for_referrer(uid, limit=100)
+            if rows == "error":
+                rows = []
             invited = []
-            for ref in rows:
+            for ref in rows[:50]:
                 friend_id = _safe_int(ref.get("referred_id"), None)
                 friend = None
                 if friend_id is not None:
@@ -9507,6 +9612,7 @@ def _admin_user_card(user_id, coins=None) -> dict:
                     "in_app": bool(friend),
                     "reward": _safe_int(ref.get("reward"), 0),
                     "status": ref.get("status") or "paid",
+                    "source": ref.get("source") or "app",
                     "created_at": ref.get("created_at") or None,
                 })
             card["referrals_count"] = len(rows)
@@ -9613,9 +9719,11 @@ def _admin_bot_stats_sync() -> dict:
     except Exception:  # noqa: BLE001
         pass
     try:
-        rows = supabase.table(REFERRALS_TABLE).select("reward, status").execute().data or []
+        rows = _all_merged_referral_rows(limit=20000)
         data["referrals"] = len(rows)
-        data["referrals_paid"] = sum(1 for row in rows if (row.get("status") or "paid") == "paid")
+        data["referrals_paid"] = sum(
+            1 for row in rows if str(row.get("status") or "paid").lower() in ("paid", "ok", "done")
+        )
         data["referrals_reward"] = sum(_safe_int(row.get("reward"), 0) for row in rows)
     except Exception:  # noqa: BLE001
         pass
@@ -10712,6 +10820,47 @@ async def _fwheel_notify_admins_gift(user_id: int, username: str, first_name: st
 FWHEEL_PENDING_REF_PREFIX = "fwheel_ref_pending:"
 
 
+def _sync_fwheel_referral_to_referrals_sync(referred_id: int, referrer_id: int) -> bool:
+    """Синхронизировать засчитанный реферал Колеса Фортуны в таблицу `referrals`.
+
+    Пишет строку `status='paid', reward=0`, если `referred_id` ещё нет в `referrals`:
+    благодаря этому профиль и админ-статистика видят приглашение сразу, а
+    `/api/referral_check` не начисляет поверх прокрутки лишние монеты.
+    """
+    uid = int(referred_id)
+    ref_id = int(referrer_id)
+    if uid <= 0 or ref_id <= 0 or uid == ref_id:
+        return False
+    try:
+        ex = (supabase.table(REFERRALS_TABLE).select("referred_id")
+              .eq("referred_id", uid).limit(1).execute().data) or []
+        if ex:
+            return False
+    except Exception:  # noqa: BLE001
+        return False
+    try:
+        back = (supabase.table(REFERRALS_TABLE).select("referred_id")
+                .eq("referred_id", ref_id).eq("referrer_id", uid).limit(1).execute().data) or []
+        if back:
+            return False
+    except Exception:  # noqa: BLE001
+        pass
+    now_iso = _now_iso()
+    try:
+        _insert_tolerant(REFERRALS_TABLE, {
+            "referred_id": uid,
+            "referrer_id": ref_id,
+            "reward": 0,
+            "status": "paid",
+            "created_at": now_iso,
+            "paid_at": now_iso,
+        }, optional=("created_at", "paid_at"), logger_prefix="РЕФЕРАЛ-КОЛЕСО: ")
+        return True
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("fwheel -> referrals sync skipped (%s -> %s): %s", ref_id, uid, exc)
+        return False
+
+
 def _fwheel_complete_pending_referral_sync(user_id: int) -> tuple[bool, Optional[int], int]:
     """Засчитать приглашение Колеса Фортуны ПОСЛЕ первого прокрута нового друга.
 
@@ -10771,6 +10920,9 @@ def _fwheel_complete_pending_referral_sync(user_id: int) -> tuple[bool, Optional
                 granted = True
         except Exception as exc2:  # noqa: BLE001
             logger.warning("fwheel referral direct grant failed (%s -> %s): %s", uid, referrer_id, exc2)
+
+    if granted:
+        _sync_fwheel_referral_to_referrals_sync(uid, referrer_id)
 
     try:
         rec["status"] = "rewarded" if granted else "skipped"
