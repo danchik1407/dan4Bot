@@ -11305,19 +11305,33 @@ function fwheelRenderControls() {
 
     if (btn && label) {
         const avail = Math.max(0, Number(fwheel.totalSpinsAvailable) || 0);
-        btn.classList.toggle('is-gold', fwheel.goldSpins > 0 && fwheel.botStarted);
+        const starsMode = Boolean(
+            fwheel.botStarted && !fwheel.disabled && !fwheel.spinning
+            && fwheel.cooldownEnabled !== false && avail <= 0
+            && fwheel.starsSpinAvailable !== false
+        );
+        btn.classList.toggle('is-gold', fwheel.goldSpins > 0 && fwheel.botStarted && avail > 0);
+        btn.classList.toggle('is-stars', starsMode);
         if (fwheel.spinning) {
             btn.disabled = true;
             label.textContent = 'Крутится…';
+        } else if (fwheel.starsBusy) {
+            btn.disabled = true;
+            label.textContent = 'Открываем оплату…';
         } else if (!fwheel.botStarted) {
             btn.disabled = true;
             label.textContent = 'Нажми /start в боте';
         } else if (fwheel.disabled) {
             btn.disabled = true;
             label.textContent = 'Временно закрыто';
-        } else if (avail <= 0) {
-            btn.disabled = true;
-            label.textContent = 'Завтра в 00:00';
+        } else if (avail <= 0 && fwheel.cooldownEnabled !== false) {
+            if (fwheel.starsSpinAvailable !== false) {
+                btn.disabled = false;
+                label.textContent = '⭐ За 2 звезды';
+            } else {
+                btn.disabled = true;
+                label.textContent = 'Завтра в 00:00';
+            }
         } else {
             btn.disabled = false;
             if (fwheel.goldSpins > 0) {
@@ -11414,6 +11428,7 @@ async function fwheelLoadState(silent) {
             fwheel.canSpin = Boolean(data.can_spin);
             fwheel.disabled = Boolean(data.disabled);
             fwheel.todaySpins = Number(data.today_spins) || 0;
+            fwheel.starsSpinAvailable = data.stars_spin_available !== false;
             if (Number(data.next_reset_ts) > 0) {
                 fwheel.nextResetTs = Number(data.next_reset_ts);
             } else if (Number(data.seconds_until_reset) >= 0) {
@@ -11589,35 +11604,156 @@ function fwheelCloseWinModal(event) {
     if (confetti) confetti.innerHTML = '';
 }
 
-async function fwheelSpin() {
-    if (fwheel.spinning) return;
+function fwheelOpenStarsModal() {
+    if (fwheel.spinning || fwheel.starsBusy) return;
     if (!fwheel.botStarted) {
         fwheelOpenBotStart();
         return;
     }
-    if (fwheel.cooldownEnabled !== false && fwheel.totalSpinsAvailable <= 0) {
-        fwheelShowToast('На сегодня прокрутки закончились · Новое колесо в 00:00');
+    if (fwheel.disabled) {
+        fwheelShowToast('Колесо временно закрыто');
         return;
     }
+    fwheel.starsReqId = requestId();
+    const modal = document.getElementById('fwheel-stars-modal');
+    const cBtn = document.getElementById('fwheel-stars-confirm-btn');
+    const xBtn = document.getElementById('fwheel-stars-cancel-btn');
+    if (cBtn) {
+        cBtn.disabled = false;
+        cBtn.textContent = '⭐ Крутить за 2 звезды';
+    }
+    if (xBtn) xBtn.disabled = false;
+    if (modal) {
+        modal.classList.add('show');
+        modal.setAttribute('aria-hidden', 'false');
+    }
+}
 
+function fwheelCloseStarsModal(event) {
+    if (event && event.target && event.target.id !== 'fwheel-stars-modal') return;
+    if (fwheel.starsBusy) return;
+    const modal = document.getElementById('fwheel-stars-modal');
+    if (modal) {
+        modal.classList.remove('show');
+        modal.setAttribute('aria-hidden', 'true');
+    }
+}
+
+async function fwheelExecuteStarSpin(orderId) {
+    if (!orderId) {
+        fwheel.starsBusy = false;
+        fwheelRenderControls();
+        return;
+    }
     fwheelCloseWinModal();
     fwheel.spinning = true;
+    fwheel.starsBusy = false;
+    const modal = document.getElementById('fwheel-stars-modal');
+    if (modal) {
+        modal.classList.remove('show');
+        modal.setAttribute('aria-hidden', 'true');
+    }
     fwheelRenderControls();
     playSound('wheel_start');
 
     let data = null;
     try {
-        data = await apiPost('/api/fwheel/spin', { request_id: requestId() }, { timeout: 15000 });
+        data = await apiPost('/api/fwheel/spin_stars', {
+            order_id: orderId,
+            request_id: `fw2s-${orderId}`,
+        }, { timeout: 20000 });
     } catch (e) {
         fwheel.spinning = false;
-        if (e && e.status === 403) {
-            fwheel.botStarted = false;
-        }
         fwheelRenderControls();
-        fwheelShowToast((e && e.message) || 'Не удалось прокрутить колесо');
+        fwheelShowToast((e && e.message) || 'Не удалось запустить прокрутку — попробуй ещё раз (звёзды сохранены)');
+        return;
+    }
+    if (!data || !data.ok) {
+        fwheel.spinning = false;
+        fwheelRenderControls();
+        fwheelShowToast((data && data.detail) || 'Оплата не подтверждена — прокрутка не запущена');
+        return;
+    }
+    fwheelAnimateResult(data);
+}
+
+async function fwheelConfirmStarSpin() {
+    if (fwheel.spinning || fwheel.starsBusy) return;
+    fwheel.starsBusy = true;
+    const cBtn = document.getElementById('fwheel-stars-confirm-btn');
+    const xBtn = document.getElementById('fwheel-stars-cancel-btn');
+    if (cBtn) {
+        cBtn.disabled = true;
+        cBtn.textContent = 'Создаём оплату…';
+    }
+    if (xBtn) xBtn.disabled = true;
+    fwheelRenderControls();
+
+    const release = () => {
+        fwheel.starsBusy = false;
+        if (cBtn) {
+            cBtn.disabled = false;
+            cBtn.textContent = '⭐ Крутить за 2 звезды';
+        }
+        if (xBtn) xBtn.disabled = false;
+        fwheelRenderControls();
+    };
+
+    let inv = null;
+    try {
+        inv = await apiPost('/api/fwheel/stars_invoice', {
+            request_id: fwheel.starsReqId || requestId(),
+        }, { timeout: 15000 });
+    } catch (e) {
+        release();
+        fwheelShowToast((e && e.message) || 'Не удалось создать счёт на 2 ⭐');
         return;
     }
 
+    if (!inv || !inv.ok || !inv.order_id) {
+        release();
+        fwheelShowToast((inv && inv.detail) || 'Не удалось создать счёт на 2 ⭐');
+        return;
+    }
+
+    // Если прошлый оплаченный заказ ещё не был прокручен (сбой сети) — крутим сразу без повторного списания!
+    if (inv.already_paid) {
+        fwheel.starsReqId = '';
+        await fwheelExecuteStarSpin(inv.order_id);
+        return;
+    }
+
+    if (!inv.url) {
+        release();
+        fwheelShowToast('Ссылка на оплату не получена — прокрутка не запущена');
+        return;
+    }
+
+    if (tg && typeof tg.openInvoice === 'function') {
+        try {
+            tg.openInvoice(inv.url, (status) => {
+                if (status === 'paid') {
+                    fwheel.starsReqId = '';
+                    fwheelExecuteStarSpin(inv.order_id);
+                } else {
+                    release();
+                    fwheelCloseStarsModal();
+                    if (status === 'failed') {
+                        fwheelShowToast('Оплата не прошла — прокрутка не запущена');
+                    }
+                }
+            });
+        } catch (e) {
+            release();
+            fwheelShowToast('Не удалось открыть окно оплаты Telegram Stars');
+        }
+    } else {
+        release();
+        fwheelShowToast('Оплата звёздами доступна только внутри Telegram');
+    }
+}
+
+function fwheelAnimateResult(data) {
     const n = fwheel.sectors.length || 15;
     const stepDeg = 360 / n;
     const targetIndex = Math.max(0, Math.min(n - 1, Number(data.sector_index) || 0));
@@ -11659,6 +11795,9 @@ async function fwheelSpin() {
         fwheel.normalSpins = Number(data.normal_spins) || 0;
         fwheel.goldSpins = Number(data.gold_spins) || 0;
         fwheel.totalSpinsAvailable = Number(data.total_spins_available) || 0;
+        if (typeof data.stars_spin_available === 'boolean') {
+            fwheel.starsSpinAvailable = data.stars_spin_available;
+        }
         if (Number(data.next_reset_ts) > 0) fwheel.nextResetTs = Number(data.next_reset_ts);
 
         const nb = Number(data.new_balance);
@@ -11712,6 +11851,41 @@ async function fwheelSpin() {
         }
     };
     fwheel.spinRaf = requestAnimationFrame(tick);
+}
+
+async function fwheelSpin() {
+    if (fwheel.spinning || fwheel.starsBusy) return;
+    if (!fwheel.botStarted) {
+        fwheelOpenBotStart();
+        return;
+    }
+    if (fwheel.cooldownEnabled !== false && fwheel.totalSpinsAvailable <= 0) {
+        if (fwheel.starsSpinAvailable !== false) {
+            fwheelOpenStarsModal();
+            return;
+        }
+        fwheelShowToast('На сегодня прокрутки закончились · Новое колесо в 00:00');
+        return;
+    }
+
+    fwheelCloseWinModal();
+    fwheel.spinning = true;
+    fwheelRenderControls();
+    playSound('wheel_start');
+
+    let data = null;
+    try {
+        data = await apiPost('/api/fwheel/spin', { request_id: requestId() }, { timeout: 15000 });
+    } catch (e) {
+        fwheel.spinning = false;
+        if (e && e.status === 403) {
+            fwheel.botStarted = false;
+        }
+        fwheelRenderControls();
+        fwheelShowToast((e && e.message) || 'Не удалось прокрутить колесо');
+        return;
+    }
+    fwheelAnimateResult(data);
 }
 
 function fwheelSetSort(sortBy) {

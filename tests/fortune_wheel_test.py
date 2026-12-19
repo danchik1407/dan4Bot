@@ -134,6 +134,12 @@ check("rows = [r for r in rows if not is_admin_id(r.get(\"user_id\"), ADMIN_IDS)
       "админы исключены из постоянного лидерборда Колеса")
 check("const duration = 8600;" in js_src and "fwheel-prize-coin" in js_src and "🪙" not in js_src.split("function fwheelRenderLeaderboard")[1].split("async function fwheelLoadLeaderboard")[0],
       "анимация колеса увеличена (8.6 сек), а в лидерборде фирменная AG-монета без жёлтой 🪙")
+check("/api/fwheel/stars_invoice" in api_src and "/api/fwheel/spin_stars" in api_src and "FWHEEL_STAR_SPIN_COST = 2" in api_src,
+      "добавлены эндпоинты повторной прокрутки колеса за 2 звезды в api.py")
+check('id="fwheel-stars-modal"' in html_src and "Крутить за 2 звезды" in html_src and "⭐ За 2 звезды" in js_src,
+      "кнопка «⭐ За 2 звезды» и подтверждение «Крутить за 2 звезды» добавлены в Mini App")
+check("raw_payload.startswith(\"fwheel_spin:\")" in bot_src,
+      "бот обрабатывает 2⭐ оплату Колеса Фортуны отдельно от пакетов коинов")
 check("Завтра в 00:00" in js_src, "состояние баннера «Завтра в 00:00» присутствует")
 check("wheel_tick" in js_src and "wheel_start" in js_src and "wheel_win_big" in js_src,
       "звуки Колеса Фортуны добавлены в playSound")

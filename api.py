@@ -92,7 +92,7 @@ async def _http_json(url, method: str = "GET", params=None, payload=None, timeou
 
 
 # Номер сборки: по нему из /api/health видно, что на сервисе НЕ старый код.
-API_BUILD = "2026-12-17-task144-road-fast-fixes"
+API_BUILD = "2026-12-19-task145-fwheel-2stars"
 
 # Момент старта процесса. По нему видно, что сервис только что «проснулся»:
 # Render на бесплатном тарифе усыпляет Web Service через 15 минут без входящих
@@ -8987,6 +8987,8 @@ def _stars_credit_transaction(tx: dict) -> dict:
     source = tx.get("source") or {}
     if source.get("type") != "user":
         return {"credited": False, "reason": "not_user"}
+    if str(source.get("invoice_payload") or "").startswith("fwheel_spin:"):
+        return {"credited": False, "reason": "fwheel_spin"}
     charge_id = str(tx.get("id") or "")
     user_id = _safe_int(source.get("user_id"), None)
     stars = _safe_int(tx.get("amount"), 0)
@@ -10862,6 +10864,8 @@ async def fwheel_state(data: FWheelStateRequest):
         "my_stats": my_stats,
         "user_id": uid,
         "banned": is_banned,
+        "star_spin_cost": 2,
+        "stars_spin_available": bool(STARS_ENABLED and BOT_TOKEN),
     }
 
 
@@ -11063,6 +11067,387 @@ async def fwheel_spin(data: FWheelSpinRequest):
     }
     idempotency_store(idem_key, uid, "fwheel_spin", result)
     return result
+
+
+# ==================== ПОВТОРНАЯ ПРОКРУТКА КОЛЕСА ЗА 2 ЗВЕЗДЫ ====================
+FWHEEL_STAR_SPIN_COST = 2
+FWHEEL_STAR_ORDER_PREFIX = "fwheel_star_order:"
+FWHEEL_STAR_PAID_PREFIX = "fwheel_star_paid:"
+
+
+def _fwheel_star_order_read_sync(order_id: str) -> Optional[dict]:
+    oid = str(order_id or "").strip()
+    if not oid:
+        return None
+    try:
+        rows = (supabase.table("game_settings").select("value")
+                .eq("key", f"{FWHEEL_STAR_ORDER_PREFIX}{oid}").limit(1).execute().data) or []
+        if rows and rows[0].get("value"):
+            parsed = json.loads(str(rows[0]["value"]))
+            return parsed if isinstance(parsed, dict) else None
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _fwheel_star_order_save_sync(order_id: str, rec: dict) -> bool:
+    oid = str(order_id or "").strip()
+    if not oid:
+        return False
+    try:
+        supabase.table("game_settings").upsert(
+            {"key": f"{FWHEEL_STAR_ORDER_PREFIX}{oid}", "value": json.dumps(rec, ensure_ascii=False)},
+            on_conflict="key",
+        ).execute()
+        return True
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("fwheel star order save failed (%s): %s", oid, exc)
+        return False
+
+
+def _fwheel_star_paid_get_sync(uid: int) -> Optional[str]:
+    try:
+        rows = (supabase.table("game_settings").select("value")
+                .eq("key", f"{FWHEEL_STAR_PAID_PREFIX}{int(uid)}").limit(1).execute().data) or []
+        val = str(rows[0].get("value") or "").strip() if rows else ""
+        return val or None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _fwheel_star_paid_set_sync(uid: int, order_id: str) -> None:
+    try:
+        supabase.table("game_settings").upsert(
+            {"key": f"{FWHEEL_STAR_PAID_PREFIX}{int(uid)}", "value": str(order_id or "")},
+            on_conflict="key",
+        ).execute()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _fwheel_verify_star_payment_tg_sync(order_id: str, uid: int) -> tuple[bool, str]:
+    """Прямая сверка оплаты 2⭐ через getStarTransactions (если бот ещё не успел записать апдейт)."""
+    expected_payload = f"fwheel_spin:{order_id}:{int(uid)}"
+    try:
+        txs = _stars_transactions_sync()
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("fwheel getStarTransactions check failed: %s", exc)
+        return False, ""
+    for tx in txs:
+        source = tx.get("source") or {}
+        if source.get("type") != "user":
+            continue
+        tx_payload = str(source.get("invoice_payload") or "").strip()
+        tx_amt = _safe_int(tx.get("amount"), 0)
+        tx_uid = _safe_int(source.get("user_id"), 0)
+        if tx_payload == expected_payload and tx_amt >= FWHEEL_STAR_SPIN_COST and (tx_uid == 0 or tx_uid == int(uid)):
+            charge_id = str(tx.get("id") or "")
+            if charge_id:
+                try:
+                    ex = (supabase.table(STARS_PAYMENTS_TABLE).select("charge_id")
+                          .eq("charge_id", charge_id).limit(1).execute().data) or []
+                    if not ex:
+                        _insert_tolerant(STARS_PAYMENTS_TABLE, {
+                            "charge_id": charge_id,
+                            "user_id": int(uid),
+                            "coins": 0,
+                            "stars": tx_amt,
+                            "created_at": _now_iso(),
+                        }, logger_prefix="FWHEEL-STARS: ")
+                except Exception:  # noqa: BLE001
+                    pass
+            return True, charge_id
+    return False, ""
+
+
+class FWheelStarInvoiceRequest(BaseModel):
+    initData: str = ""
+    request_id: Optional[str] = None
+
+
+class FWheelStarSpinRequest(BaseModel):
+    initData: str = ""
+    order_id: str = ""
+    request_id: Optional[str] = None
+
+
+@app.post("/api/fwheel/stars_invoice")
+async def fwheel_stars_invoice(data: FWheelStarInvoiceRequest):
+    """Создать счёт Telegram Stars на ровно 2 ⭐ для дополнительной прокрутки Колеса Фортуны.
+
+    Идемпотентно по request_id + если у игрока уже есть оплаченный, но не прокрученный
+    заказ (например, оборвалась сеть после оплаты) — возвращаем его без повторного списания.
+    """
+    user = verify_telegram_data(data.initData)
+    if not user:
+        raise HTTPException(status_code=401, detail="Invalid auth data")
+    require_play_access(user)
+    uid = int(user["id"])
+    uid_str = str(uid)
+    check_ban(uid_str)
+    require_game_open("fwheel", uid_str)
+
+    if not STARS_ENABLED:
+        raise HTTPException(status_code=400, detail="Оплата звёздами сейчас отключена")
+    if not BOT_TOKEN:
+        raise HTTPException(status_code=503, detail="BOT_TOKEN не задан")
+
+    bot_started = await _fwheel_check_live_bot_session(uid)
+    if not bot_started:
+        raise HTTPException(
+            status_code=403,
+            detail="Сначала нажми /start в переписке с ботом, чтобы открыть Колесо Фортуны",
+        )
+
+    req_id = (data.request_id or "").strip()
+    idem_key = _idempotency_key(uid, req_id, "fwheel_star_inv") if req_id else ""
+    if idem_key:
+        cached = idempotency_lookup(idem_key, memory_only=True)
+        if cached is not None:
+            return cached
+
+    # Если игрок уже оплатил 2⭐, но прошлый запрос прокрутки сорвался по сети — не списываем второй раз!
+    def _find_unspun_paid():
+        with _fwheel_user_lock(uid):
+            prev_oid = _fwheel_star_paid_get_sync(uid)
+            if not prev_oid:
+                return None
+            rec = _fwheel_star_order_read_sync(prev_oid)
+            if rec and int(rec.get("user_id") or 0) == uid and str(rec.get("status") or "") == "paid":
+                return prev_oid
+            if prev_oid:
+                _fwheel_star_paid_set_sync(uid, "")
+            return None
+
+    existing_paid = await asyncio.to_thread(_find_unspun_paid)
+    if existing_paid:
+        resp = {
+            "ok": True,
+            "already_paid": True,
+            "order_id": existing_paid,
+            "url": "",
+            "stars": FWHEEL_STAR_SPIN_COST,
+        }
+        if idem_key:
+            idempotency_store(idem_key, uid, "fwheel_star_inv", resp, async_db=True)
+        return resp
+
+    order_id = f"fw2s_{uuid.uuid4().hex[:12]}"
+    order_rec = {
+        "order_id": order_id,
+        "user_id": uid,
+        "stars": FWHEEL_STAR_SPIN_COST,
+        "status": "pending",
+        "created_at": int(time.time()),
+    }
+    saved = await asyncio.to_thread(_fwheel_star_order_save_sync, order_id, order_rec)
+    if not saved:
+        raise HTTPException(status_code=503, detail="Не удалось создать заказ — попробуй ещё раз")
+
+    url = f"https://api.telegram.org/bot{BOT_TOKEN}/createInvoiceLink"
+    payload = {
+        "title": "Колесо Фортуны · 1 прокрутка",
+        "description": "Дополнительная прокрутка Колеса Фортуны за 2 ⭐ в AURA GAME",
+        "payload": f"fwheel_spin:{order_id}:{uid}",
+        "currency": "XTR",
+        "prices": [{"label": "Прокрутка колеса", "amount": FWHEEL_STAR_SPIN_COST}],
+    }
+    try:
+        tg_res = await _http_json(url, method="POST", payload=payload, timeout=10)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=503, detail="Telegram недоступен, попробуй позже") from exc
+    if not isinstance(tg_res, dict) or not tg_res.get("ok") or not tg_res.get("result"):
+        detail = (tg_res or {}).get("description") if isinstance(tg_res, dict) else ""
+        raise HTTPException(status_code=503, detail=detail or "Не удалось создать счёт на 2 ⭐")
+
+    resp = {
+        "ok": True,
+        "already_paid": False,
+        "order_id": order_id,
+        "url": str(tg_res["result"]),
+        "stars": FWHEEL_STAR_SPIN_COST,
+    }
+    if idem_key:
+        idempotency_store(idem_key, uid, "fwheel_star_inv", resp, async_db=True)
+    return resp
+
+
+@app.post("/api/fwheel/spin_stars")
+async def fwheel_spin_stars(data: FWheelStarSpinRequest):
+    """Запустить прокрутку Колеса Фортуны по подтверждённому заказу на 2 ⭐.
+
+    Не трогает бесплатный таймер и не списывает реферальные/золотые прокрутки.
+    Повторный запрос с тем же order_id возвращает исходный результат (без повторной прокрутки).
+    """
+    user = verify_telegram_data(data.initData)
+    if not user:
+        raise HTTPException(status_code=401, detail="Invalid auth data")
+    require_play_access(user)
+    uid = int(user["id"])
+    uid_str = str(uid)
+    check_ban(uid_str)
+    require_game_open("fwheel", uid_str)
+
+    order_id = str(data.order_id or "").strip()
+    if not order_id or not order_id.startswith("fw2s_"):
+        raise HTTPException(status_code=400, detail="Некорректный идентификатор оплаты")
+
+    day_str = fortune_wheel.wheel_day()
+    uname = str(user.get("username") or "").lstrip("@")
+    fname = str(user.get("first_name") or "").strip()
+    cooldown_on = fwheel_cooldown_enabled()
+
+    def _run_star_spin_sync():
+        with _fwheel_user_lock(uid):
+            rec = _fwheel_star_order_read_sync(order_id)
+            if not rec or int(rec.get("user_id") or 0) != uid:
+                return {"error": (404, "Заказ на оплату не найден")}
+
+            if str(rec.get("status") or "") == "spun" and isinstance(rec.get("result"), dict):
+                replay = dict(rec["result"])
+                replay["idempotent_replay"] = True
+                return {"replay": replay}
+
+            # Ждём подтверждение от бота или напрямую сверяемся с Telegram getStarTransactions.
+            is_paid = (str(rec.get("status") or "") == "paid")
+            if not is_paid:
+                for attempt in range(4):
+                    if attempt > 0:
+                        time.sleep(0.55)
+                    fresh = _fwheel_star_order_read_sync(order_id)
+                    if fresh:
+                        rec = fresh
+                        if str(rec.get("status") or "") == "spun" and isinstance(rec.get("result"), dict):
+                            replay = dict(rec["result"])
+                            replay["idempotent_replay"] = True
+                            return {"replay": replay}
+                        if str(rec.get("status") or "") == "paid":
+                            is_paid = True
+                            break
+                    ok_tg, charge_id = _fwheel_verify_star_payment_tg_sync(order_id, uid)
+                    if ok_tg:
+                        is_paid = True
+                        rec["status"] = "paid"
+                        if charge_id:
+                            rec["charge_id"] = charge_id
+                        rec["paid_at"] = int(time.time())
+                        _fwheel_star_order_save_sync(order_id, rec)
+                        break
+
+            if not is_paid:
+                return {"error": (402, "Оплата 2 ⭐ не подтверждена — прокрутка не запущена")}
+
+            row = _db_user(uid_str)
+            if row is None:
+                return {"error": (404, "Профиль не найден — сначала открой игру")}
+
+            sector = fortune_wheel.roll_sector(gold=False)
+            title = fortune_wheel.prize_title(sector)
+            new_coins = int(row.get("coins") or 0)
+            new_inventory = parse_inventory(row.get("inventory"))
+            claim_obj = None
+
+            if sector["kind"] == "coins":
+                token, claim_obj = fortune_wheel.make_coin_claim_token(int(sector.get("amount") or 0))
+                new_inventory.append(token)
+                if not _db_update_user(uid_str, inventory=json.dumps(new_inventory, ensure_ascii=False)):
+                    return {"error": (500, "Не удалось сохранить приз в Карман")}
+            elif sector["kind"] == "gift" and sector.get("item_id"):
+                new_inventory.append(str(sector["item_id"]))
+                if not _db_update_user(uid_str, inventory=json.dumps(new_inventory, ensure_ascii=False)):
+                    return {"error": (500, "Не удалось начислить приз")}
+
+            # В fwheel_spins пишем source='bonus' (совместимо со схемой CHECK) с уникальным request_id,
+            # НЕ трогая daily-слот и НЕ списывая normal_spins / gold_spins.
+            try:
+                supabase.table("fwheel_spins").insert({
+                    "user_id": uid, "spin_date": day_str, "source": "bonus",
+                    "sector_index": int(sector["index"]), "prize_kind": sector["kind"],
+                    "prize_item": sector.get("item_id"), "prize_amount": int(sector.get("amount") or 0),
+                    "prize_title": title, "request_id": f"fw2s:{order_id}",
+                }).execute()
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("fwheel_spins (stars) insert skipped: %s", exc)
+
+            coins_stat = int(sector.get("amount") or 0) if sector["kind"] == "coins" else 0
+            bears_stat = 1 if sector.get("item_id") == fortune_wheel.ITEM_BEAR else 0
+            hearts_stat = 1 if sector.get("item_id") == fortune_wheel.ITEM_HEART else 0
+            _fwheel_bump_stats(uid, uname, fname, coins_stat, bears_stat, hearts_stat)
+            ref_granted, ref_id, ref_norm = _fwheel_complete_pending_referral_sync(uid)
+
+            daily_used = _fwheel_daily_used_today(uid, day_str)
+            normal_spins, gold_spins = _fwheel_read_user_bonus(uid)
+            daily_avail = (not daily_used) if cooldown_on else True
+            total_avail = (1 if daily_avail else 0) + normal_spins + gold_spins
+
+            result_payload = {
+                "ok": True,
+                "order_id": order_id,
+                "paid_stars": FWHEEL_STAR_SPIN_COST,
+                "sector_index": int(sector["index"]),
+                "sector": {
+                    "index": int(sector["index"]),
+                    "kind": sector["kind"],
+                    "item_id": sector.get("item_id"),
+                    "amount": int(sector.get("amount") or 0),
+                    "label": sector["label"],
+                    "emoji": sector["emoji"],
+                    "tier": sector["tier"],
+                    "color": sector["color"],
+                },
+                "source": "stars",
+                "prize_kind": sector["kind"],
+                "prize_item": sector.get("item_id"),
+                "prize_amount": int(sector.get("amount") or 0),
+                "prize_title": title,
+                "claim": claim_obj,
+                "fwheel_claims": fortune_wheel.parse_coin_claims(new_inventory),
+                "new_balance": new_coins,
+                "inventory": new_inventory,
+                "cooldown_enabled": cooldown_on,
+                "daily_available": daily_avail,
+                "normal_spins": normal_spins,
+                "gold_spins": gold_spins,
+                "total_spins_available": total_avail,
+                "seconds_until_reset": fortune_wheel.seconds_until_reset(),
+                "next_reset_ts": fortune_wheel.next_reset_ts(),
+                "star_spin_cost": FWHEEL_STAR_SPIN_COST,
+                "stars_spin_available": bool(STARS_ENABLED and BOT_TOKEN),
+            }
+            rec["status"] = "spun"
+            rec["spun_at"] = int(time.time())
+            rec["result"] = result_payload
+            _fwheel_star_order_save_sync(order_id, rec)
+            if _fwheel_star_paid_get_sync(uid) == order_id:
+                _fwheel_star_paid_set_sync(uid, "")
+
+            return {
+                "result": result_payload,
+                "sector": sector,
+                "title": title,
+                "ref_granted": ref_granted,
+                "ref_referrer_id": ref_id,
+                "ref_normal_spins": ref_norm,
+            }
+
+    outcome = await asyncio.to_thread(_run_star_spin_sync)
+    if "error" in outcome:
+        code, detail = outcome["error"]
+        raise HTTPException(status_code=code, detail=detail)
+    if "replay" in outcome:
+        return outcome["replay"]
+
+    if outcome.get("ref_granted") and outcome.get("ref_referrer_id"):
+        asyncio.create_task(_fwheel_notify_referrer_bonus(
+            int(outcome["ref_referrer_id"]),
+            int(outcome.get("ref_normal_spins") or 1),
+        ))
+    sector = outcome["sector"]
+    if sector["kind"] == "gift" and sector.get("item_id"):
+        asyncio.create_task(_fwheel_notify_admins_gift(
+            uid, uname, fname, outcome["title"], str(sector["item_id"])
+        ))
+    return outcome["result"]
 
 
 @app.post("/api/fwheel/claim_coin")

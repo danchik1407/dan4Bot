@@ -5127,6 +5127,96 @@ body.road-open #ny-catch-layer { display: none !important; }
     background: linear-gradient(135deg, #fef08a 0%, #fbbf24 50%, #f59e0b 100%);
     box-shadow: 0 10px 30px rgba(251, 191, 36, 0.48);
 }
+.fwheel-spin-btn.is-stars {
+    background: linear-gradient(135deg, #38bdf8 0%, #60a5fa 45%, #fbbf24 100%);
+    box-shadow: 0 10px 28px rgba(251, 191, 36, 0.36), 0 0 18px rgba(56, 189, 248, 0.32);
+    color: #061224;
+}
+/* Модалка подтверждения прокрутки за 2 звезды */
+.fwheel-stars-modal {
+    position: fixed;
+    inset: 0;
+    z-index: 1320;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    background: rgba(4, 10, 22, 0.78);
+    backdrop-filter: blur(7px);
+    -webkit-backdrop-filter: blur(7px);
+}
+.fwheel-stars-modal.show {
+    display: flex;
+}
+.fwheel-stars-card {
+    width: 100%;
+    max-width: 328px;
+    padding: 22px 18px 18px;
+    border-radius: 22px;
+    background: linear-gradient(180deg, #132242 0%, #0a1428 100%);
+    border: 1px solid rgba(96, 165, 250, 0.42);
+    box-shadow: 0 22px 54px rgba(0, 0, 0, 0.7), 0 0 30px rgba(56, 189, 248, 0.2);
+    text-align: center;
+}
+.fwheel-stars-icon {
+    width: 58px;
+    height: 58px;
+    margin: 0 auto 10px;
+    border-radius: 18px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 30px;
+    background: linear-gradient(135deg, rgba(251, 191, 36, 0.24), rgba(56, 189, 248, 0.2));
+    border: 1px solid rgba(251, 191, 36, 0.5);
+    box-shadow: 0 8px 20px rgba(251, 191, 36, 0.24);
+}
+.fwheel-stars-title {
+    margin: 0 0 8px;
+    font-size: 19px;
+    font-weight: 900;
+    color: #f8fafc;
+}
+.fwheel-stars-desc {
+    margin: 0 0 18px;
+    font-size: 13px;
+    line-height: 1.42;
+    color: #cbd5e1;
+}
+.fwheel-stars-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+.fwheel-stars-confirm {
+    width: 100%;
+    padding: 13px 16px;
+    border: none;
+    border-radius: 14px;
+    font-size: 15px;
+    font-weight: 900;
+    color: #061224;
+    background: linear-gradient(135deg, #38bdf8 0%, #60a5fa 42%, #fbbf24 100%);
+    box-shadow: 0 10px 24px rgba(56, 189, 248, 0.34);
+    cursor: pointer;
+    touch-action: manipulation;
+}
+.fwheel-stars-confirm:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
+.fwheel-stars-cancel {
+    width: 100%;
+    padding: 11px 16px;
+    border-radius: 14px;
+    border: 1px solid rgba(148, 163, 184, 0.28);
+    background: rgba(255, 255, 255, 0.05);
+    color: #cbd5e1;
+    font-size: 14px;
+    font-weight: 700;
+    cursor: pointer;
+    touch-action: manipulation;
+}
 .fwheel-spin-btn:disabled {
     animation: none;
     opacity: 0.5;

@@ -5529,6 +5529,57 @@ async def _notify_topup_via_api(message, coins: int, balance) -> None:
         logger.debug("stars_notify не отправлен: %s", exc)
 
 
+def _mark_fwheel_star_order_paid_sync(order_id: str, user_id: int, charge_id: str, stars_paid: int) -> bool:
+    """Отметить 2⭐-заказ прокрутки Колеса Фортуны как оплаченный (идемпотентно по charge_id)."""
+    oid = str(order_id or "").strip()
+    uid = int(user_id)
+    if not oid:
+        return False
+    key = f"fwheel_star_order:{oid}"
+    rec = None
+    try:
+        raw = _setting_get_sync(key)
+        if raw:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                rec = parsed
+    except Exception:  # noqa: BLE001
+        rec = None
+    if rec is None:
+        rec = {
+            "order_id": oid,
+            "user_id": uid,
+            "stars": int(stars_paid or 2),
+            "status": "pending",
+            "created_at": int(time.time()),
+        }
+    if str(rec.get("status") or "") != "spun":
+        rec["status"] = "paid"
+    if charge_id:
+        rec["charge_id"] = str(charge_id)
+    rec["paid_at"] = int(time.time())
+    rec["stars"] = int(stars_paid or 2)
+    saved = _setting_set_sync(key, json.dumps(rec, ensure_ascii=False))
+    if str(rec.get("status")) == "paid":
+        _setting_set_sync(f"fwheel_star_paid:{uid}", oid)
+    # Фиксируем 2⭐ в stars_payments (coins=0) идемпотентно по charge_id для статистики донатов.
+    if charge_id:
+        try:
+            ex = (supabase.table(STARS_PAYMENTS_TABLE).select("charge_id")
+                  .eq("charge_id", str(charge_id)).limit(1).execute().data) or []
+            if not ex:
+                supabase.table(STARS_PAYMENTS_TABLE).insert({
+                    "charge_id": str(charge_id),
+                    "user_id": uid,
+                    "coins": 0,
+                    "stars": int(stars_paid or 2),
+                    "created_at": datetime.now(timezone.utc).isoformat(),
+                }).execute()
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("fwheel stars_payments insert skipped: %s", exc)
+    return saved
+
+
 @dp.pre_checkout_query()
 async def on_pre_checkout(query):
     await query.answer(ok=True)
@@ -5539,7 +5590,27 @@ async def on_successful_payment(message: Message):
     payment = message.successful_payment
     if not payment:
         return
-    payload = (payment.invoice_payload or "").split(":")
+    raw_payload = str(payment.invoice_payload or "").strip()
+    if raw_payload.startswith("fwheel_spin:"):
+        parts = raw_payload.split(":")
+        order_id = parts[1].strip() if len(parts) >= 2 else ""
+        actor = message_actor(message)
+        uid = (int(parts[2]) if len(parts) >= 3 and parts[2].isdigit()
+               else getattr(actor, "id", None))
+        stars_paid = int(payment.total_amount or 0)
+        if uid is not None and order_id and stars_paid >= 2:
+            await asyncio.to_thread(
+                _mark_fwheel_star_order_paid_sync,
+                order_id,
+                int(uid),
+                str(payment.telegram_payment_charge_id or ""),
+                stars_paid,
+            )
+            logger.info("🎡 Оплачена доп. прокрутка колеса за %s ⭐ (uid=%s, order=%s)",
+                        stars_paid, uid, order_id)
+        return
+
+    payload = raw_payload.split(":")
     coins = STARS_PACKAGES.get(payload[1], 0) if len(payload) >= 2 else 0
     # Если id незнакомый (новый прайс без обновления бота) — считаем по количеству
     # звёзд: так оплата никогда не останется без начисления.
