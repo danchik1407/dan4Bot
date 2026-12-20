@@ -12,7 +12,7 @@
     <meta http-equiv="Pragma" content="no-cache">
     <meta http-equiv="Expires" content="0">
     <title>AURA GAME</title>
-    <link rel="stylesheet" href="style.css?v=aura-150">
+    <link rel="stylesheet" href="style.css?v=aura-151">
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
 </head>
 <body>
@@ -944,6 +944,7 @@
                     <button onclick="addBet('mines', 10)">+10</button>
                     <button onclick="addBet('mines', 100)">+100</button>
                     <button onclick="addBet('mines', 500)">+500</button>
+                    <button class="bet-max-btn" onclick="setMaxBet('mines')">MAX</button>
                 </div>
             </div>
             <div class="mines-selector-buttons" style="gap: 5px;">
@@ -1018,6 +1019,8 @@
                     <div class="bet-buttons">
                         <button onclick="addBet('hockey', 10)">+10</button>
                         <button onclick="addBet('hockey', 100)">+100</button>
+                        <button onclick="addBet('hockey', 500)">+500</button>
+                        <button class="bet-max-btn" onclick="setMaxBet('hockey')">MAX</button>
                     </div>
                 </div>
                 <button class="action-btn" id="hockey-btn" onclick="placeHockeyBet()">Поставить ставку</button>
@@ -1272,6 +1275,8 @@
                 <div class="bet-buttons">
                     <button onclick="addBet('crash', 10)">+10</button>
                     <button onclick="addBet('crash', 100)">+100</button>
+                    <button onclick="addBet('crash', 500)">+500</button>
+                    <button class="bet-max-btn" onclick="setMaxBet('crash')">MAX</button>
                 </div>
             </div>
 
@@ -1656,6 +1661,6 @@
          маленькой кнопкой ⚙️ рядом с ником в шапке (см. #admin-gear). -->
     </nav>
 
-    <script src="app.js?v=aura-150" defer></script>
+    <script src="app.js?v=aura-151" defer></script>
 </body>
 </html>

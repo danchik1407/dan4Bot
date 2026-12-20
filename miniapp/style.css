@@ -121,9 +121,11 @@ main { padding: 0 16px; }
 
 .bet-input-container { width: 100%; max-width: 350px; margin-bottom: 20px; }
 .bet-input { width: 100%; background: var(--card); border: 1px solid #444; color: white; padding: 12px; border-radius: 12px; font-size: 20px; font-weight: 800; text-align: center; margin-bottom: 10px; outline: none; }
-.bet-buttons { display: flex; gap: 10px; }
-.bet-buttons button { flex: 1; background: #2a2a2a; border: 1px solid #444; color: white; padding: 10px; border-radius: 10px; font-weight: 700; cursor: pointer; }
-.bet-buttons button:active { background: #444; }
+.bet-buttons { display: flex; gap: 8px; }
+.bet-buttons button { flex: 1; background: #2a2a2a; border: 1px solid #444; color: white; padding: 10px 6px; border-radius: 10px; font-weight: 700; cursor: pointer; transition: transform 0.12s ease, background 0.15s ease; }
+.bet-buttons button:active { background: #444; transform: scale(0.96); }
+.bet-buttons .bet-max-btn { background: linear-gradient(135deg, rgba(251, 191, 36, 0.24), rgba(245, 158, 11, 0.14)) !important; border-color: rgba(251, 191, 36, 0.55) !important; color: #fde68a !important; font-weight: 900; letter-spacing: 0.4px; }
+.bet-buttons .bet-max-btn:active { background: rgba(251, 191, 36, 0.34) !important; }
 
 .action-btn { background: var(--accent); color: white; border: none; border-radius: 15px; padding: 15px; font-size: 18px; font-weight: 800; cursor: pointer; margin-bottom: 20px; width: 100%; max-width: 350px; transition: 0.2s; display: block; text-align: center; -webkit-appearance: none; appearance: none; }
 .action-btn:active { transform: scale(0.98); opacity: 0.8; }

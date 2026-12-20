@@ -2218,6 +2218,15 @@ function closeGame() {
     switchTab('play', document.querySelectorAll('.nav-item')[0]);
 }
 
+function getMaxBetForGame(game) {
+    const hardCap = game === 'hockey' ? 10000 : (isAdmin ? 100000 : 10000);
+    if (balanceKnown) {
+        const avail = Math.max(0, Math.floor(Number(balance) || 0));
+        return Math.min(avail, hardCap);
+    }
+    return hardCap;
+}
+
 function addBet(game, amount) {
     const input = document.getElementById(game + '-bet');
     if (!input) return;
@@ -2228,11 +2237,19 @@ function addBet(game, amount) {
     const value = parseInt(input.value);
     let current = Number.isFinite(value) ? value : 0;
     current += amount;
-    const max = game === 'hockey' ? 10000 : 100000;
+    const max = getMaxBetForGame(game);
     if (current > max) current = max;
     if (current < 0) current = 0;
     input.value = current;
     markArenaBetTooLow(game, current);
+}
+function setMaxBet(game) {
+    const input = document.getElementById(game + '-bet');
+    if (!input) return;
+    const max = getMaxBetForGame(game);
+    input.value = max;
+    markArenaBetTooLow(game, max);
+    try { playSound('click'); } catch (e) {}
 }
 function getBet(game) {
     const input = document.getElementById(game + '-bet');
@@ -5524,11 +5541,23 @@ function selectUpgradeTarget(kind, value) {
 function setUpgradeAmount(value) {
     if (upgradeBusy) return;
     const limits = upgradeAmountLimits();
-    // MAX ставит потолок лимита (для коинов это ровно 5 000), а не весь баланс:
-    // у админа на счету бывает 980 200, одной ставкой их ставить нельзя.
-    let next = value === 'max' ? Math.min(UPGRADE_MAX_COINS, limits.max) : Number(value);
+    const coinAvail = (upgradeFrom === 'coin' && balanceKnown)
+        ? Math.max(0, Math.floor(Number(balance) || 0))
+        : null;
+    const coinCap = coinAvail !== null ? Math.min(UPGRADE_MAX_COINS, limits.max, coinAvail) : Math.min(UPGRADE_MAX_COINS, limits.max);
+    // MAX ставит максимум доступного баланса (не выше потолка лимита игры).
+    let next = value === 'max'
+        ? (upgradeFrom === 'coin' ? coinCap : limits.max)
+        : Number(value);
     if (!Number.isFinite(next)) return;
-    next = Math.min(limits.max, Math.max(limits.min, Math.round(next)));
+    if (upgradeFrom === 'coin' && coinAvail !== null && next > coinCap) {
+        next = coinCap;
+    }
+    if (upgradeFrom === 'coin' && coinAvail !== null && coinAvail < limits.min) {
+        next = coinAvail;
+    } else {
+        next = Math.min(limits.max, Math.max(limits.min, Math.round(next)));
+    }
     // Задача 115: если целью выбрана капсула, ставка не может быть больше её
     // цены с шансом 95% — иначе сервер отклонит раунд «шанс слишком высокий».
     next = Math.min(next, upgradeMaxBetForTarget());
@@ -10508,10 +10537,19 @@ function roadSetBet(value) {
     roadRenderField();
 }
 
+function roadAvailableBalance() {
+    const rb = Number(road.balance);
+    if (Number.isFinite(rb) && rb > 0) return Math.floor(rb);
+    if (balanceKnown) return Math.max(0, Math.floor(Number(balance) || 0));
+    return Math.max(0, Math.floor(rb || 0));
+}
 function roadBetHalf() { roadSetBet(Math.floor(road.bet / 2)); }
-function roadBetDouble() { roadSetBet(road.bet * 2); }
+function roadBetDouble() {
+    const limit = Math.min(road.maxBet, roadAvailableBalance());
+    roadSetBet(Math.min(road.bet * 2, limit));
+}
 function roadBetMax() {
-    const limit = Math.min(road.maxBet, road.balance || 0);
+    const limit = Math.min(road.maxBet, roadAvailableBalance());
     roadSetBet(limit);
 }
 
