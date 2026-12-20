@@ -142,7 +142,7 @@ check("idempotency_lookup(idem_key)" in api and '"open_case"' in api,
       "открытие кейса идемпотентно (двойной тап не спишет дважды)")
 check("CASE_RATE_LIMIT" in api, "есть защита от «долблю открытие»")
 check("inventory.extend(pay" in api, "капсулы из кейса падают в инвентарь")
-check("stats_note(user_id, coins_spent=cases.CASE_PRICE)" in api,
+check('"coins_spent": cases.CASE_PRICE' in api and "stats_note(user_id, **case_deltas)" in api,
       "расход на кейс попадает в статистику")
 check("case_ag.webp" in api, "картинка кейса отдаётся статикой")
 
@@ -150,7 +150,7 @@ check("case_ag.webp" in api, "картинка кейса отдаётся ст�
 index = read("miniapp/index.html")
 check("🎁 Кейсы" in index, "вкладка называется «Кейсы»")
 check("> Сундуки<" not in index and "📦 Сундуки" not in index, "старое название «Сундуки» убрано из вёрстки")
-check('data-tab="chests"' in index and "Кейсы</div>" in index, "в нижнем меню тоже «Кейсы»")
+check('data-tab="chests"' in index and '>Кейсы</span>' in index, "в нижнем меню тоже «Кейсы»")
 check('id="chest-buttons"' in index and "chest-card--compact" in index,
       "два прежних кейса стоят компактными карточками")
 check("case-card" in index and 'src="case_ag.webp' in index, "внутри вкладки большой кейс AG")

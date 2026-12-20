@@ -671,8 +671,9 @@ main { padding: 0 16px; }
     -webkit-line-clamp: 2; -webkit-box-orient: vertical;
 }
 .ach-value {
-    font-size: 13px; font-weight: 800; color: #ffcc00; white-space: nowrap;
-    text-align: right; max-width: 45%; overflow: hidden; text-overflow: ellipsis;
+    font-size: 13.5px; font-weight: 800; color: #fbbf24; white-space: nowrap;
+    text-align: right; font-variant-numeric: tabular-nums;
+    max-width: none; overflow: visible; text-overflow: clip;
 }
 .ach-row.is-empty .ach-value { color: #6b7076; }
 .ach-empty { color: #6b7076; font-size: 12px; padding: 6px 2px; }
@@ -6963,7 +6964,783 @@ html.ny .nav-item.active .nav-label {
 @media (prefers-reduced-motion: reduce) {
     .nav-item.is-bouncing .nav-icon-wrap,
     .tab.active.slide-from-right,
-    .tab.active.slide-from-left {
+    .tab.active.slide-from-left,
+    .shop-art img,
+    .ach-progress-fill {
         animation: none !important;
+        transition: none !important;
     }
 }
+
+/* ==================== ЗАДАЧА 149: ЕДИНЫЙ СОВРЕМЕННЫЙ ДИЗАЙН ==================== */
+
+/* Гарантия полного отображения всех чисел коинов без многоточия (...) */
+.balance-badge #user-balance,
+.pocket-balance-amount,
+.pocket-mini-val,
+.stat-value,
+.ach-value,
+.ach-progress-nums,
+.shop-item p,
+.pocket-claim-amount,
+#passive-pending,
+#ref-earned {
+    font-variant-numeric: tabular-nums;
+    max-width: none !important;
+    overflow: visible !important;
+    text-overflow: clip !important;
+    white-space: nowrap;
+}
+
+/* ---------- Общие шапки разделов (Карман / Профиль) ---------- */
+.section-banner {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 13px;
+    padding: 14px 16px;
+    margin-bottom: 14px;
+    border-radius: 20px;
+    overflow: hidden;
+    background: linear-gradient(135deg, #131d34 0%, #0b1120 100%);
+    border: 1px solid rgba(148, 163, 184, 0.2);
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+.section-banner--pocket {
+    border-color: rgba(245, 158, 11, 0.32);
+    background: linear-gradient(135deg, rgba(245, 158, 11, 0.14) 0%, #121a2d 46%, #0b1120 100%);
+}
+.section-banner--profile {
+    border-color: rgba(96, 165, 250, 0.32);
+    background: linear-gradient(135deg, rgba(56, 189, 248, 0.14) 0%, #121b31 48%, #0b1120 100%);
+}
+.section-banner-icon {
+    flex: 0 0 46px;
+    width: 46px;
+    height: 46px;
+    border-radius: 14px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+.section-banner--pocket .section-banner-icon {
+    background: linear-gradient(145deg, rgba(245, 158, 11, 0.22), rgba(251, 191, 36, 0.08));
+    border-color: rgba(251, 191, 36, 0.4);
+}
+.section-banner--profile .section-banner-icon {
+    background: linear-gradient(145deg, rgba(56, 189, 248, 0.22), rgba(96, 165, 250, 0.08));
+    border-color: rgba(96, 165, 250, 0.4);
+}
+.section-banner-copy {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+.section-banner-title {
+    margin: 0;
+    font-size: 20px;
+    font-weight: 900;
+    letter-spacing: -0.2px;
+    color: #f8fafc;
+    line-height: 1.15;
+}
+.section-banner-sub {
+    font-size: 11.5px;
+    color: #94a3b8;
+    line-height: 1.3;
+}
+
+/* ---------- 1. МАГАЗИН: верхняя плашка + карточки капсул ---------- */
+.shop-hero-banner {
+    position: relative;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 16px 16px;
+    margin-bottom: 12px;
+    border-radius: 22px;
+    background: linear-gradient(135deg, rgba(16, 185, 129, 0.22) 0%, #102033 48%, #0b1120 100%);
+    border: 1px solid rgba(52, 211, 153, 0.36);
+    box-shadow: 0 14px 32px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+.shop-hero-glow {
+    position: absolute;
+    right: -30px;
+    top: -36px;
+    width: 170px;
+    height: 140px;
+    background: radial-gradient(circle, rgba(52, 211, 153, 0.32) 0%, rgba(56, 189, 248, 0.1) 52%, transparent 74%);
+    pointer-events: none;
+}
+.shop-hero-icon {
+    position: relative;
+    flex: 0 0 54px;
+    width: 54px;
+    height: 54px;
+    border-radius: 16px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: linear-gradient(145deg, rgba(16, 185, 129, 0.28), rgba(56, 189, 248, 0.1));
+    border: 1px solid rgba(110, 231, 183, 0.45);
+    box-shadow: 0 8px 20px rgba(16, 185, 129, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.2);
+}
+.shop-hero-copy {
+    position: relative;
+    min-width: 0;
+    flex: 1 1 auto;
+}
+.shop-hero-kicker {
+    font-size: 9.5px;
+    font-weight: 800;
+    letter-spacing: 1px;
+    color: #6ee7b7;
+    text-transform: uppercase;
+    margin-bottom: 2px;
+}
+.shop-hero-title {
+    margin: 0 0 3px;
+    font-size: 22px;
+    font-weight: 900;
+    letter-spacing: -0.3px;
+    color: #f8fafc;
+    line-height: 1.1;
+}
+.shop-hero-sub {
+    margin: 0;
+    font-size: 11.5px;
+    line-height: 1.32;
+    color: #9fb3c8;
+}
+
+.shop-qty-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 12px;
+    margin-bottom: 14px;
+    border-radius: 15px;
+    background: linear-gradient(180deg, #111a2e 0%, #0c1322 100%);
+    border: 1px solid rgba(148, 163, 184, 0.18);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+.shop-qty-label {
+    font-size: 12px;
+    font-weight: 700;
+    color: #94a3b8;
+}
+.shop-qty-group {
+    display: inline-flex;
+    gap: 5px;
+    padding: 3px;
+    border-radius: 11px;
+    background: rgba(6, 11, 22, 0.72);
+    border: 1px solid rgba(148, 163, 184, 0.14);
+}
+.shop-qty-btn {
+    min-width: 44px;
+    padding: 6px 10px;
+    border-radius: 8px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: #94a3b8;
+    font-size: 12px;
+    font-weight: 800;
+    cursor: pointer;
+    transition: background-color 0.18s ease, color 0.18s ease, transform 0.14s ease, box-shadow 0.2s ease;
+}
+.shop-qty-btn.active {
+    color: #022c22;
+    background: linear-gradient(135deg, #34d399 0%, #10b981 100%);
+    box-shadow: 0 4px 12px rgba(16, 185, 129, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+
+.shop-grid {
+    gap: 12px;
+}
+.shop-item {
+    position: relative;
+    overflow: hidden;
+    padding: 14px 12px 13px;
+    border-radius: 20px;
+    background: linear-gradient(165deg, #131d33 0%, #0b1120 100%);
+    border: 1px solid rgba(148, 163, 184, 0.2);
+    box-shadow: 0 12px 26px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    transition: transform 0.18s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+}
+.shop-item::before {
+    content: '';
+    position: absolute;
+    left: 50%;
+    top: -26px;
+    width: 120px;
+    height: 82px;
+    transform: translateX(-50%);
+    background: radial-gradient(circle, var(--cap-glow, rgba(56, 189, 248, 0.24)) 0%, transparent 72%);
+    pointer-events: none;
+}
+.shop-item[data-item="capsule"]      { --cap-glow: rgba(56, 189, 248, 0.26); border-color: rgba(56, 189, 248, 0.26); }
+.shop-item[data-item="uniq_capsule"] { --cap-glow: rgba(168, 85, 247, 0.3);  border-color: rgba(168, 85, 247, 0.3); }
+.shop-item[data-item="ruby"]         { --cap-glow: rgba(244, 63, 94, 0.3);   border-color: rgba(244, 63, 94, 0.32); }
+.shop-item[data-item="diamond"]      { --cap-glow: rgba(34, 211, 238, 0.32); border-color: rgba(34, 211, 238, 0.34); }
+.shop-item[data-item="galactic"]     { --cap-glow: rgba(251, 191, 36, 0.36); border-color: rgba(251, 191, 36, 0.42); }
+
+.shop-art {
+    position: relative;
+    margin-bottom: 8px;
+}
+.shop-art img {
+    filter: drop-shadow(0 8px 14px rgba(0, 0, 0, 0.45));
+    animation: capIdleFloat 4.2s ease-in-out infinite;
+}
+.shop-item:nth-child(even) .shop-art img {
+    animation-delay: -2.1s;
+}
+@keyframes capIdleFloat {
+    0%, 100% { transform: translateY(0); }
+    50%      { transform: translateY(-3px); }
+}
+.shop-item h3 {
+    position: relative;
+    font-size: 14.5px;
+    font-weight: 800;
+    color: #f8fafc;
+    margin: 0 0 6px;
+}
+.shop-item p {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    margin: 0 auto 7px;
+    font-size: 14.5px;
+    font-weight: 900;
+    color: #fbbf24;
+}
+.shop-income {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    padding: 3px 8px;
+    margin: 0 auto 10px;
+    border-radius: 999px;
+    background: rgba(16, 185, 129, 0.14);
+    border: 1px solid rgba(52, 211, 153, 0.28);
+    color: #6ee7b7;
+    font-size: 11px;
+    font-weight: 800;
+}
+
+/* ---------- 2. КАРМАН: баланс-хаб, плитки ресурсов и инвентарь ---------- */
+.pocket-card.pocket-card-pro {
+    padding: 14px;
+    border-radius: 22px;
+    background: linear-gradient(160deg, #131d33 0%, #0b1120 100%);
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    box-shadow: 0 14px 32px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    margin-bottom: 14px;
+}
+.pocket-balance-hero {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 14px 14px;
+    margin-bottom: 12px;
+    border-radius: 16px;
+    background: linear-gradient(135deg, rgba(245, 158, 11, 0.16) 0%, rgba(56, 189, 248, 0.1) 100%);
+    border: 1px solid rgba(251, 191, 36, 0.3);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+.pocket-balance-meta {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+.pocket-balance-label {
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.6px;
+    color: #cbd5e1;
+}
+.pocket-balance-amount {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: clamp(19px, 5.4vw, 24px);
+    font-weight: 900;
+    color: #fef08a;
+    line-height: 1.1;
+}
+.pocket-balance-amount .coin-img {
+    width: 20px;
+    height: 20px;
+}
+.pocket-topup-pill {
+    flex: 0 0 auto;
+    padding: 9px 12px;
+    border-radius: 12px;
+    border: 1px solid rgba(125, 211, 252, 0.45);
+    background: linear-gradient(135deg, #38bdf8 0%, #2563eb 100%);
+    color: #ffffff;
+    font-size: 12px;
+    font-weight: 800;
+    cursor: pointer;
+    box-shadow: 0 6px 16px rgba(37, 99, 235, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+    transition: transform 0.15s ease, box-shadow 0.2s ease;
+}
+.pocket-topup-pill:active { transform: scale(0.95); }
+
+.pocket-mini-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
+    gap: 8px;
+}
+.pocket-mini-tile {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    padding: 11px 8px;
+    border-radius: 14px;
+    background: rgba(15, 23, 42, 0.72);
+    border: 1px solid rgba(148, 163, 184, 0.16);
+}
+.pocket-mini-tile[hidden] { display: none !important; }
+.pocket-mini-icon { font-size: 18px; line-height: 1; }
+.pocket-mini-val {
+    font-size: 16px;
+    font-weight: 900;
+    color: #f8fafc;
+}
+.pocket-mini-lbl {
+    font-size: 10.5px;
+    font-weight: 700;
+    color: #94a3b8;
+}
+
+.pocket-section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin: 4px 0 10px;
+}
+.pocket-title {
+    font-size: 16px;
+    font-weight: 900;
+    color: #f8fafc;
+    margin: 0;
+}
+
+.inventory-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+}
+.inv-item {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: space-between;
+    padding: 14px 8px 11px;
+    border-radius: 16px;
+    background: linear-gradient(160deg, #131d33 0%, #0b1120 100%);
+    border: 1px solid rgba(148, 163, 184, 0.2);
+    box-shadow: 0 8px 18px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+.inv-item.is-gift-item {
+    border-color: rgba(251, 191, 36, 0.38);
+    background: linear-gradient(160deg, rgba(251, 191, 36, 0.12) 0%, #131d33 48%, #0b1120 100%);
+}
+.inv-qty {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    padding: 2px 6px;
+    border-radius: 999px;
+    background: rgba(56, 189, 248, 0.18);
+    border: 1px solid rgba(56, 189, 248, 0.38);
+    color: #bae6fd;
+    font-size: 10px !important;
+    font-weight: 900;
+    margin-top: 0 !important;
+    font-variant-numeric: tabular-nums;
+}
+.inv-item .inv-name {
+    font-size: 11px;
+    font-weight: 700;
+    color: #e2e8f0;
+    margin-top: 6px;
+    line-height: 1.2;
+}
+.inv-empty {
+    grid-column: 1 / -1;
+    padding: 20px 14px;
+    text-align: center;
+    border-radius: 16px;
+    background: linear-gradient(160deg, #11192c 0%, #0b1120 100%);
+    border: 1px dashed rgba(148, 163, 184, 0.25);
+    color: #94a3b8;
+    font-size: 13px;
+}
+
+/* ---------- 3 & 4. ПРОФИЛЬ, СТАТИСТИКА И ДОСТИЖЕНИЯ ---------- */
+.profile-card-pro {
+    position: relative;
+    overflow: hidden;
+    padding: 22px 14px 18px;
+    border-radius: 24px;
+    background: linear-gradient(170deg, #131c31 0%, #0b1120 62%, #090e1a 100%);
+    border: 1px solid rgba(148, 163, 184, 0.2);
+    box-shadow: 0 18px 42px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    text-align: center;
+}
+.profile-hero-bg {
+    position: absolute;
+    left: 50%;
+    top: -54px;
+    width: 280px;
+    height: 170px;
+    transform: translateX(-50%);
+    background: radial-gradient(circle, rgba(56, 189, 248, 0.24) 0%, rgba(168, 85, 247, 0.12) 48%, transparent 74%);
+    pointer-events: none;
+}
+.profile-avatar-large {
+    position: relative;
+    width: 86px;
+    height: 86px;
+    margin: 4px auto 12px;
+    border-radius: 50%;
+    border: 2.5px solid #38bdf8;
+    box-shadow: 0 0 0 4px rgba(56, 189, 248, 0.16), 0 10px 24px rgba(0, 0, 0, 0.5);
+}
+.profile-name {
+    position: relative;
+    font-size: 21px;
+    font-weight: 900;
+    color: #f8fafc;
+    margin: 0 0 14px;
+}
+
+/* KPI-плитки профиля: Баланс на всю ширину сверху, Ключи и Дни под ним — даже 9-значные числа без обрезания */
+.profile-kpi-grid {
+    position: relative;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin-bottom: 14px;
+}
+.profile-kpi-grid .stat-box {
+    background: rgba(15, 23, 42, 0.78);
+    border: 1px solid rgba(148, 163, 184, 0.18);
+    border-radius: 16px;
+    padding: 12px 10px;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+.profile-kpi-grid .stat-box--balance {
+    grid-column: 1 / -1;
+    flex-direction: row;
+    justify-content: space-between;
+    align-items: center;
+    padding: 13px 16px;
+    background: linear-gradient(135deg, rgba(251, 191, 36, 0.14) 0%, rgba(56, 189, 248, 0.1) 100%);
+    border-color: rgba(251, 191, 36, 0.3);
+}
+.profile-kpi-grid .stat-box--balance .stat-icon {
+    margin: 0;
+    order: 1;
+}
+.profile-kpi-grid .stat-box--balance .stat-label {
+    margin: 0 auto 0 8px;
+    order: 2;
+    font-size: 12.5px;
+    font-weight: 700;
+    color: #cbd5e1;
+}
+.profile-kpi-grid .stat-box--balance .stat-value {
+    order: 3;
+    font-size: clamp(17px, 4.8vw, 21px);
+    color: #fef08a;
+}
+.profile-kpi-grid .stat-value {
+    font-size: 18px;
+    font-weight: 900;
+    color: #f8fafc;
+}
+.profile-kpi-grid .stat-label {
+    font-size: 11px;
+    font-weight: 600;
+    color: #94a3b8;
+    margin-top: 3px;
+}
+
+/* Единый стиль карточек внутри Профиля */
+.profile-extra {
+    position: relative;
+    text-align: left;
+    border-radius: 18px !important;
+    padding: 14px !important;
+    margin-top: 12px;
+    background: linear-gradient(165deg, rgba(20, 31, 56, 0.88) 0%, rgba(11, 18, 34, 0.94) 100%) !important;
+    border: 1px solid rgba(148, 163, 184, 0.2) !important;
+    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+.profile-extra.ref-reward-card {
+    border-color: rgba(251, 191, 36, 0.36) !important;
+    background: linear-gradient(160deg, rgba(251, 191, 36, 0.11) 0%, rgba(17, 26, 46, 0.94) 55%, rgba(11, 18, 34, 0.96) 100%) !important;
+}
+
+/* Подвкладки Статистика / Достижения */
+.profile-subtabs {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+    padding: 4px;
+    margin: 10px 0 12px;
+    border-radius: 13px;
+    background: rgba(6, 11, 22, 0.72);
+    border: 1px solid rgba(148, 163, 184, 0.16);
+}
+.profile-subtab {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    padding: 8px 6px;
+    border-radius: 9px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: #94a3b8;
+    font-family: inherit;
+    font-size: 11.5px;
+    font-weight: 800;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background-color 0.18s ease, color 0.18s ease, border-color 0.18s ease, transform 0.14s ease;
+}
+.profile-subtab:active { transform: scale(0.96); }
+.profile-subtab.active {
+    color: #f8fafc;
+    background: linear-gradient(135deg, rgba(56, 189, 248, 0.24) 0%, rgba(37, 99, 235, 0.22) 100%);
+    border-color: rgba(56, 189, 248, 0.45);
+    box-shadow: 0 4px 12px rgba(37, 99, 235, 0.25);
+}
+.ach-pill-count {
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: rgba(251, 191, 36, 0.2);
+    color: #fde047;
+    font-size: 10.5px;
+    font-weight: 900;
+    font-variant-numeric: tabular-nums;
+}
+
+/* Полоска быстрой статистики (Игр / Побед / Винрейт) */
+.stats-summary-strip {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 7px;
+    margin-bottom: 10px;
+}
+.stats-mini-kpi {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 9px 6px;
+    border-radius: 12px;
+    background: rgba(8, 14, 28, 0.72);
+    border: 1px solid rgba(148, 163, 184, 0.14);
+}
+.stats-mini-val {
+    font-size: 15px;
+    font-weight: 900;
+    color: #38bdf8;
+    font-variant-numeric: tabular-nums;
+}
+.stats-mini-lbl {
+    font-size: 10px;
+    font-weight: 700;
+    color: #94a3b8;
+    margin-top: 2px;
+}
+
+/* Строки статистики */
+.ach-row {
+    background: rgba(8, 14, 28, 0.72);
+    border: 1px solid rgba(148, 163, 184, 0.14);
+    border-radius: 12px;
+    padding: 10px 11px;
+}
+.ach-label { color: #f1f5f9; }
+.ach-hint { color: #94a3b8; }
+
+/* Карточки достижений с прогресс-баром */
+.ach-badges-grid {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-bottom: 10px;
+}
+.ach-badge-card {
+    padding: 11px 12px;
+    border-radius: 14px;
+    background: rgba(8, 14, 28, 0.74);
+    border: 1px solid rgba(148, 163, 184, 0.16);
+    transition: border-color 0.2s ease, transform 0.15s ease;
+}
+.ach-badge-card.is-unlocked {
+    background: linear-gradient(135deg, rgba(251, 191, 36, 0.14) 0%, rgba(16, 185, 129, 0.08) 100%);
+    border-color: rgba(251, 191, 36, 0.42);
+    box-shadow: 0 6px 16px rgba(251, 191, 36, 0.1);
+}
+.ach-badge-top {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 8px;
+}
+.ach-badge-icon {
+    flex: 0 0 34px;
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 18px;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+}
+.ach-badge-card.is-unlocked .ach-badge-icon {
+    background: rgba(251, 191, 36, 0.2);
+    border-color: rgba(251, 191, 36, 0.45);
+}
+.ach-badge-meta {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+.ach-badge-title {
+    font-size: 13px;
+    font-weight: 800;
+    color: #f8fafc;
+    line-height: 1.2;
+}
+.ach-badge-desc {
+    font-size: 11px;
+    color: #94a3b8;
+    margin-top: 2px;
+}
+.ach-badge-status {
+    flex: 0 0 auto;
+    padding: 3px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 900;
+    background: rgba(148, 163, 184, 0.14);
+    color: #cbd5e1;
+    font-variant-numeric: tabular-nums;
+}
+.ach-badge-card.is-unlocked .ach-badge-status {
+    background: linear-gradient(135deg, #fbbf24 0%, #f59e0b 100%);
+    color: #1c1002;
+}
+.ach-progress-track {
+    width: 100%;
+    height: 6px;
+    border-radius: 999px;
+    background: rgba(148, 163, 184, 0.16);
+    overflow: hidden;
+}
+.ach-progress-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, #38bdf8 0%, #60a5fa 100%);
+    transition: width 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.ach-badge-card.is-unlocked .ach-progress-fill {
+    background: linear-gradient(90deg, #fbbf24 0%, #34d399 100%);
+}
+.ach-progress-foot {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-top: 5px;
+    font-size: 10.5px;
+    font-weight: 700;
+    color: #94a3b8;
+}
+.ach-badge-card.is-unlocked .ach-progress-foot span:first-child {
+    color: #6ee7b7;
+}
+.ach-progress-nums {
+    color: #e2e8f0;
+}
+
+/* ---------- 6. ОБНОВЛЁННЫЕ ОСНОВНЫЕ КНОПКИ ---------- */
+.buy-btn,
+.profile-extra .extra-btn,
+.case-open-btn {
+    position: relative;
+    overflow: hidden;
+    border: 1px solid rgba(125, 211, 252, 0.36) !important;
+    border-radius: 13px !important;
+    padding: 11px 14px !important;
+    font-weight: 900 !important;
+    letter-spacing: 0.2px;
+    color: #ffffff !important;
+    background: linear-gradient(135deg, #38bdf8 0%, #2563eb 100%) !important;
+    box-shadow: 0 8px 20px rgba(37, 99, 235, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.28) !important;
+    transition: transform 0.15s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.2s ease, opacity 0.2s ease !important;
+}
+.buy-btn:active,
+.profile-extra .extra-btn:active,
+.case-open-btn:active {
+    transform: scale(0.96) !important;
+    box-shadow: 0 4px 12px rgba(37, 99, 235, 0.28) !important;
+}
+
+.ref-invite-btn {
+    border: 1px solid rgba(254, 240, 138, 0.5) !important;
+    border-radius: 14px !important;
+    background: linear-gradient(135deg, #fde047 0%, #f59e0b 100%) !important;
+    color: #1c1002 !important;
+    font-weight: 900 !important;
+    box-shadow: 0 8px 22px rgba(245, 158, 11, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.45) !important;
+}
+.pocket-claim-btn,
+.pocket-claim-all-btn {
+    border: 1px solid rgba(110, 231, 183, 0.45) !important;
+    border-radius: 12px !important;
+    background: linear-gradient(135deg, #34d399 0%, #059669 100%) !important;
+    color: #022c22 !important;
+    font-weight: 900 !important;
+    box-shadow: 0 6px 16px rgba(16, 185, 129, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.32) !important;
+}
+.inv-gift-withdraw-btn {
+    margin-top: 7px;
+    width: 100%;
+    padding: 6px 8px;
+    border-radius: 9px;
+    border: 1px solid rgba(251, 191, 36, 0.45);
+    background: linear-gradient(135deg, #fbbf24 0%, #f59e0b 100%);
+    color: #1c1002;
+    font-size: 11px;
+    font-weight: 900;
+    cursor: pointer;
+    box-shadow: 0 4px 12px rgba(245, 158, 11, 0.28);
+    transition: transform 0.14s ease;
+}
+.inv-gift-withdraw-btn:active { transform: scale(0.95); }
+

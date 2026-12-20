@@ -2955,9 +2955,10 @@ async def cb_dice_accept(callback: CallbackQuery):
         await update_user(loser_id, coins=loser["coins"] - amount)
         # Задача 74: кубы — ставка, победа и рекорд для профиля обоих.
         stats_note(winner_id, coins_earned=amount, won_dice=amount,
-                   best_dice_win=amount, best_dice_bet=amount)
+                   best_dice_win=amount, best_dice_bet=amount,
+                   games_played=1, games_won=1)
         stats_note(loser_id, coins_spent=amount, spent_dice=amount,
-                   lost_games=amount, best_dice_bet=amount)
+                   lost_games=amount, best_dice_bet=amount, games_played=1)
         result = (f"🏆 Победил {_player_mention(winner_id, winner.get('username'))} "
                   f"({r1} : {r2})\n💰 +{amount} коинов")
     active_challenges.pop(challenge_id, None)

@@ -1011,10 +1011,10 @@ function renderPocket() {
     if (!coinsEl) return;
     coinsEl.innerHTML = balanceKnown ? coinAmount(balance) : '…';
     const keysEl = document.getElementById('pocket-keys');
-    if (keysEl) keysEl.innerText = keys;
-    // Любовь: у пары — ❤️ Love, одиночке — 💔 Unlove. Нет ни того, ни другого —
-    // строку не показываем совсем (пустая строка «0» только путала).
+    if (keysEl) keysEl.innerText = formatCoins(keys);
+    // Любовь: у пары — ❤️ Love, одиночке — 💔 Unlove.
     const row = document.getElementById('pocket-love-row');
+    const icon = document.getElementById('pocket-love-icon');
     const label = document.getElementById('pocket-love-label');
     const value = document.getElementById('pocket-love');
     const inPair = Boolean(loveState && loveState.in_relationship);
@@ -1023,16 +1023,15 @@ function renderPocket() {
         const show = Boolean(loveState) && (inPair || loveAmount > 0);
         row.hidden = !show;
         if (show) {
-            label.textContent = inPair ? '❤️ Love' : '💔 Unlove';
-            value.innerHTML = coinAmount(loveAmount);
+            if (icon) icon.textContent = inPair ? '❤️' : '💔';
+            label.textContent = inPair ? 'Love' : 'Unlove';
+            value.innerText = formatCoins(loveAmount);
         }
     }
-    // Задача 90: снежинки — декор. Число живёт в переменной snowflakes
-    // (из профиля /api/user → поле snowflakes, дальше — из ловли).
     const snowEl = document.getElementById('pocket-snowflakes');
     if (snowEl) {
         const count = Math.max(0, Number(snowflakes) || 0);
-        snowEl.innerHTML = `${count} <span class="pocket-snow-icon">❄️</span>`;
+        snowEl.innerText = formatCoins(count);
     }
     renderPocketClaims();
     const grid = document.getElementById('pocket-inventory');
@@ -1043,11 +1042,9 @@ function renderPocket() {
 function inventoryGridHtml() {
     const counts = {};
     inventory.forEach(itemId => { counts[itemId] = (counts[itemId] || 0) + 1; });
-    // Задача 109: каталог инвентаря + витрина + подарки Колеса (Мишка и Сердце).
-    // В кармане Мишка и Сердце показываются сразу без кнопки вывода.
     const catalog = Object.assign({}, FWHEEL_GIFT_CATALOG, SHOP_ITEMS, INVENTORY_ITEMS);
     const owned = Object.entries(catalog).filter(([itemId]) => counts[itemId] > 0);
-    if (!owned.length) return `<div class="inv-empty">📦 Инвентарь пуст</div>`;
+    if (!owned.length) return `<div class="inv-empty">📦 Инвентарь пуст — купи капсулы в Магазине или покрути Колесо!</div>`;
     return owned.map(([itemId, item]) => {
         const art = inventoryImageFor(itemId, item);
         const isGiftAnim = itemId === 'wheel_bear' || itemId === 'wheel_heart';
@@ -1059,9 +1056,10 @@ function inventoryGridHtml() {
             ? `<button type="button" class="inv-gift-withdraw-btn" onclick="profileGiftWithdraw('${escapeHtml(itemId)}')">Вывести</button>`
             : '';
         return `
-            <div class="inv-item${isGiftAnim ? ' is-gift-item' : ''}">
+            <div class="inv-item${isGiftAnim ? ' is-gift-item' : ''}" data-item="${escapeHtml(itemId)}">
+                <span class="inv-qty">×${formatCoins(counts[itemId])}</span>
                 ${artHtml}
-                <span>${escapeHtml(item.shortName || item.name)} x${counts[itemId]}</span>
+                <span class="inv-name">${escapeHtml(item.shortName || item.name)}</span>
                 ${withdrawBtn}
             </div>
         `;
@@ -2104,7 +2102,7 @@ function switchTab(tabId, element) {
         renderPassiveCard();
         renderReferralStats();
         loadReferralStats(); loadLoveState();
-        loadProfileStats();
+        loadProfileStats(true);
         // «Сколько накопил» должно быть актуальным на момент открытия профиля:
         // пересчитываем карточку и подтягиваем серверное число (без начисления).
         renderPassiveCard();
@@ -3146,51 +3144,122 @@ function achievementRows() {
     });
 }
 
-// Задача 80: история ставок и пополнений удалена полностью. Вместо ленты в
-// профиле после пополнения приходит сообщение в личку с ботом. Функции
-// toggleHistory/renderHistory/historyDateText убраны намеренно: если старая
-// разметка из кэша Telegram вызовет их, ничего не произойдёт.
+let profileStatsSubtab = 'stats';
+
+function switchProfileStatsTab(tab) {
+    profileStatsSubtab = tab === 'badges' ? 'badges' : 'stats';
+    const isBadges = profileStatsSubtab === 'badges';
+    const tabStats = document.getElementById('ach-tab-stats');
+    const tabBadges = document.getElementById('ach-tab-badges');
+    const panelStats = document.getElementById('ach-panel-stats');
+    const panelBadges = document.getElementById('ach-panel-badges');
+    if (tabStats) {
+        tabStats.classList.toggle('active', !isBadges);
+        tabStats.setAttribute('aria-selected', !isBadges ? 'true' : 'false');
+    }
+    if (tabBadges) {
+        tabBadges.classList.toggle('active', isBadges);
+        tabBadges.setAttribute('aria-selected', isBadges ? 'true' : 'false');
+    }
+    if (panelStats) panelStats.hidden = isBadges;
+    if (panelBadges) panelBadges.hidden = !isBadges;
+    if (tg && tg.HapticFeedback && typeof tg.HapticFeedback.selectionChanged === 'function') {
+        try { tg.HapticFeedback.selectionChanged(); } catch (e) {}
+    }
+}
+
 function renderAchievements() {
     const list = document.getElementById('achievements-list');
     if (!list) return;
-    // Задача 79: предупреждение о неприменённой миграции — один раз над списком.
     const warn = document.getElementById('ach-db-warn');
     if (warn) {
         const dbReady = !(profileStats && profileStats.db && profileStats.db.ready === false);
         warn.hidden = dbReady;
         if (!dbReady) {
-            // Задача 87: игрок не должен читать имя SQL-файла — он его всё равно
-            // не применит. Честный текст: цифры копятся, но база ещё не готова.
-            // Админ видит точный файл миграции в панели (Настройки игр).
             warn.textContent = isAdmin
                 ? '⚠️ Статистика не пишется: примени миграцию 20261207000000_admin_panel_and_stats_fix.sql (SQL Editor → Run).'
                 : '⚠️ Статистика пока копится не полностью — администратор уже в курсе.';
         }
     }
-    const rows = achievementRows();
+
     const daysEl = document.getElementById('ach-days');
     const days = profileStats ? Math.max(0, Number(profileStats.days) || 0) : daysInGame;
     if (daysEl) daysEl.innerText = `${days} дн.`;
+
+    // Верхняя полоска KPI статистики (Игр / Побед / Винрейт)
+    const sum = (profileStats && profileStats.summary) || {};
+    const kGames = document.getElementById('stats-kpi-games');
+    const kWins = document.getElementById('stats-kpi-wins');
+    const kRate = document.getElementById('stats-kpi-winrate');
+    if (kGames) kGames.textContent = Number(sum.games_played) > 0 ? formatCoins(sum.games_played) : '0';
+    if (kWins) kWins.textContent = Number(sum.games_won) > 0 ? formatCoins(sum.games_won) : '0';
+    if (kRate) kRate.textContent = Number(sum.games_played) > 0 ? `${Math.max(0, Math.min(100, Number(sum.win_rate) || 0))}%` : '—';
+
+    const rows = achievementRows();
     if (!rows.length) {
         list.innerHTML = '<div class="ach-empty">Считаем…</div>';
-        return;
+    } else {
+        list.innerHTML = rows.map(({ row, valueText, empty }) => `
+            <div class="ach-row${empty ? ' is-empty' : ''}">
+                <span class="ach-icon">${row.icon || '•'}</span>
+                <span class="ach-body">
+                    <span class="ach-label">${escapeHtml(row.label || '')}</span>
+                    ${row.hint ? `<span class="ach-hint">${escapeHtml(row.hint)}</span>` : ''}
+                </span>
+                <span class="ach-value">${escapeHtml(valueText)}</span>
+            </div>
+        `).join('');
     }
-    list.innerHTML = rows.map(({ row, valueText, empty }) => `
-        <div class="ach-row${empty ? ' is-empty' : ''}">
-            <span class="ach-icon">${row.icon || '•'}</span>
-            <span class="ach-body">
-                <span class="ach-label">${escapeHtml(row.label || '')}</span>
-                ${row.hint ? `<span class="ach-hint">${escapeHtml(row.hint)}</span>` : ''}
-            </span>
-            <span class="ach-value">${escapeHtml(valueText)}</span>
-        </div>
-    `).join('');
-    // Задача 80: истории больше нет — перерисовывать нечего.
+
+    // Достижения с прогресс-барами и статусом получения
+    const badgesList = document.getElementById('achievements-badges-list');
+    const pill = document.getElementById('ach-unlocked-pill');
+    const achItems = (profileStats && Array.isArray(profileStats.achievements)) ? profileStats.achievements : [];
+    const unlockedCount = Number(profileStats && profileStats.achievements_unlocked)
+        || achItems.filter(a => a && a.unlocked).length;
+    const totalCount = Number(profileStats && profileStats.achievements_total) || achItems.length || 10;
+    if (pill) pill.textContent = `${unlockedCount}/${totalCount}`;
+
+    if (badgesList) {
+        if (!achItems.length) {
+            badgesList.innerHTML = '<div class="ach-empty">Загружаем достижения…</div>';
+        } else {
+            // Сначала полученные достижения, затем ближайшие к выполнению по проценту.
+            const sorted = achItems.slice().sort((a, b) => {
+                if (Boolean(a.unlocked) !== Boolean(b.unlocked)) return a.unlocked ? -1 : 1;
+                return (Number(b.pct) || 0) - (Number(a.pct) || 0);
+            });
+            badgesList.innerHTML = sorted.map(a => {
+                const pct = Math.max(0, Math.min(100, Number(a.pct) || 0));
+                const done = Boolean(a.unlocked);
+                return `
+                    <div class="ach-badge-card${done ? ' is-unlocked' : ''}">
+                        <div class="ach-badge-top">
+                            <span class="ach-badge-icon">${a.icon || '🏆'}</span>
+                            <div class="ach-badge-meta">
+                                <div class="ach-badge-title">${escapeHtml(a.title || '')}</div>
+                                <div class="ach-badge-desc">${escapeHtml(a.desc || '')}</div>
+                            </div>
+                            <span class="ach-badge-status">${done ? '✓' : `${pct}%`}</span>
+                        </div>
+                        <div class="ach-progress-track">
+                            <div class="ach-progress-fill" style="width:${pct}%"></div>
+                        </div>
+                        <div class="ach-progress-foot">
+                            <span>${done ? 'Выполнено' : 'Прогресс'}</span>
+                            <span class="ach-progress-nums">${escapeHtml(a.progress_text || '')}</span>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        }
+    }
+
     const hint = document.getElementById('ach-hint');
     if (hint) {
         hint.innerText = (profileStats && profileStats.ready === false)
-            ? 'Статистика начнёт копиться с этого захода — обнови приложение позже.'
-            : 'Цифры копятся с первого дня в приложении и не сгорают.';
+            ? 'Статистика начнёт копиться с первой игры — цифры обновляются автоматически.'
+            : 'Все игры, кейсы, покупки и достижения обновляются в реальном времени.';
     }
 }
 

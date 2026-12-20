@@ -12,7 +12,7 @@
     <meta http-equiv="Pragma" content="no-cache">
     <meta http-equiv="Expires" content="0">
     <title>AURA GAME</title>
-    <link rel="stylesheet" href="style.css?v=aura-148">
+    <link rel="stylesheet" href="style.css?v=aura-149">
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
 </head>
 <body>
@@ -510,50 +510,87 @@
         </div>
 
         <section id="tab-shop" class="tab">
-            <div class="page-header"><h2>🛒 Магазин</h2></div>
+            <div class="shop-hero-banner">
+                <div class="shop-hero-glow" aria-hidden="true"></div>
+                <div class="shop-hero-icon" aria-hidden="true">
+                    <svg viewBox="0 0 36 36" width="32" height="32" fill="none">
+                        <path d="M8.5 13h19l1.6 13.5a3.5 3.5 0 0 1-3.5 3.9H10.4a3.5 3.5 0 0 1-3.5-3.9L8.5 13Z" fill="rgba(52, 211, 153, 0.22)" stroke="#6ee7b7" stroke-width="2" stroke-linejoin="round"/>
+                        <path d="M13.2 13v-2.2a4.8 4.8 0 0 1 9.6 0V13" stroke="#a7f3d0" stroke-width="2" stroke-linecap="round"/>
+                        <path d="M18 17.4l3.5 3.7-3.5 4.7-3.5-4.7 3.5-3.7Z" fill="#34d399"/>
+                    </svg>
+                </div>
+                <div class="shop-hero-copy">
+                    <div class="shop-hero-kicker">AURA GAME · КАПСУЛЫ 24/7</div>
+                    <h2 class="shop-hero-title">Магазин</h2>
+                    <p class="shop-hero-sub">Собирай капсулы — они приносят пассивный доход каждый час</p>
+                </div>
+            </div>
             <div class="shop-qty-bar" id="shop-qty-bar" role="group" aria-label="Количество за клик">
-                <span class="shop-qty-label">За клик:</span>
-                <button type="button" class="shop-qty-btn active" data-qty="1" onclick="setShopBuyQty(1)">×1</button>
-                <button type="button" class="shop-qty-btn" data-qty="5" onclick="setShopBuyQty(5)">×5</button>
-                <button type="button" class="shop-qty-btn" data-qty="10" onclick="setShopBuyQty(10)">×10</button>
+                <span class="shop-qty-label">Покупка за клик</span>
+                <div class="shop-qty-group">
+                    <button type="button" class="shop-qty-btn active" data-qty="1" onclick="setShopBuyQty(1)">×1</button>
+                    <button type="button" class="shop-qty-btn" data-qty="5" onclick="setShopBuyQty(5)">×5</button>
+                    <button type="button" class="shop-qty-btn" data-qty="10" onclick="setShopBuyQty(10)">×10</button>
+                </div>
             </div>
             <div class="shop-grid" id="shop-grid"><div class="inv-empty">Загрузка магазина…</div></div>
         </section>
 
-        <!-- Задача 72: вкладка «Карман» — всё имущество одним экраном, как
-             сообщение `карман` в боте: баланс, ключи, Love/Unlove, инвентарь. -->
+        <!-- Задача 72/149: вкладка «Карман» — современный экран имущества -->
         <section id="tab-pocket" class="tab">
-            <div class="page-header"><h2>💰 Карман</h2></div>
-            <div class="pocket-card">
-                <div class="pocket-row">
-                    <span class="pocket-label">👛 Баланс</span>
-                    <span class="pocket-value" id="pocket-coins">…</span>
+            <div class="section-banner section-banner--pocket">
+                <div class="section-banner-icon" aria-hidden="true">
+                    <svg viewBox="0 0 32 32" width="26" height="26" fill="none">
+                        <rect x="4" y="8" width="24" height="17" rx="4.5" fill="rgba(245, 158, 11, 0.2)" stroke="#fbbf24" stroke-width="1.9"/>
+                        <path d="M8.5 8V6.8A2.3 2.3 0 0 1 10.8 4.5h9.8a2.3 2.3 0 0 1 2.3 2.3V8" stroke="#fde68a" stroke-width="1.8" stroke-linecap="round"/>
+                        <path d="M20.5 14h7.5v5h-7.5a2.5 2.5 0 1 1 0-5Z" fill="rgba(251, 191, 36, 0.22)" stroke="#fef08a" stroke-width="1.8"/>
+                        <circle cx="21.8" cy="16.5" r="1.3" fill="#fef08a"/>
+                    </svg>
                 </div>
-                <div class="pocket-row">
-                    <span class="pocket-label">🔑 Ключи</span>
-                    <span class="pocket-value" id="pocket-keys">0</span>
+                <div class="section-banner-copy">
+                    <h2 class="section-banner-title">Карман</h2>
+                    <span class="section-banner-sub">Баланс, капсулы, подарки и призы с Колеса</span>
                 </div>
-                <!-- Задача 90: пойманные снежинки. Только украшение и повод
-                     похвастаться — их нельзя передавать, обменивать и тратить. -->
-                <div class="pocket-row pocket-snow-row">
-                    <span class="pocket-label">❄️ Снежинки</span>
-                    <span class="pocket-value pocket-snow-value" id="pocket-snowflakes">0</span>
+            </div>
+
+            <div class="pocket-card pocket-card-pro">
+                <div class="pocket-balance-hero">
+                    <div class="pocket-balance-meta">
+                        <span class="pocket-balance-label">Доступный баланс</span>
+                        <div class="pocket-balance-amount" id="pocket-coins">…</div>
+                    </div>
+                    <button type="button" class="pocket-topup-pill" onclick="openTopUp()">＋ Пополнить</button>
                 </div>
-                <div class="pocket-row" id="pocket-love-row" hidden>
-                    <span class="pocket-label" id="pocket-love-label">❤️ Love</span>
-                    <span class="pocket-value" id="pocket-love">0</span>
+                <div class="pocket-mini-grid">
+                    <div class="pocket-mini-tile">
+                        <span class="pocket-mini-icon">🔑</span>
+                        <span class="pocket-mini-val" id="pocket-keys">0</span>
+                        <span class="pocket-mini-lbl">Ключи</span>
+                    </div>
+                    <div class="pocket-mini-tile pocket-snow-row">
+                        <span class="pocket-mini-icon">❄️</span>
+                        <span class="pocket-mini-val pocket-snow-value" id="pocket-snowflakes">0</span>
+                        <span class="pocket-mini-lbl">Снежинки</span>
+                    </div>
+                    <div class="pocket-mini-tile" id="pocket-love-row" hidden>
+                        <span class="pocket-mini-icon" id="pocket-love-icon">❤️</span>
+                        <span class="pocket-mini-val" id="pocket-love">0</span>
+                        <span class="pocket-mini-lbl" id="pocket-love-label">Love</span>
+                    </div>
                 </div>
             </div>
             <div class="pocket-snow-hint" id="pocket-snow-hint">
                 Лови снежинки в приложении — они летят сверху. Это просто коллекция:
                 их нельзя передать, обменять или потратить.
             </div>
-            <h3 class="pocket-title pocket-title-top">🎒 Инвентарь</h3>
+
+            <div class="pocket-section-head">
+                <h3 class="pocket-title pocket-title-top">🎒 Инвентарь</h3>
+            </div>
             <div class="inventory-grid" id="pocket-inventory">
                 <div class="inv-empty">📦 Инвентарь пуст</div>
             </div>
-            <!-- Задача 135/140: отдельные незабранные выигрыши коинов с Колеса Фортуны
-                 + кнопка «Забрать всё» для мгновенного зачисления всех коинов разом. -->
+            <!-- Отдельные незабранные выигрыши коинов с Колеса Фортуны + «Забрать всё». -->
             <div class="pocket-claims-wrap" id="pocket-claims-wrap" hidden>
                 <div class="pocket-claims-head">
                     <h3 class="pocket-title">🎡 Выигрыши с Колеса</h3>
@@ -586,87 +623,115 @@
         </div>
 
         <section id="tab-profile" class="tab">
-            <div class="page-header"><h2>👤 Профиль</h2></div>
+            <div class="section-banner section-banner--profile">
+                <div class="section-banner-icon" aria-hidden="true">
+                    <svg viewBox="0 0 32 32" width="26" height="26" fill="none">
+                        <circle cx="16" cy="11.2" r="5" fill="rgba(96, 165, 250, 0.24)" stroke="#93c5fd" stroke-width="1.9"/>
+                        <path d="M6.6 25.5c.9-4.3 4.6-6.9 9.4-6.9s8.5 2.6 9.4 6.9a1.8 1.8 0 0 1-1.7 2.1H8.3a1.8 1.8 0 0 1-1.7-2.1Z" fill="rgba(96, 165, 250, 0.2)" stroke="#93c5fd" stroke-width="1.9"/>
+                        <path d="M24.5 5.8l.75 1.5 1.65.24-1.2 1.17.28 1.64-1.48-.78-1.48.78.28-1.64-1.2-1.17 1.65-.24.75-1.5Z" fill="#fde047"/>
+                    </svg>
+                </div>
+                <div class="section-banner-copy">
+                    <h2 class="section-banner-title">Профиль</h2>
+                    <span class="section-banner-sub">Статистика, достижения, пассивный доход и рефералы</span>
+                </div>
+            </div>
+
             <div class="profile-card-pro">
-                <!-- Плашка отношений (задача 25): появляется над аватаркой, если у
-                     игрока есть пара. Данные приходят из /api/love_state. -->
-                <!-- Задача 82: заказчик просил «В отношениях с <имя>» и под низом
-                     ПО ЦЕНТРУ статус пары. Имя — человеческое (first_name),
-                     без @ника и без id. Статус стоит отдельной строкой под
-                     надписью, а не сбоку. -->
+                <div class="profile-hero-bg" aria-hidden="true"></div>
                 <div class="love-badge love-badge-pair" id="profile-love-badge" hidden>
                     <span class="love-badge-line">
                         💗 В отношениях с <b id="profile-love-partner">партнёр</b>
                     </span>
                     <span class="love-badge-status" id="profile-love-stage"></span>
                 </div>
-                <!-- Свободен/свободна: зелёная плашка вместо пустого места. -->
                 <div class="love-badge love-badge-free love-badge-pair" id="profile-love-free" hidden>
                     <span class="love-badge-line">💚 <b id="profile-love-free-text">Свободен</b></span>
                     <span class="love-badge-status" id="profile-love-free-stage"></span>
                 </div>
                 <div class="profile-avatar-large">
                     <img id="profile-avatar-large" src="avatar_placeholder.svg" alt="Avatar">
-                    <!-- Заячьи ушки (присланная картинка): обруч-обхват вокруг
-                         аватарки + пушистые уши сверху. -->
                     <span class="ny-ears" aria-hidden="true"></span>
                 </div>
                 <h2 class="profile-name" id="profile-name">Загрузка...</h2>
-                <div class="stats-row">
-                    <div class="stat-box"><span class="stat-icon"><img class="coin-img" src="coin.png" alt="монета"></span><span class="stat-value" id="profile-coins">…</span><span class="stat-label">Баланс</span></div>
-                    <div class="stat-box"><span class="stat-icon">🔑</span><span class="stat-value" id="profile-keys">0</span><span class="stat-label">Ключи</span></div>
-                    <div class="stat-box"><span class="stat-icon">📅</span><span class="stat-value" id="profile-days">0</span><span class="stat-label">Дней с нами</span></div>
+                <div class="profile-kpi-grid">
+                    <div class="stat-box stat-box--balance">
+                        <span class="stat-icon"><img class="coin-img" src="coin.png" alt="монета"></span>
+                        <span class="stat-value" id="profile-coins">…</span>
+                        <span class="stat-label">Баланс</span>
+                    </div>
+                    <div class="stat-box">
+                        <span class="stat-icon">🔑</span>
+                        <span class="stat-value" id="profile-keys">0</span>
+                        <span class="stat-label">Ключи</span>
+                    </div>
+                    <div class="stat-box">
+                        <span class="stat-icon">📅</span>
+                        <span class="stat-value" id="profile-days">0</span>
+                        <span class="stat-label">Дней с нами</span>
+                    </div>
                 </div>
-                <!-- Задача 106: карточку «Обращение к тебе» (кнопки Она / Он /
-                     Не указывать) убрали — их не просили для всех. Пол бот
-                     определяет сам по имени/нику, а если не понял — пишет
-                     «он(а)». Настройка в базе осталась для совместимости. -->
-                <!-- Задача 75: инвентарь из профиля убран — он живёт во вкладке
-                     «Карман» (там же баланс, ключи и любовь). В профиле остаются
-                     только факты про игрока: дни, достижения, пассивка, рефералы. -->
-                <!-- Задача 74: «Достижения» — маленькие факты про самого игрока
-                     (сколько потратил, лучший занос, лучший апгрейд), а не про
-                     имущество: имущество живёт в «Кармане». Значения считает
-                     сервер (/api/profile_stats), клиент только рисует строки. -->
-                <h3 style="margin-top: 25px; margin-bottom: 10px; text-align: left;">📊 Достижения</h3>
+
+                <!-- Статистика и достижения профиля -->
                 <div class="profile-extra stats-card" id="achievements-card">
                     <div class="extra-head">
-                        <span class="extra-title">📊 Твои игровые моменты</span>
+                        <span class="extra-title">📊 Статистика и достижения</span>
                         <span class="extra-value" id="ach-days">0 дн.</span>
                     </div>
-                    <!-- Задача 79: предупреждение, если миграция Supabase не применена.
-                         Иначе игрок видит пустые достижения и думает, что игра не
-                         засчиталась, хотя проблема в базе. -->
-                    <div class="ach-db-warn" id="ach-db-warn" hidden></div>
-                    <div class="achievements" id="achievements-list">
-                        <div class="ach-empty">Считаем…</div>
+                    <div class="profile-subtabs" role="tablist" aria-label="Раздел статистики">
+                        <button type="button" class="profile-subtab active" id="ach-tab-stats"
+                                onclick="switchProfileStatsTab('stats')" role="tab" aria-selected="true">
+                            📈 Статистика
+                        </button>
+                        <button type="button" class="profile-subtab" id="ach-tab-badges"
+                                onclick="switchProfileStatsTab('badges')" role="tab" aria-selected="false">
+                            🏆 Достижения <span class="ach-pill-count" id="ach-unlocked-pill">0/10</span>
+                        </button>
                     </div>
+                    <div class="ach-db-warn" id="ach-db-warn" hidden></div>
+
+                    <div id="ach-panel-stats">
+                        <div class="stats-summary-strip" id="stats-summary-strip">
+                            <div class="stats-mini-kpi">
+                                <span class="stats-mini-val" id="stats-kpi-games">—</span>
+                                <span class="stats-mini-lbl">Игр</span>
+                            </div>
+                            <div class="stats-mini-kpi">
+                                <span class="stats-mini-val" id="stats-kpi-wins">—</span>
+                                <span class="stats-mini-lbl">Побед</span>
+                            </div>
+                            <div class="stats-mini-kpi">
+                                <span class="stats-mini-val" id="stats-kpi-winrate">—</span>
+                                <span class="stats-mini-lbl">Винрейт</span>
+                            </div>
+                        </div>
+                        <div class="achievements" id="achievements-list">
+                            <div class="ach-empty">Считаем…</div>
+                        </div>
+                    </div>
+
+                    <div id="ach-panel-badges" hidden>
+                        <div class="ach-badges-grid" id="achievements-badges-list">
+                            <div class="ach-empty">Загружаем достижения…</div>
+                        </div>
+                    </div>
+
                     <div class="extra-hint" id="ach-hint">Цифры копятся с первого дня в приложении.</div>
                 </div>
 
-                <!-- Задача 80: историю ставок и пополнений убрали полностью по
-                         просьбе заказчика. Пополнение теперь приходит сообщением
-                         в личку с ботом — см. on_successful_payment в bot.py. -->
-
-                <!-- Пассивный доход с капсул: ставки считает сервер, клиент только
-                     показывает накопленное и кнопку «Забрать». -->
+                <!-- Пассивный доход с капсул -->
                 <div class="profile-extra" id="passive-card">
                     <div class="extra-head">
                         <span class="extra-title">💤 Пассивный доход</span>
                         <span class="extra-value" id="passive-rate">0 / час</span>
-                        <!-- Задача 43: кнопка «i» — по тапу на месте суммы
-                             «Накоплено» показывается объяснение. -->
                         <button class="info-btn" id="passive-info-btn" type="button"
                                 aria-label="Как работает пассивный доход"
                                 onclick="togglePassiveInfo()">i</button>
                     </div>
-                    <!-- Задача 42: «сколько накопил» — сумма, которая уже капнула,
-                         и сколько из неё можно забрать целыми коинами. -->
                     <div class="passive-pending" id="passive-body">
                         <span class="passive-pending-label">Накоплено</span>
                         <span class="passive-pending-value" id="passive-pending">0</span>
                     </div>
-                    <!-- Объяснение вместо суммы (показывается по «i»). -->
                     <div class="passive-info" id="passive-info" hidden>
                         Капсулы приносят коины каждый час — 24/7, без лимитов и без
                         ночных скидок. Доход идёт, даже когда приложение и Telegram
@@ -678,9 +743,7 @@
                     <button class="extra-btn" id="passive-btn" onclick="claimPassiveIncome()">Забрать</button>
                 </div>
 
-                <!-- Рефералы: счётчик приглашённых и «Заработано с рефералов».
-                     Задача 44: карточка сделана «заманчивой» — золотая рамка,
-                     блеск и заметная кнопка «Позвать друга». -->
+                <!-- Рефералы -->
                 <div class="profile-extra ref-reward-card" id="referral-card">
                     <div class="extra-head">
                         <span class="extra-title">👥 Рефералы · до 2 000 коинов за друга</span>
@@ -692,8 +755,6 @@
                                 aria-label="За кого какая награда"
                                 onclick="toggleReferralInfo()">i</button>
                     </div>
-                    <!-- Текст правил рисует app.js → renderReferralRules()
-                         (формулировка заказчика: НФТ и подарки в профиле). -->
                     <div class="passive-info" id="ref-info" hidden></div>
                     <div class="ref-link-row">
                         <input class="ref-link" id="ref-link" readonly value="">
@@ -703,10 +764,7 @@
                     <div class="extra-hint" id="ref-detail"></div>
                 </div>
 
-                <!-- Донат: Telegram Stars. Задача 73: плашку «Скоро…» убрали
-                     совсем. Раньше она висела в центре профиля даже при
-                     включённой оплате: у .soon-overlay стоит display:flex, а он
-                     перебивает браузерный [hidden] → элемент рисовался всегда. -->
+                <!-- Донат: Telegram Stars -->
                 <div class="profile-extra" id="stars-card">
                     <div class="extra-head">
                         <span class="extra-title">⭐ Купить коины</span>
@@ -1608,6 +1666,6 @@
          маленькой кнопкой ⚙️ рядом с ником в шапке (см. #admin-gear). -->
     </nav>
 
-    <script src="app.js?v=aura-148" defer></script>
+    <script src="app.js?v=aura-149" defer></script>
 </body>
 </html>

@@ -92,7 +92,7 @@ async def _http_json(url, method: str = "GET", params=None, payload=None, timeou
 
 
 # Номер сборки: по нему из /api/health видно, что на сервисе НЕ старый код.
-API_BUILD = "2026-12-20-task147-fwheel-05pct-normal2stars"
+API_BUILD = "2026-12-20-task149-ui-overhaul-stats-achievements"
 
 # Момент старта процесса. По нему видно, что сервис только что «проснулся»:
 # Render на бесплатном тарифе усыпляет Web Service через 15 минут без входящих
@@ -3570,7 +3570,8 @@ def _credit_arena_payout(entry: dict) -> str:
     is_win = str(entry.get("kind") or "") != "refund"
     if is_win:
         stats_note(entry["user_id"], coins_earned=int(entry["amount"]),
-                   won_arena=int(entry["amount"]), best_arena_win=int(entry["amount"]))
+                   won_arena=int(entry["amount"]), best_arena_win=int(entry["amount"]),
+                   games_won=1)
 
     def _board_note_once():
         """Задача 93: в новогоднюю таблицу — чистый доход арены (выплата минус
@@ -4719,7 +4720,8 @@ async def place_bet(data: PlaceBet):
 
     # Задача 74: ставка в арене + рекорд ставки для профиля.
     stats_note(user_id, coins_spent=data.amount, spent_arena=data.amount,
-               best_arena_bet=data.amount)
+               best_arena_bet=data.amount,
+               **({"games_played": 1} if existing_player is None else {}))
 
     # One 10% chance per round when a human's accumulated bet reaches 1,000.
     arena_state_now = _arena_state(arena)
@@ -4981,7 +4983,8 @@ async def crash_bet(data: CrashBet):
     crash_state["bank"] += data.amount
     # Задача 74: ставка в ракете + «самая большая ставка» для профиля.
     stats_note(user_id, coins_spent=data.amount, spent_crash=data.amount,
-               best_crash_bet=data.amount)
+               best_crash_bet=data.amount,
+               **({"games_played": 1} if not existing else {}))
     return {"success": True, "new_balance": current_coins - data.amount}
 
 
@@ -5012,7 +5015,7 @@ async def crash_cashout(data: CrashCashout):
     # (ставка × множитель). Считаем по деньгам, а не по множителю: игрок
     # сравнивает суммы, а не x2.1 против x3.0.
     stats_note(user_id, coins_earned=win_amount, won_crash=win_amount,
-               best_crash_win=win_amount)
+               best_crash_win=win_amount, games_won=1)
     # Задача 93: в новогоднюю таблицу — только чистый доход (без своей ставки).
     board_note_games(user_id, win_amount, bet=player.get("bet", 0), win=True)
     return {"success": True, "win_amount": win_amount, "mult": cashout_mult, "new_balance": new_coins}
@@ -5099,7 +5102,7 @@ async def mines_start(data: MinesStart):
     # Задача 74: ставка в профиле. «Проиграно» считается в момент, когда игра
     # закончилась без выплаты (мина), см. mines_open.
     stats_note(user_id, coins_spent=amount, spent_mines=amount, best_mines_bet=amount,
-               mines_games=1)
+               mines_games=1, games_played=1)
     return {"success": True, "new_balance": coins, "coef": 1.0, "cashout": amount,
             "mines": mines_count, "bet": amount}
 
@@ -5183,7 +5186,7 @@ async def mines_cashout(data: MinesCashout):
     if not _db_update_user(user_id, coins=coins):
         raise HTTPException(status_code=500, detail="Не удалось зачислить выигрыш")
     stats_note(user_id, coins_earned=win_amount, won_mines=win_amount,
-               best_mines_win=win_amount)
+               best_mines_win=win_amount, games_won=1)
     # Задача 93: чистый доход в новогоднюю таблицу (ставка не считается).
     board_note_games(user_id, win_amount, bet=game.get("bet", 0), win=True)
     return {"success": True, "win_amount": win_amount, "new_balance": coins,
@@ -6939,7 +6942,20 @@ async def open_case(auth: OpenCaseRequest):
     if not _db_update_user(uid, **fields):
         raise HTTPException(status_code=500, detail="Не удалось открыть кейс, попробуйте ещё раз")
 
-    stats_note(user_id, coins_spent=cases.CASE_PRICE)
+    case_deltas = {
+        "coins_spent": cases.CASE_PRICE,
+        "chests_opened": 1,
+        "games_played": 1,
+    }
+    won_case_coins = int(pay.get("coins") or 0)
+    if won_case_coins > 0:
+        case_deltas["coins_earned"] = won_case_coins
+        case_deltas["won_chests"] = won_case_coins
+    if won_case_coins > 0 or pay.get("items"):
+        case_deltas["games_won"] = 1
+    else:
+        case_deltas["lost_games"] = cases.CASE_PRICE
+    stats_note(user_id, **case_deltas)
     result = {
         "ok": True,
         "case": cases.CASE_ID,
@@ -7570,15 +7586,19 @@ async def upgrade_action(data: UpgradeAction):
             stake_value = _upgrade_source_value(source, amount)
             moment_text, moment_from, moment_to = _upgrade_moment(source, amount, target)
             deltas = {"coins_spent": stake_value, "spent_upgrade": stake_value,
-                      "upgrades_total": 1}
+                      "upgrades_total": 1, "games_played": 1}
+            won_value = 0
             if won:
+                won_value = payout if target == "coin" else UPGRADE_ITEM_PRICES.get(target, 0)
                 deltas["upgrades_won"] = 1
+                deltas["games_won"] = 1
+                if won_value > 0:
+                    deltas["coins_earned"] = won_value
+                    deltas["won_upgrade"] = won_value
             else:
                 deltas["lost_games"] = stake_value
             stats_note(user_id, **deltas)
             if won:
-                won_value = payout if target == "coin" else UPGRADE_ITEM_PRICES.get(target, 0)
-                stats_note(user_id, coins_earned=won_value, won_upgrade=won_value)
                 # Задача 93: в лидерборд идёт ЧИСТЫЙ доход — прибыль относительно
                 # состояния до розыгрыша. Коины: (баланс после − баланс до) уже
                 # учитывает и списание ставки, и выплату, поэтому это и есть
@@ -8510,6 +8530,8 @@ def _passive_income_locked(data: PassiveIncomeRequest, uid):
     # Задача 93: пассивный доход с капсул тоже идёт в новогоднюю таблицу —
     # заказчик: «так появится смысл скупать капсулы».
     board_note_passive(uid, accrued)
+    if accrued > 0:
+        stats_note(uid, coins_earned=int(accrued))
     # Сколько времени реально «съели» выданные коины, и что осталось в мелочи.
     # consumed_hours = (accrued - carry) / rate — время, за которое набежали
     # именно выданные коины; всё, что не влезло в целые, уходит в carry.
@@ -10180,35 +10202,94 @@ def _granted_for(granted, user_id) -> list:
 # нулём и флагом ready=False — клиент покажет «—», а не выдуманное число.
 
 
-def _profile_stats_record(user_id, stat_row: dict, first_seen) -> dict:
-    """«Достижения» профиля: ровно то, что просил заказчик (задача 77).
+def _profile_stats_extras_sync(uid: int) -> dict:
+    """Дополнительные реальные счётчики для достижений (капсулы, рефералы, колесо)."""
+    extras = {"capsules_owned": 0, "referrals_count": 0, "wheel_spins": 0}
+    try:
+        row = _db_user(uid)
+        if row:
+            inv = parse_inventory(row.get("inventory"))
+            extras["capsules_owned"] = sum(
+                1 for item in inv if str(item) in PASSIVE_INCOME_RATES
+            )
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        refs = _referral_rows_for_referrer(uid, limit=200)
+        if isinstance(refs, list):
+            extras["referrals_count"] = len(refs)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        fw_rows = (supabase.table("fwheel_user_stats").select("spins_total")
+                   .eq("user_id", int(uid)).limit(1).execute().data) or []
+        if fw_rows:
+            extras["wheel_spins"] = max(0, _safe_int(fw_rows[0].get("spins_total"), 0))
+    except Exception:  # noqa: BLE001
+        pass
+    return extras
 
-    Было 13 строк про деньги и рекорды — заказчик оставил четыре:
-      • сколько потрачено коинов за всё время,
-      • сколько сделано апгрейдов,
-      • сколько открыто сундуков,
-      • сколько сыграно каток в мины.
-    Всё остальное живёт в других карточках профиля и в «Кармане».
-    """
+
+def _profile_stats_record(user_id, stat_row: dict, first_seen, extras: Optional[dict] = None) -> dict:
+    """Полная статистика и достижения профиля по фактическим данным базы."""
 
     def num(key):
-        return _safe_int(stat_row.get(key), 0)
+        return _safe_int((stat_row or {}).get(key), 0)
+
+    ex = dict(extras or {})
+    wheel_spins = max(0, _safe_int(ex.get("wheel_spins"), 0))
+    mines_games = num("mines_games")
+    upgrades_total = num("upgrades_total")
+    upgrades_won = num("upgrades_won")
+    chests_opened = num("chests_opened")
+    coins_spent = num("coins_spent")
+    coins_earned = num("coins_earned")
+    # Нижняя граница сыгранных игр: учитываем исторические игры до фикса games_played.
+    raw_played = num("games_played")
+    games_played = max(raw_played, mines_games + upgrades_total + wheel_spins)
+    raw_won = num("games_won")
+    games_won = max(raw_won, upgrades_won)
+    if games_won > games_played:
+        games_played = games_won
+    win_rate = int(round((games_won / games_played) * 100)) if games_played > 0 else 0
+    best_win = max(
+        num("best_crash_win"), num("best_arena_win"),
+        num("best_mines_win"), num("best_dice_win"),
+    )
+
+    spent_parts = []
+    for label, key in (
+        ("Апгрейды", "spent_upgrade"),
+        ("магазин", "spent_shop"),
+        ("ракета", "spent_crash"),
+        ("арена", "spent_arena"),
+        ("мины", "spent_mines"),
+    ):
+        val = num(key)
+        if val > 0:
+            spent_parts.append(f"{label} {_coins_text(val)}")
+    spent_hint = " · ".join(spent_parts) if spent_parts else (
+        "Кейсы, дорога и игры" if coins_spent > 0 else "Пока ничего не потрачено"
+    )
 
     rows = [
         {"key": "spent", "icon": "💸", "label": "Потрачено коинов",
-         "value": num("coins_spent"), "money": True,
-         "hint": (f"Апгрейды {num('spent_upgrade')} · магазин {num('spent_shop')} · "
-                  f"ракета {num('spent_crash')} · арена {num('spent_arena')} · "
-                  f"мины {num('spent_mines')}") if num("coins_spent") else "Пока ничего не потрачено"},
-        {"key": "upgrades", "icon": "🔁", "label": "Апгрейдов сделано",
-         "value": num("upgrades_total"), "count": True,
-         "hint": f"Удачных: {num('upgrades_won')}"},
-        {"key": "chests", "icon": "📦", "label": "Сундуков открыто",
-         "value": num("chests_opened"), "count": True,
-         "hint": f"Золотых: {num('golden_chests')}"},
+         "value": coins_spent, "money": True, "hint": spent_hint},
+        {"key": "earned", "icon": "💎", "label": "Заработано коинов",
+         "value": coins_earned, "money": True,
+         "hint": f"Лучший занос: {_coins_text(best_win)}" if best_win > 0 else "Победы, кейсы, пассивка и колесо"},
+        {"key": "games", "icon": "🎮", "label": "Сыграно игр",
+         "value": games_played, "count": True,
+         "hint": f"Побед: {games_won}" + (f" · Колесо: {wheel_spins}" if wheel_spins > 0 else "")},
+        {"key": "upgrades", "icon": "⚡", "label": "Апгрейдов сделано",
+         "value": upgrades_total, "count": True,
+         "hint": f"Удачных: {upgrades_won}"},
+        {"key": "chests", "icon": "🎁", "label": "Кейсов и сундуков",
+         "value": chests_opened, "count": True,
+         "hint": f"Золотых сундуков: {num('golden_chests')}" if num("golden_chests") > 0 else "Кейс AG и сундуки"},
         {"key": "mines", "icon": "💣", "label": "Каток в мины",
-         "value": num("mines_games"), "count": True,
-         "hint": f"Выигрышей: {num('won_mines')}"},
+         "value": mines_games, "count": True,
+         "hint": f"Выиграно в минах: {_coins_text(num('won_mines'))}" if num("won_mines") > 0 else "Сыграй в Мины"},
     ]
     for row in rows:
         value = num_of(row.get("value"))
@@ -10216,15 +10297,42 @@ def _profile_stats_record(user_id, stat_row: dict, first_seen) -> dict:
         if row.get("money"):
             row["value_text"] = _coins_text(value)
         else:
-            row["value_text"] = str(value) if value else "—"
+            row["value_text"] = f"{value:,}".replace(",", " ") if value else "—"
+
+    effective_stats = dict(stat_row or {})
+    effective_stats["games_played"] = games_played
+    effective_stats["games_won"] = games_won
+    effective_stats["coins_spent"] = coins_spent
+    effective_stats["coins_earned"] = coins_earned
+    effective_stats["mines_games"] = mines_games
+    effective_stats["upgrades_total"] = upgrades_total
+    effective_stats["upgrades_won"] = upgrades_won
+    effective_stats["chests_opened"] = chests_opened
+    achievements = player_stats.compute_achievements(effective_stats, ex)
+    unlocked_cnt = sum(1 for a in achievements if a.get("unlocked"))
+
     return {
         "ok": True,
-        # ready=False — таблицы ещё нет (миграция не применена): клиент честно
-        # пишет «Статистика копится», а не рисует нули как достижения.
-        "ready": bool(stat_row),
+        "ready": bool(stat_row) or games_played > 0 or ex.get("capsules_owned", 0) > 0,
         "days": _days_since(first_seen) if first_seen else 0,
         "since": _iso_from_timestamp(first_seen) if first_seen else None,
+        "summary": {
+            "games_played": games_played,
+            "games_won": games_won,
+            "win_rate": win_rate,
+            "coins_spent": coins_spent,
+            "coins_earned": coins_earned,
+            "best_win": best_win,
+            "chests_opened": chests_opened,
+            "upgrades_total": upgrades_total,
+            "upgrades_won": upgrades_won,
+            "mines_games": mines_games,
+            "wheel_spins": wheel_spins,
+        },
         "rows": rows,
+        "achievements": achievements,
+        "achievements_unlocked": unlocked_cnt,
+        "achievements_total": len(achievements),
     }
 
 
@@ -10243,39 +10351,25 @@ def _coins_text(value: int) -> str:
 
 @app.post("/api/profile_stats")
 async def profile_stats(data: UserAuth):
-    """«Игровые моменты» для экрана профиля (задача 74).
-
-    Отдаём сразу готовые строки: клиент не считает деньги и не знает, где что
-    лежит в базе. Нет миграции — строки приходят нулевыми с ready=False,
-    профиль при этом открывается как обычно.
-    """
+    """«Игровые моменты» и достижения для экрана профиля."""
     uid = _auth_user_id(data.initData)
     require_play_access_uid(uid)
-    stat_row = await asyncio.to_thread(player_stats.read_stats, supabase, uid)
+    stat_row, extras = await asyncio.gather(
+        asyncio.to_thread(player_stats.read_stats, supabase, uid),
+        asyncio.to_thread(_profile_stats_extras_sync, uid),
+    )
     first_seen = _app_first_seen_get(uid)
-    payload = _profile_stats_record(uid, stat_row or {}, first_seen)
-    # Задача 80: история ставок и пополнений удалена — в ответе её больше нет.
-    # Пополнение приходит игроку отдельным сообщением в личку с ботом.
-    # Задача 87: актуальный файл — тот, что чинит и статистику, и админ-панель.
+    payload = _profile_stats_record(uid, stat_row or {}, first_seen, extras=extras)
     payload["migration"] = ADMIN_MIGRATION_FILE
-    # Задача 79: честный ответ «статистика не применяется / включена».
-    # Раньше игрок видел пустые достижения и не мог понять, что дело в базе.
     db_state = await asyncio.to_thread(player_stats.health, supabase)
-    # Задача 90: «миграции есть, стата считается, но иногда вылезает плашка».
-    # health — отдельная функция в базе, и её ответ мог быть неполным/сбойным.
-    # Требуем ДВА подряд уверенных «не готово», иначе молчим: пугать игрока
-    # жёлтым баннером из-за одного кривого ответа нельзя.
     bad_confirmed = False
     if not db_state.get("ok"):
         confirm = await asyncio.to_thread(player_stats.health, supabase)
         if confirm.get("ok"):
-            db_state = confirm            # вторая проверка прошла — всё в порядке
+            db_state = confirm
         else:
-            # Оба ответа плохие: пугаем ТОЛЬКО если оба уверенные (не «не смогли
-            # прочитать»). Иначе цифры считаются, а плашка врала бы.
             bad_confirmed = player_stats.health_uncertain(db_state, confirm)
     payload["db"] = {
-        # ready=False ровно тогда, когда база дважды подряд сказала «не готово».
         "ready": bool(db_state.get("ok")) or not bad_confirmed,
         "confirmed": bad_confirmed,
         "reason": db_state.get("reason") or "",
@@ -10286,9 +10380,6 @@ async def profile_stats(data: UserAuth):
         "mines_games": bool(db_state.get("mines_games")),
     }
     if not payload["db"]["ready"]:
-        # Игроку не показываем имена SQL-файлов: он всё равно не может их
-        # применить. Достаточно честного «напиши админу», а точный файл виден
-        # в админ-панели (поле migration) и в тексте миграции в чате.
         payload["hint"] = ("Статистика пока не записывается — напиши администратору, "
                            "он включит её в пару минут.")
         logger.warning("СТАТИСТИКА: не применена миграция %s (reason=%s)",
@@ -11162,6 +11253,7 @@ async def fwheel_spin(data: FWheelSpinRequest):
         code, detail = outcome["error"]
         raise HTTPException(status_code=code, detail=detail)
 
+    stats_note(uid, games_played=1, games_won=1)
     sector = outcome["sector"]
     source = outcome["source"]
     title = outcome["title"]
@@ -11589,6 +11681,7 @@ async def fwheel_spin_stars(data: FWheelStarSpinRequest):
     if "replay" in outcome:
         return outcome["replay"]
 
+    stats_note(uid, games_played=1, games_won=1)
     if outcome.get("ref_granted") and outcome.get("ref_referrer_id"):
         asyncio.create_task(_fwheel_notify_referrer_bonus(
             int(outcome["ref_referrer_id"]),
@@ -11645,6 +11738,8 @@ async def fwheel_claim_coin(data: FWheelClaimCoinRequest):
     if "error" in res:
         code, detail = res["error"]
         raise HTTPException(status_code=code, detail=detail)
+    if int(res.get("amount") or 0) > 0:
+        stats_note(uid, coins_earned=int(res["amount"]))
     return res
 
 
@@ -11691,6 +11786,8 @@ async def fwheel_claim_all(data: FWheelClaimAllRequest):
     if "error" in res:
         code, detail = res["error"]
         raise HTTPException(status_code=code, detail=detail)
+    if int(res.get("amount") or 0) > 0:
+        stats_note(uid, coins_earned=int(res["amount"]))
     return res
 
 

@@ -90,19 +90,85 @@ def add_stats(supabase_client, user_id, **deltas) -> bool:
     try:
         rows = (supabase_client.table(STATS_TABLE).select("*")
                 .eq("user_id", uid).limit(1).execute().data) or []
-        row = dict(rows[0]) if rows else {"user_id": uid}
+        existed = bool(rows)
+        row = dict(rows[0]) if existed else {"user_id": uid}
         for key, value in payload.items():
             if key in MAX_FIELDS:
                 row[key] = max(_int(row.get(key), 0), _int(value))
             else:
                 row[key] = _int(row.get(key), 0) + _int(value)
         row["user_id"] = uid
-        supabase_client.table(STATS_TABLE).upsert(row, on_conflict="user_id").execute()
-        return True
+        try:
+            supabase_client.table(STATS_TABLE).upsert(row, on_conflict="user_id").execute()
+            return True
+        except Exception as upsert_exc:  # noqa: BLE001 — старая таблица без unique index (42P10)
+            logger.debug("player_stats upsert fallback (%s): пробую update/insert", upsert_exc)
+            if existed:
+                upd = {k: v for k, v in row.items() if k != "user_id"}
+                supabase_client.table(STATS_TABLE).update(upd).eq("user_id", uid).execute()
+            else:
+                supabase_client.table(STATS_TABLE).insert(row).execute()
+            return True
     except Exception as exc:  # noqa: BLE001 — статистика не должна ронять игру
         logger.warning("Статистика профиля не записана (user_id=%s): %s. "
                        "Примените %s", uid, exc, FIX_MIGRATION_FILE)
         return False
+
+
+def _fmt_num(val: int) -> str:
+    return f"{max(0, _int(val, 0)):,}".replace(",", " ")
+
+
+# Определения достижений профиля: считаются строго по реальным счётчикам базы.
+ACHIEVEMENT_DEFS: tuple[dict, ...] = (
+    {"id": "first_game", "icon": "🎮", "title": "Первый шаг",
+     "desc": "Сыграть первую игру", "metric": "games_played", "target": 1},
+    {"id": "gamer_25", "icon": "🔥", "title": "В ритме игры",
+     "desc": "Сыграть 25 игр", "metric": "games_played", "target": 25},
+    {"id": "winner_10", "icon": "🏆", "title": "Полоса удачи",
+     "desc": "Одержать 10 побед", "metric": "games_won", "target": 10},
+    {"id": "mines_10", "icon": "💣", "title": "Сапёр",
+     "desc": "Сыграть 10 каток в Мины", "metric": "mines_games", "target": 10},
+    {"id": "cases_5", "icon": "🎁", "title": "Охотник за кейсами",
+     "desc": "Открыть 5 кейсов или сундуков", "metric": "chests_opened", "target": 5},
+    {"id": "upgrade_win_1", "icon": "⚡", "title": "Алхимик",
+     "desc": "Сделать удачный апгрейд", "metric": "upgrades_won", "target": 1},
+    {"id": "spent_10k", "icon": "💸", "title": "Крупный игрок",
+     "desc": "Потратить 10 000 коинов", "metric": "coins_spent", "target": 10000, "money": True},
+    {"id": "earned_25k", "icon": "💎", "title": "Магнат",
+     "desc": "Заработать 25 000 коинов", "metric": "coins_earned", "target": 25000, "money": True},
+    {"id": "capsules_3", "icon": "💊", "title": "Коллекционер",
+     "desc": "Собрать 3 капсулы в Кармане", "metric": "capsules_owned", "target": 3},
+    {"id": "refs_3", "icon": "👥", "title": "Душа компании",
+     "desc": "Пригласить 3 друзей", "metric": "referrals_count", "target": 3},
+)
+
+
+def compute_achievements(stat_row: dict | None, extras: dict | None = None) -> list[dict]:
+    """Посчитать прогресс и статус всех достижений игрока по реальным счётчикам."""
+    src = dict(stat_row or {})
+    if isinstance(extras, dict):
+        src.update(extras)
+    out = []
+    for item in ACHIEVEMENT_DEFS:
+        target = max(1, _int(item["target"], 1))
+        current = max(0, _int(src.get(item["metric"]), 0))
+        clamped = min(current, target)
+        pct = min(100, int(round((clamped / target) * 100)))
+        unlocked = current >= target
+        progress_text = f"{_fmt_num(clamped)} / {_fmt_num(target)}"
+        out.append({
+            "id": item["id"],
+            "icon": item["icon"],
+            "title": item["title"],
+            "desc": item["desc"],
+            "current": current,
+            "target": target,
+            "pct": pct,
+            "unlocked": unlocked,
+            "progress_text": progress_text,
+        })
+    return out
 
 
 def add_event(supabase_client, user_id, kind: str, title: str,
