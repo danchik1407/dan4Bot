@@ -12,7 +12,7 @@
     <meta http-equiv="Pragma" content="no-cache">
     <meta http-equiv="Expires" content="0">
     <title>AURA GAME</title>
-    <link rel="stylesheet" href="style.css?v=aura-147">
+    <link rel="stylesheet" href="style.css?v=aura-148">
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
 </head>
 <body>
@@ -329,6 +329,29 @@
              «?» с правилами. Показывается только в новогоднем режиме; в
              обычном остаётся прежний топ по балансу. -->
         <section id="tab-top" class="tab">
+            <!-- Завершившийся лидерборд скрыт: показываем аккуратную заглушку до запуска нового. -->
+            <div class="lb-soon-card" id="leaderboard-soon">
+                <div class="lb-soon-glow" aria-hidden="true"></div>
+                <div class="lb-soon-icon" aria-hidden="true">
+                    <svg viewBox="0 0 48 48" width="44" height="44" fill="none">
+                        <defs>
+                            <linearGradient id="lbSoonGold" x1="8" y1="6" x2="40" y2="42" gradientUnits="userSpaceOnUse">
+                                <stop offset="0%" stop-color="#fef08a"/>
+                                <stop offset="50%" stop-color="#fbbf24"/>
+                                <stop offset="100%" stop-color="#d97706"/>
+                            </linearGradient>
+                        </defs>
+                        <path d="M15 10h18v11a9 9 0 0 1-18 0V10Z" fill="url(#lbSoonGold)" stroke="#fef9c3" stroke-width="1.6"/>
+                        <path d="M15 13H9.5a1.5 1.5 0 0 0-1.5 1.5v2A7.5 7.5 0 0 0 15.5 24" stroke="#fbbf24" stroke-width="2.4" stroke-linecap="round"/>
+                        <path d="M33 13h5.5a1.5 1.5 0 0 1 1.5 1.5v2A7.5 7.5 0 0 1 32.5 24" stroke="#fbbf24" stroke-width="2.4" stroke-linecap="round"/>
+                        <path d="M24 30v6M17 40h14a2 2 0 0 0-2-2h-10a2 2 0 0 0-2 2Z" stroke="#fde047" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+                        <path d="M24 14.5l1.3 2.6 2.9.4-2.1 2 .5 2.9-2.6-1.4-2.6 1.4.5-2.9-2.1-2 2.9-.4 1.3-2.6Z" fill="#fffbeb"/>
+                    </svg>
+                </div>
+                <h2 class="lb-soon-title">Новый лидерборд совсем скоро</h2>
+                <p class="lb-soon-sub">Следи за обновлениями — новый сезон и свежие призы уже готовятся</p>
+            </div>
+
             <div class="ny-board" id="ny-board" hidden>
                 <div class="ny-board-head">
                     <!-- Банты с еловыми ветками по бокам — как на референсе
@@ -382,8 +405,8 @@
                 </div>
             </div>
 
-            <!-- Обычный топ (в новогоднем режиме скрыт — вместо него лидерборд). -->
-            <div id="classic-top">
+            <!-- Обычный топ (скрыт до запуска нового лидерборда). -->
+            <div id="classic-top" hidden>
                 <div class="page-header"><h2>🏆 Топ игроков</h2></div>
                 <div class="leaderboard" id="global-top-list"><p class="lb-empty">Загрузка…</p></div>
             </div>
@@ -1509,17 +1532,82 @@
 
     <div id="win-popup" class="win-popup"><div class="win-text">+ 0 <img class="coin-img" src="coin.png" alt="монета"></div></div>
 
-    <nav class="bottom-nav" id="main-nav">
-        <div class="nav-item active" onclick="switchTab('play', this)" data-tab="play"><span class="nav-icon">🎮</span> Играть</div>
-        <div class="nav-item" onclick="switchTab('top', this)" data-tab="top"><span class="nav-icon">🏆</span> Топ</div>
-        <div class="nav-item" onclick="switchTab('chests', this)" data-tab="chests"><span class="nav-icon">🎁</span> Кейсы</div>
-        <div class="nav-item" onclick="switchTab('shop', this)" data-tab="shop"><span class="nav-icon">🛒</span> Магазин</div>
-        <div class="nav-item" onclick="switchTab('pocket', this)" data-tab="pocket"><span class="nav-icon">💰</span> Карман</div>
-        <div class="nav-item" onclick="switchTab('profile', this)" data-tab="profile"><span class="nav-icon">👤</span> Профиль</div>
+    <nav class="bottom-nav" id="main-nav" aria-label="Главное меню">
+        <button type="button" class="nav-item active" onclick="switchTab('play', this)" data-tab="play">
+            <span class="nav-icon-wrap" aria-hidden="true">
+                <svg class="nav-svg" viewBox="0 0 24 24" fill="none">
+                    <path class="nav-svg-fill" d="M6.8 6.5h10.4a4.6 4.6 0 0 1 4.5 3.8l.7 4.4a3.1 3.1 0 0 1-5.1 2.8l-1.9-1.5a2 2 0 0 0-1.3-.4H9.9a2 2 0 0 0-1.3.4l-1.9 1.5a3.1 3.1 0 0 1-5.1-2.8l.7-4.4a4.6 4.6 0 0 1 4.5-3.8Z"/>
+                    <path class="nav-svg-stroke" d="M6.8 6.5h10.4a4.6 4.6 0 0 1 4.5 3.8l.7 4.4a3.1 3.1 0 0 1-5.1 2.8l-1.9-1.5a2 2 0 0 0-1.3-.4H9.9a2 2 0 0 0-1.3.4l-1.9 1.5a3.1 3.1 0 0 1-5.1-2.8l.7-4.4a4.6 4.6 0 0 1 4.5-3.8Z" stroke-width="1.65" stroke-linejoin="round"/>
+                    <path class="nav-svg-accent-stroke" d="M8 10v3.2M6.4 11.6h3.2" stroke-width="1.8" stroke-linecap="round"/>
+                    <circle class="nav-svg-accent-fill" cx="15.8" cy="10.4" r="1.15"/>
+                    <circle class="nav-svg-accent-fill" cx="17.8" cy="12.5" r="1.15"/>
+                </svg>
+            </span>
+            <span class="nav-label">Играть</span>
+        </button>
+        <button type="button" class="nav-item" onclick="switchTab('top', this)" data-tab="top">
+            <span class="nav-icon-wrap" aria-hidden="true">
+                <svg class="nav-svg" viewBox="0 0 24 24" fill="none">
+                    <path class="nav-svg-fill" d="M7.5 4.5h9v5.4a4.5 4.5 0 0 1-9 0V4.5Z"/>
+                    <path class="nav-svg-stroke" d="M7.5 4.5h9v5.4a4.5 4.5 0 0 1-9 0V4.5Z" stroke-width="1.65" stroke-linejoin="round"/>
+                    <path class="nav-svg-stroke" d="M7.5 6.5H4.8a.8.8 0 0 0-.8.8v1.2a3.7 3.7 0 0 0 3.5 3.7M16.5 6.5h2.7a.8.8 0 0 1 .8.8v1.2a3.7 3.7 0 0 1-3.5 3.7" stroke-width="1.6" stroke-linecap="round"/>
+                    <path class="nav-svg-stroke" d="M12 14.5v3.3M8.4 20h7.2a1.2 1.2 0 0 0-1.2-1.2H9.6A1.2 1.2 0 0 0 8.4 20Z" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/>
+                    <path class="nav-svg-accent-fill" d="M12 7l.65 1.32 1.45.21-1.05 1.02.25 1.45L12 10.3l-1.3.7.25-1.45L9.9 8.53l1.45-.21L12 7Z"/>
+                </svg>
+            </span>
+            <span class="nav-label">Топ</span>
+        </button>
+        <button type="button" class="nav-item" onclick="switchTab('chests', this)" data-tab="chests">
+            <span class="nav-icon-wrap" aria-hidden="true">
+                <svg class="nav-svg" viewBox="0 0 24 24" fill="none">
+                    <rect class="nav-svg-fill" x="3.5" y="9" width="17" height="10.5" rx="2.6"/>
+                    <path class="nav-svg-stroke" d="M3.5 11.5h17M3.5 9.6A2.6 2.6 0 0 1 6.1 7h11.8a2.6 2.6 0 0 1 2.6 2.6v7.3a2.6 2.6 0 0 1-2.6 2.6H6.1a2.6 2.6 0 0 1-2.6-2.6V9.6Z" stroke-width="1.65" stroke-linejoin="round"/>
+                    <path class="nav-svg-accent-stroke" d="M12 7v12.5" stroke-width="1.6"/>
+                    <path class="nav-svg-accent-stroke" d="M12 7c-.5-2-2.2-3-3.5-2.3-1.1.6-1 2.3.5 2.3H12Zm0 0c.5-2 2.2-3 3.5-2.3 1.1.6 1 2.3-.5 2.3H12Z" stroke-width="1.5" stroke-linejoin="round"/>
+                    <rect class="nav-svg-accent-fill" x="10.3" y="10.3" width="3.4" height="2.6" rx="0.8"/>
+                </svg>
+            </span>
+            <span class="nav-label">Кейсы</span>
+        </button>
+        <button type="button" class="nav-item" onclick="switchTab('shop', this)" data-tab="shop">
+            <span class="nav-icon-wrap" aria-hidden="true">
+                <svg class="nav-svg" viewBox="0 0 24 24" fill="none">
+                    <path class="nav-svg-fill" d="M5.2 8.5h13.6l1.1 9.1a2.5 2.5 0 0 1-2.5 2.8H6.6a2.5 2.5 0 0 1-2.5-2.8l1.1-9.1Z"/>
+                    <path class="nav-svg-stroke" d="M5.2 8.5h13.6l1.1 9.1a2.5 2.5 0 0 1-2.5 2.8H6.6a2.5 2.5 0 0 1-2.5-2.8l1.1-9.1Z" stroke-width="1.65" stroke-linejoin="round"/>
+                    <path class="nav-svg-stroke" d="M8.8 8.5V7a3.2 3.2 0 0 1 6.4 0v1.5" stroke-width="1.65" stroke-linecap="round"/>
+                    <path class="nav-svg-accent-fill" d="M12 11.4l2.3 2.5-2.3 3.1-2.3-3.1 2.3-2.5Z"/>
+                </svg>
+            </span>
+            <span class="nav-label">Магазин</span>
+        </button>
+        <button type="button" class="nav-item" onclick="switchTab('pocket', this)" data-tab="pocket">
+            <span class="nav-icon-wrap" aria-hidden="true">
+                <svg class="nav-svg" viewBox="0 0 24 24" fill="none">
+                    <rect class="nav-svg-fill" x="3.2" y="6.2" width="17.6" height="13" rx="3.2"/>
+                    <path class="nav-svg-stroke" d="M5.5 6.2h12.6a2.7 2.7 0 0 1 2.7 2.7v7.6a2.7 2.7 0 0 1-2.7 2.7H5.9a2.7 2.7 0 0 1-2.7-2.7V8.5a2.3 2.3 0 0 1 2.3-2.3Z" stroke-width="1.65" stroke-linejoin="round"/>
+                    <path class="nav-svg-stroke" d="M6.4 6.2V5.3a1.8 1.8 0 0 1 1.8-1.8h7.4a1.8 1.8 0 0 1 1.8 1.8v.9" stroke-width="1.5" stroke-linecap="round"/>
+                    <path class="nav-svg-accent-stroke" d="M15.2 11h5.6v3.6h-5.6a1.8 1.8 0 1 1 0-3.6Z" stroke-width="1.55" stroke-linejoin="round"/>
+                    <circle class="nav-svg-accent-fill" cx="16.2" cy="12.8" r="1"/>
+                </svg>
+            </span>
+            <span class="nav-label">Карман</span>
+        </button>
+        <button type="button" class="nav-item" onclick="switchTab('profile', this)" data-tab="profile">
+            <span class="nav-icon-wrap" aria-hidden="true">
+                <svg class="nav-svg" viewBox="0 0 24 24" fill="none">
+                    <circle class="nav-svg-fill" cx="12" cy="8.4" r="3.8"/>
+                    <circle class="nav-svg-stroke" cx="12" cy="8.4" r="3.8" stroke-width="1.65"/>
+                    <path class="nav-svg-fill" d="M4.8 19.2c.6-3.2 3.5-5.2 7.2-5.2s6.6 2 7.2 5.2a1.3 1.3 0 0 1-1.3 1.5H6.1a1.3 1.3 0 0 1-1.3-1.5Z"/>
+                    <path class="nav-svg-stroke" d="M4.8 19.2c.6-3.2 3.5-5.2 7.2-5.2s6.6 2 7.2 5.2a1.3 1.3 0 0 1-1.3 1.5H6.1a1.3 1.3 0 0 1-1.3-1.5Z" stroke-width="1.65" stroke-linejoin="round"/>
+                    <path class="nav-svg-accent-fill" d="M18.2 4.3l.55 1.1 1.2.18-.87.85.2 1.2-1.08-.57-1.08.57.2-1.2-.87-.85 1.2-.18.55-1.1Z"/>
+                </svg>
+            </span>
+            <span class="nav-label">Профиль</span>
+        </button>
     <!-- Задача 78: пункт «Админ» в нижнем меню убран — админка открывается
          маленькой кнопкой ⚙️ рядом с ником в шапке (см. #admin-gear). -->
     </nav>
 
-    <script src="app.js?v=aura-147" defer></script>
+    <script src="app.js?v=aura-148" defer></script>
 </body>
 </html>

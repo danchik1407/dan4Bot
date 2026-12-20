@@ -1986,21 +1986,48 @@ function checkChestCooldown() {
 }
 
 // ================= НАВИГАЦИЯ =================
+const NAV_TAB_ORDER = ['play', 'top', 'chests', 'shop', 'pocket', 'profile'];
+let currentNavTab = 'play';
+
 function switchTab(tabId, element) {
     const popup = document.getElementById('win-popup'); if (popup) popup.classList.remove('show');
-    document.querySelectorAll('.tab').forEach(tab => tab.classList.remove('active'));
-    document.getElementById('tab-' + tabId).classList.add('active');
+    const prevIdx = NAV_TAB_ORDER.indexOf(currentNavTab);
+    const nextIdx = NAV_TAB_ORDER.indexOf(tabId);
+    const slideDir = (prevIdx >= 0 && nextIdx >= 0 && prevIdx !== nextIdx)
+        ? (nextIdx > prevIdx ? 'slide-from-right' : 'slide-from-left')
+        : '';
+    currentNavTab = tabId;
+
+    document.querySelectorAll('.tab').forEach(tab => {
+        tab.classList.remove('active', 'slide-from-right', 'slide-from-left');
+    });
+    const nextTab = document.getElementById('tab-' + tabId);
+    if (nextTab) {
+        if (slideDir) {
+            void nextTab.offsetWidth;
+            nextTab.classList.add(slideDir);
+        }
+        nextTab.classList.add('active');
+    }
     // Задача 100: на вкладке «Топ» фиксированные украшения (ёлка, подарки,
     // снежный вал) ложились ПОВЕРХ таблицы и закрывали цифры призов —
     // «обрезается кол-во коинов». На этой вкладке их прячем (CSS html.ny
     // body.ny-top), на остальных всё остаётся как было.
     if (document.body) document.body.classList.toggle('ny-top', tabId === 'top');
-    document.querySelectorAll('.nav-item').forEach(nav => nav.classList.remove('active'));
+    document.querySelectorAll('.nav-item').forEach(nav => nav.classList.remove('active', 'is-bouncing'));
     // Задача 78: у админки пункта в меню больше нет, а программные переходы
     // (открытие админки, «← Назад») приходят без element — ищем пункт по data-tab,
     // чтобы подсветка не оставалась на прошлой вкладке.
     if (!element) element = document.querySelector(`.nav-item[data-tab="${tabId}"]`);
-    if (element) element.classList.add('active');
+    if (element) {
+        element.classList.add('active');
+        void element.offsetWidth;
+        element.classList.add('is-bouncing');
+        setTimeout(() => element.classList.remove('is-bouncing'), 380);
+    }
+    if (tg && tg.HapticFeedback && typeof tg.HapticFeedback.selectionChanged === 'function') {
+        try { tg.HapticFeedback.selectionChanged(); } catch (e) {}
+    }
     // Задача 75: вкладка админа. Игрок до неё не дойдёт: пункт меню скрыт, а
     // прямой вызов из консоли возвращает на «Играть».
     if (tabId === 'admin') {
@@ -2043,11 +2070,13 @@ function switchTab(tabId, element) {
         return;
     }
     if (tabId === 'top') {
-        // Задача 93: в новогоднем режиме вместо топа по балансу — лидерборд
-        // «кто больше заработал» (чистый доход). Обычный топ остаётся в classic.
-        loadNewYearBoard();
-        startBoardAutoRefresh();   // «обновляется в реальном времени»
-        loadGlobalTop();
+        if (typeof syncLeaderboardSoonState === 'function' && syncLeaderboardSoonState()) {
+            // Завершившийся лидерборд скрыт, показываем «Новый лидерборд совсем скоро».
+        } else {
+            loadNewYearBoard();
+            startBoardAutoRefresh();
+            loadGlobalTop();
+        }
     }
     if (tabId === 'chests') {
         // Задача 128: при входе на вкладку всегда показываем СПИСОК кейсов,
@@ -2187,7 +2216,7 @@ function closeGame() {
     document.getElementById('main-header').style.display = 'flex';
     const subBanner = document.getElementById('sub-banner');
     if (subBanner) subBanner.style.display = '';
-    document.getElementById('main-nav').style.display = 'flex';
+    document.getElementById('main-nav').style.display = '';
     switchTab('play', document.querySelectorAll('.nav-item')[0]);
 }
 
@@ -2549,7 +2578,25 @@ function startBoardTimer(secondsLeft) {
     }, 1000);
 }
 
+// Завершившийся лидерборд скрыт до запуска нового сезона.
+const LEADERBOARD_SOON = true;
+
+function syncLeaderboardSoonState() {
+    const soon = document.getElementById('leaderboard-soon');
+    const box = document.getElementById('ny-board');
+    const classic = document.getElementById('classic-top');
+    if (LEADERBOARD_SOON) {
+        if (soon) soon.hidden = false;
+        if (box) box.hidden = true;
+        if (classic) classic.hidden = true;
+        return true;
+    }
+    if (soon) soon.hidden = true;
+    return false;
+}
+
 async function loadNewYearBoard() {
+    if (syncLeaderboardSoonState()) return;
     const box = document.getElementById('ny-board');
     if (!box) return;
     const ny = (typeof currentTheme === 'function') ? currentTheme() === THEME_NEWYEAR : false;
@@ -2592,6 +2639,7 @@ const BOARD_REFRESH_MS = 15000;
 
 function startBoardAutoRefresh() {
     if (boardRefreshTick) clearInterval(boardRefreshTick);
+    if (LEADERBOARD_SOON) return;
     boardRefreshTick = setInterval(() => {
         if (currentTheme() !== THEME_NEWYEAR) return;
         const tab = document.getElementById('tab-top');
@@ -8647,7 +8695,9 @@ function applyTheme(theme, fallbackTheme) {
     // Задача 93: лидерборд живёт только в новогоднем режиме — при переключении
     // темы сразу показываем/прячем его, не дожидаясь нового входа на вкладку.
     try {
-        if (typeof loadNewYearBoard === 'function') {
+        if (typeof syncLeaderboardSoonState === 'function' && syncLeaderboardSoonState()) {
+            // Завершившийся лидерборд скрыт до запуска нового.
+        } else if (typeof loadNewYearBoard === 'function') {
             const box = document.getElementById('ny-board');
             const classic = document.getElementById('classic-top');
             const nyNow = next === THEME_NEWYEAR;
