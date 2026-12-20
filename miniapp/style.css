@@ -7434,11 +7434,11 @@ html.ny .nav-item.active .nav-label {
     margin: 0 0 14px;
 }
 
-/* KPI-плитки профиля: Баланс на всю ширину сверху, Ключи и Дни под ним — даже 9-значные числа без обрезания */
+/* KPI-плашка профиля: только «Дней с нами» (Баланс и Ключи перенесены в Карман) */
 .profile-kpi-grid {
     position: relative;
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: 1fr;
     gap: 8px;
     margin-bottom: 14px;
 }
@@ -7446,33 +7446,31 @@ html.ny .nav-item.active .nav-label {
     background: rgba(15, 23, 42, 0.78);
     border: 1px solid rgba(148, 163, 184, 0.18);
     border-radius: 16px;
-    padding: 12px 10px;
+    padding: 12px 14px;
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
-.profile-kpi-grid .stat-box--balance {
-    grid-column: 1 / -1;
+.profile-kpi-grid .stat-box--days {
     flex-direction: row;
     justify-content: space-between;
     align-items: center;
-    padding: 13px 16px;
-    background: linear-gradient(135deg, rgba(251, 191, 36, 0.14) 0%, rgba(56, 189, 248, 0.1) 100%);
-    border-color: rgba(251, 191, 36, 0.3);
+    padding: 12px 16px;
+    background: linear-gradient(135deg, rgba(56, 189, 248, 0.12) 0%, rgba(99, 102, 241, 0.08) 100%);
+    border-color: rgba(56, 189, 248, 0.25);
 }
-.profile-kpi-grid .stat-box--balance .stat-icon {
+.profile-kpi-grid .stat-box--days .stat-icon {
     margin: 0;
-    order: 1;
+    font-size: 18px;
 }
-.profile-kpi-grid .stat-box--balance .stat-label {
-    margin: 0 auto 0 8px;
-    order: 2;
-    font-size: 12.5px;
+.profile-kpi-grid .stat-box--days .stat-label {
+    margin: 0 auto 0 10px;
+    font-size: 13px;
     font-weight: 700;
     color: #cbd5e1;
 }
-.profile-kpi-grid .stat-box--balance .stat-value {
-    order: 3;
-    font-size: clamp(17px, 4.8vw, 21px);
-    color: #fef08a;
+.profile-kpi-grid .stat-box--days .stat-value {
+    font-size: 18px;
+    font-weight: 900;
+    color: #f8fafc;
 }
 .profile-kpi-grid .stat-value {
     font-size: 18px;
