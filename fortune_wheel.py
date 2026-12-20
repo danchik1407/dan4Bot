@@ -3,10 +3,10 @@
 
 Здесь живут только чистые правила без FastAPI, aiogram и Supabase:
 * 15 секторов с весами (сумма = 100.00%, 10 000 базисных пунктов):
-    - 1 × 🐻 Мишка (2%)
-    - 1 × ❤️ Сердце (2%)
+    - 1 × 🐻 Мишка (0.5%)
+    - 1 × ❤️ Сердце (0.5%)
     - 3 × 150 коинов (16% суммарно)
-    - 10 × 15 коинов (80% суммарно)
+    - 10 × 15 коинов (83% суммарно)
 * золотой билет (gold): гарантированный крупный сектор (🐻 Мишка, ❤️ Сердце или 150 коинов);
 * суточный сброс ровно в 00:00 по UTC+3 (МСК), единое серверное время для всех;
 * генерация кодов билетов и разбор параметров команды `+билет` / `/plus_bilet`.
@@ -30,21 +30,21 @@ ITEM_HEART = "wheel_heart"
 # Раскладка равномерно распределяет крупные сектора по кругу, чтобы при
 # вращении колесо выглядело живо и интригующе.
 SECTORS: tuple[dict, ...] = (
-    {"index": 0,  "kind": "gift",  "item_id": ITEM_BEAR,  "amount": 1,   "label": "Мишка",  "short": "Мишка", "emoji": "🐻", "weight": 200, "tier": "legendary", "color": "#f59e0b"},
-    {"index": 1,  "kind": "coins", "item_id": None,       "amount": 15,  "label": "15",     "short": "15",    "emoji": "🪙", "weight": 800, "tier": "common",    "color": "#1e3a5f"},
-    {"index": 2,  "kind": "coins", "item_id": None,       "amount": 15,  "label": "15",     "short": "15",    "emoji": "🪙", "weight": 800, "tier": "common",    "color": "#162c49"},
+    {"index": 0,  "kind": "gift",  "item_id": ITEM_BEAR,  "amount": 1,   "label": "Мишка",  "short": "Мишка", "emoji": "🐻", "weight": 50,  "tier": "legendary", "color": "#f59e0b"},
+    {"index": 1,  "kind": "coins", "item_id": None,       "amount": 15,  "label": "15",     "short": "15",    "emoji": "🪙", "weight": 830, "tier": "common",    "color": "#1e3a5f"},
+    {"index": 2,  "kind": "coins", "item_id": None,       "amount": 15,  "label": "15",     "short": "15",    "emoji": "🪙", "weight": 830, "tier": "common",    "color": "#162c49"},
     {"index": 3,  "kind": "coins", "item_id": None,       "amount": 150, "label": "150",    "short": "150",   "emoji": "🪙", "weight": 534, "tier": "rare",      "color": "#2563eb"},
-    {"index": 4,  "kind": "coins", "item_id": None,       "amount": 15,  "label": "15",     "short": "15",    "emoji": "🪙", "weight": 800, "tier": "common",    "color": "#1e3a5f"},
-    {"index": 5,  "kind": "coins", "item_id": None,       "amount": 15,  "label": "15",     "short": "15",    "emoji": "🪙", "weight": 800, "tier": "common",    "color": "#162c49"},
-    {"index": 6,  "kind": "coins", "item_id": None,       "amount": 15,  "label": "15",     "short": "15",    "emoji": "🪙", "weight": 800, "tier": "common",    "color": "#1e3a5f"},
-    {"index": 7,  "kind": "gift",  "item_id": ITEM_HEART, "amount": 1,   "label": "Сердце", "short": "Сердце","emoji": "❤️", "weight": 200, "tier": "legendary", "color": "#e11d48"},
-    {"index": 8,  "kind": "coins", "item_id": None,       "amount": 15,  "label": "15",     "short": "15",    "emoji": "🪙", "weight": 800, "tier": "common",    "color": "#162c49"},
-    {"index": 9,  "kind": "coins", "item_id": None,       "amount": 15,  "label": "15",     "short": "15",    "emoji": "🪙", "weight": 800, "tier": "common",    "color": "#1e3a5f"},
+    {"index": 4,  "kind": "coins", "item_id": None,       "amount": 15,  "label": "15",     "short": "15",    "emoji": "🪙", "weight": 830, "tier": "common",    "color": "#1e3a5f"},
+    {"index": 5,  "kind": "coins", "item_id": None,       "amount": 15,  "label": "15",     "short": "15",    "emoji": "🪙", "weight": 830, "tier": "common",    "color": "#162c49"},
+    {"index": 6,  "kind": "coins", "item_id": None,       "amount": 15,  "label": "15",     "short": "15",    "emoji": "🪙", "weight": 830, "tier": "common",    "color": "#1e3a5f"},
+    {"index": 7,  "kind": "gift",  "item_id": ITEM_HEART, "amount": 1,   "label": "Сердце", "short": "Сердце","emoji": "❤️", "weight": 50,  "tier": "legendary", "color": "#e11d48"},
+    {"index": 8,  "kind": "coins", "item_id": None,       "amount": 15,  "label": "15",     "short": "15",    "emoji": "🪙", "weight": 830, "tier": "common",    "color": "#162c49"},
+    {"index": 9,  "kind": "coins", "item_id": None,       "amount": 15,  "label": "15",     "short": "15",    "emoji": "🪙", "weight": 830, "tier": "common",    "color": "#1e3a5f"},
     {"index": 10, "kind": "coins", "item_id": None,       "amount": 150, "label": "150",    "short": "150",   "emoji": "🪙", "weight": 533, "tier": "rare",      "color": "#0284c7"},
-    {"index": 11, "kind": "coins", "item_id": None,       "amount": 15,  "label": "15",     "short": "15",    "emoji": "🪙", "weight": 800, "tier": "common",    "color": "#162c49"},
-    {"index": 12, "kind": "coins", "item_id": None,       "amount": 15,  "label": "15",     "short": "15",    "emoji": "🪙", "weight": 800, "tier": "common",    "color": "#1e3a5f"},
+    {"index": 11, "kind": "coins", "item_id": None,       "amount": 15,  "label": "15",     "short": "15",    "emoji": "🪙", "weight": 830, "tier": "common",    "color": "#162c49"},
+    {"index": 12, "kind": "coins", "item_id": None,       "amount": 15,  "label": "15",     "short": "15",    "emoji": "🪙", "weight": 830, "tier": "common",    "color": "#1e3a5f"},
     {"index": 13, "kind": "coins", "item_id": None,       "amount": 150, "label": "150",    "short": "150",   "emoji": "🪙", "weight": 533, "tier": "rare",      "color": "#3b82f6"},
-    {"index": 14, "kind": "coins", "item_id": None,       "amount": 15,  "label": "15",     "short": "15",    "emoji": "🪙", "weight": 800, "tier": "common",    "color": "#162c49"},
+    {"index": 14, "kind": "coins", "item_id": None,       "amount": 15,  "label": "15",     "short": "15",    "emoji": "🪙", "weight": 830, "tier": "common",    "color": "#162c49"},
 )
 
 SECTOR_COUNT = len(SECTORS)  # 15

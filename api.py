@@ -92,7 +92,7 @@ async def _http_json(url, method: str = "GET", params=None, payload=None, timeou
 
 
 # Номер сборки: по нему из /api/health видно, что на сервисе НЕ старый код.
-API_BUILD = "2026-12-19-task146-referral-profile-sync"
+API_BUILD = "2026-12-20-task147-fwheel-05pct-normal2stars"
 
 # Момент старта процесса. По нему видно, что сервис только что «проснулся»:
 # Render на бесплатном тарифе усыпляет Web Service через 15 минут без входящих
@@ -11398,11 +11398,11 @@ async def fwheel_stars_invoice(data: FWheelStarInvoiceRequest):
 
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/createInvoiceLink"
     payload = {
-        "title": "Колесо Фортуны · 1 прокрутка",
-        "description": "Дополнительная прокрутка Колеса Фортуны за 2 ⭐ в AURA GAME",
+        "title": "Колесо Фортуны · 1 обычная прокрутка",
+        "description": "Обычная дополнительная прокрутка Колеса Фортуны за 2 ⭐ в AURA GAME",
         "payload": f"fwheel_spin:{order_id}:{uid}",
         "currency": "XTR",
-        "prices": [{"label": "Прокрутка колеса", "amount": FWHEEL_STAR_SPIN_COST}],
+        "prices": [{"label": "Обычная прокрутка колеса", "amount": FWHEEL_STAR_SPIN_COST}],
     }
     try:
         tg_res = await _http_json(url, method="POST", payload=payload, timeout=10)

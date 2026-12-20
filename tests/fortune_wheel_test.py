@@ -40,10 +40,10 @@ hearts = [s for s in fw.SECTORS if s.get("item_id") == fw.ITEM_HEART]
 c150 = [s for s in fw.SECTORS if s["kind"] == "coins" and s["amount"] == 150]
 c15 = [s for s in fw.SECTORS if s["kind"] == "coins" and s["amount"] == 15]
 
-check(len(bears) == 1 and sum(s["weight"] for s in bears) == 200, "🐻 Мишка: 1 сектор, 2%")
-check(len(hearts) == 1 and sum(s["weight"] for s in hearts) == 200, "❤️ Сердце: 1 сектор, 2%")
+check(len(bears) == 1 and sum(s["weight"] for s in bears) == 50, "🐻 Мишка: 1 сектор, 0.5%")
+check(len(hearts) == 1 and sum(s["weight"] for s in hearts) == 50, "❤️ Сердце: 1 сектор, 0.5%")
 check(len(c150) == 3 and sum(s["weight"] for s in c150) == 1600, "150 коинов: 3 сектора, 16%")
-check(len(c15) == 10 and sum(s["weight"] for s in c15) == 8000, "15 коинов: 10 секторов, 80%")
+check(len(c15) == 10 and sum(s["weight"] for s in c15) == 8300, "15 коинов: 10 секторов, 83%")
 
 pub = fw.public_sectors()
 check(len(pub) == 15 and all("weight" not in s for s in pub), "публичные сектора не раскрывают веса")
@@ -61,10 +61,10 @@ for _ in range(100000):
         counts["150"] += 1
     else:
         counts["15"] += 1
-check(abs(counts["bear"] / 1000 - 2.0) < 0.25, "частота 🐻 Мишки ≈ 2%", counts["bear"] / 1000)
-check(abs(counts["heart"] / 1000 - 2.0) < 0.25, "частота ❤️ Сердца ≈ 2%", counts["heart"] / 1000)
+check(abs(counts["bear"] / 1000 - 0.5) < 0.12, "частота 🐻 Мишки ≈ 0.5%", counts["bear"] / 1000)
+check(abs(counts["heart"] / 1000 - 0.5) < 0.12, "частота ❤️ Сердца ≈ 0.5%", counts["heart"] / 1000)
 check(abs(counts["150"] / 1000 - 16.0) < 0.5, "частота 150 коинов ≈ 16%", counts["150"] / 1000)
-check(abs(counts["15"] / 1000 - 80.0) < 0.5, "частота 15 коинов ≈ 80%", counts["15"] / 1000)
+check(abs(counts["15"] / 1000 - 83.0) < 0.5, "частота 15 коинов ≈ 83%", counts["15"] / 1000)
 
 # Золотой билет: никогда не выпадает 15 коинов
 gold_ok = all(fw.roll_sector(gold=True, rng=rng.randrange)["amount"] != 15 for _ in range(1000))
@@ -201,6 +201,9 @@ check("def _merge_profile_referrals_bot(" in bot_src and 'fwheel_referrals' in b
       "!аурапрофиль и статистика бота учитывают fwheel_referrals без дублей")
 check("data.fwheel_count" in js_src and "Из них по ссылке Колеса Фортуны" in js_src,
       "карточка рефералов в профиле Mini App отображает учтённые рефералы Колеса")
+spin_stars_block = api_src.split("async def fwheel_spin_stars", 1)[1].split("\n@app.", 1)[0]
+check("fortune_wheel.roll_sector(gold=False)" in spin_stars_block and "gold=True" not in spin_stars_block,
+      "покупка прокрутки за 2 ⭐ всегда даёт обычную прокрутку (gold=False, не золотую)")
 
 print(f"\nИТОГО: {OK} ok, {FAIL} fail")
 sys.exit(1 if FAIL else 0)
