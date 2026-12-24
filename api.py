@@ -21,6 +21,7 @@ import game_flags
 import road
 import cases
 import fortune_wheel
+import bear_market
 from love import (LOVE_ACTION_BONUS, LOVE_ICE_COST, action_progress_text,
                   love_cooldown_seconds,
                   RP_ACTIONS, SOLO_CURRENCY, claim_solo_stage_rewards,
