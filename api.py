@@ -11917,8 +11917,9 @@ async def fwheel_ref_bind(data: FWheelRefBindRequest):
 
 # ==================== ВЫВОД ПОДАРКОВ (МИШКА / СЕРДЦЕ) ЗА ЗВЁЗДЫ БОТА ====================
 GIFT_WITHDRAW_CATALOG = {
-    "wheel_bear": {"title": "Мишка", "emoji": "🧸", "stars": 15},
-    "wheel_heart": {"title": "Сердце", "emoji": "❤️", "stars": 15},
+    "wheel_bear": {"title": "Мишка", "emoji": "🧸", "stars": 15, "allow_user_caption": True},
+    "angel_bear": {"title": "Мишка-Ангел", "emoji": "🧸", "stars": 50, "allow_user_caption": True},
+    "wheel_heart": {"title": "Сердце", "emoji": "❤️", "stars": 15, "allow_user_caption": False},
 }
 WITHDRAW_CHAT_SETTING_KEY = "withdraw_chat_id"
 WITHDRAW_CHAT_TARGET_TITLE = "тестовый чат"

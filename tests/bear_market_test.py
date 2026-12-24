@@ -251,6 +251,8 @@ def main() -> None:
     bot_src = open(os.path.join(ROOT, "bot.py"), encoding="utf-8").read()
     html_src = open(os.path.join(ROOT, "miniapp/index.html"), encoding="utf-8").read()
     js_src = open(os.path.join(ROOT, "miniapp/app.js"), encoding="utf-8").read()
+    check('"angel_bear": {"title": "Мишка-Ангел"' in api_src and '"allow_user_caption": True' in api_src,
+          "angel_bear и allow_user_caption есть в GIFT_WITHDRAW_CATALOG в api.py")
     check("/api/bears/market" in api_src and "/api/bears/invoice" in api_src and "/api/bears/complete" in api_src,
           "эндпоинты магазина мишек добавлены в api.py")
     check("/api/admin/bears/create" in api_src and "/api/admin/bears/update" in api_src and "/api/admin/bears/delete" in api_src,
