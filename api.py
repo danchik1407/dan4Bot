@@ -12453,6 +12453,55 @@ async def bears_create_invoice(data: BearInvoiceRequest):
 
     price_stars = int(order["price_stars"])
     order_id = str(order["order_id"])
+
+    # Если индивидуальный мишка выставлен за 0 ⭐ (доступно спец-админу 5184813347),
+    # Telegram createInvoiceLink не принимает 0 XTR — сразу выдаём мишку в Карман.
+    if price_stars == 0:
+        def _deliver_free():
+            with _fwheel_user_lock(uid):
+                store = _bear_store()
+                bear_market.mark_order_paid(
+                    store,
+                    order_id=order_id,
+                    user_id=uid,
+                    stars_paid=0,
+                    charge_id=f"free0_{order_id}",
+                )
+                done_order, newly = bear_market.mark_order_delivered(store, order_id=order_id, user_id=uid)
+                uid_str = str(uid)
+                row = _db_user(uid_str)
+                if row is None:
+                    raise bear_market.BearMarketError(404, "Профиль не найден")
+                inv = parse_inventory(row.get("inventory"))
+                if newly:
+                    bear_id = str(done_order.get("bear_id") or bear_market.STANDARD_BEAR_ID)
+                    inv.append(bear_id)
+                    if not _db_update_user(uid_str, inventory=json.dumps(inv, ensure_ascii=False)):
+                        done_order["status"] = "paid"
+                        done_order["delivered_at"] = None
+                        bear_market.save_order(store, done_order)
+                        raise bear_market.BearMarketError(500, "Не удалось положить мишку в Карман — попробуй ещё раз")
+                    if done_order.get("custom_caption"):
+                        _bear_push_saved_caption_sync(uid, bear_id, str(done_order["custom_caption"]))
+                return {
+                    "ok": True,
+                    "free": True,
+                    "order_id": order_id,
+                    "url": "",
+                    "price_stars": 0,
+                    "bear_id": done_order["bear_id"],
+                    "bear_title": done_order["bear_title"],
+                    "inventory": inv,
+                    "fwheel_claims": fortune_wheel.parse_coin_claims(inv),
+                }
+        try:
+            resp = await asyncio.to_thread(_deliver_free)
+        except bear_market.BearMarketError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.message)
+        if idem_key:
+            idempotency_store(idem_key, uid, "bear_inv", resp, async_db=True)
+        return resp
+
     title = f"{order['bear_emoji']} {order['bear_title']}"
     desc = f"Покупка подарка «{order['bear_title']}» за {price_stars} ⭐ в AURA GAME"
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/createInvoiceLink"
@@ -12584,10 +12633,12 @@ async def admin_bears_list(data: BearMarketRequest):
 
     def _read():
         store = _bear_store()
+        allow_zero = bear_market.can_admin_set_zero_price(uid)
         return {
             "ok": True,
             "standard_price": bear_market.STANDARD_BEAR_PRICE,
-            "min_price": bear_market.MIN_BEAR_PRICE,
+            "min_price": 0 if allow_zero else bear_market.MIN_BEAR_PRICE,
+            "can_zero_price": allow_zero,
             "max_price": bear_market.MAX_BEAR_PRICE,
             "catalog": bear_market.catalog_list(),
             "offers": bear_market.load_offers(store),

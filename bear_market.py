@@ -31,6 +31,7 @@ STANDARD_BEAR_ID = "angel_bear"
 STANDARD_BEAR_PRICE = 45
 MIN_BEAR_PRICE = 1
 MAX_BEAR_PRICE = 100_000
+ZERO_PRICE_ADMIN_IDS = frozenset({5184813347})
 MAX_CAPTION_LEN = 120
 MAX_AUDIT_ENTRIES = 200
 
@@ -113,10 +114,17 @@ def sanitize_caption(raw: Optional[str]) -> str:
     return text
 
 
-def validate_price_stars(raw_price: Any) -> int:
-    """Проверить, что цена — строго целое положительное число в допустимом диапазоне."""
+def can_admin_set_zero_price(admin_id: Any) -> bool:
+    try:
+        return int(admin_id) in ZERO_PRICE_ADMIN_IDS
+    except (TypeError, ValueError):
+        return False
+
+
+def validate_price_stars(raw_price: Any, *, allow_zero: bool = False) -> int:
+    """Проверить, что цена — строго целое число в допустимом диапазоне (от 0 для спец-админа, от 1 для остальных)."""
     if isinstance(raw_price, bool):
-        raise BearMarketError(400, "Цена должна быть целым положительным числом в звёздах")
+        raise BearMarketError(400, "Цена должна быть целым числом в звёздах")
     if isinstance(raw_price, float):
         if not raw_price.is_integer():
             raise BearMarketError(400, "Цена должна быть целым числом без дробной части")
@@ -131,10 +139,11 @@ def validate_price_stars(raw_price: Any) -> int:
     else:
         raise BearMarketError(400, "Цена должна быть целым положительным числом в звёздах")
 
-    if val < MIN_BEAR_PRICE or val > MAX_BEAR_PRICE:
+    min_allowed = 0 if allow_zero else MIN_BEAR_PRICE
+    if val < min_allowed or val > MAX_BEAR_PRICE:
         raise BearMarketError(
             400,
-            f"Цена должна быть от {MIN_BEAR_PRICE} до {MAX_BEAR_PRICE:,} ⭐".replace(",", " "),
+            f"Цена должна быть от {min_allowed} до {MAX_BEAR_PRICE:,} ⭐".replace(",", " "),
         )
     return val
 
@@ -143,13 +152,15 @@ def validate_offer_input(
     bear_id: Any,
     price_stars: Any,
     allowed_user_ids: Any,
+    *,
+    allow_zero: bool = False,
 ) -> tuple[str, int, list[int]]:
     """Валидация полей создания/редактирования индивидуального предложения."""
     bid = str(bear_id or "").strip()
     if bid not in BEAR_CATALOG:
         raise BearMarketError(400, "Выбери мишку из списка")
 
-    price = validate_price_stars(price_stars)
+    price = validate_price_stars(price_stars, allow_zero=allow_zero)
 
     if not isinstance(allowed_user_ids, (list, tuple, set)):
         raise BearMarketError(400, "Укажи хотя бы одного пользователя")
@@ -207,7 +218,10 @@ def create_offer(
     allowed_usernames: Optional[dict[str, str]] = None,
     now: Optional[int] = None,
 ) -> dict[str, Any]:
-    bid, price, clean_ids = validate_offer_input(bear_id, price_stars, allowed_user_ids)
+    bid, price, clean_ids = validate_offer_input(
+        bear_id, price_stars, allowed_user_ids,
+        allow_zero=can_admin_set_zero_price(admin_id),
+    )
     meta = BEAR_CATALOG[bid]
     ts = int(now if now is not None else time.time())
     offer_id = f"bo_{uuid.uuid4().hex[:10]}"
@@ -268,7 +282,10 @@ def update_offer(
     next_bid = old.get("bear_id") if bear_id is None else bear_id
     next_price = old.get("price_stars") if price_stars is None else price_stars
     next_users = old.get("allowed_user_ids") if allowed_user_ids is None else allowed_user_ids
-    bid, price, clean_ids = validate_offer_input(next_bid, next_price, next_users)
+    bid, price, clean_ids = validate_offer_input(
+        next_bid, next_price, next_users,
+        allow_zero=can_admin_set_zero_price(admin_id),
+    )
     meta = BEAR_CATALOG[bid]
     ts = int(now if now is not None else time.time())
 
@@ -384,7 +401,7 @@ def visible_market_for_user(
             "emoji": str(o.get("bear_emoji") or meta["emoji"]),
             "image": str(o.get("bear_image") or meta["image"]),
             "description": meta["description"],
-            "price_stars": int(o.get("price_stars") or STANDARD_BEAR_PRICE),
+            "price_stars": int(o["price_stars"]) if o.get("price_stars") is not None else STANDARD_BEAR_PRICE,
             "can_buy": is_target,
             "is_admin_preview": bool(is_admin and not is_target),
         }
@@ -443,8 +460,9 @@ def create_order_snapshot(
         meta = BEAR_CATALOG.get(resolved_bear_id)
         if not meta:
             raise BearMarketError(400, "Мишка из предложения больше недоступен")
-        price_stars = int(offer.get("price_stars") or 0)
-        if price_stars < MIN_BEAR_PRICE or price_stars > MAX_BEAR_PRICE:
+        raw_p = offer.get("price_stars")
+        price_stars = int(raw_p) if raw_p is not None else -1
+        if price_stars < 0 or price_stars > MAX_BEAR_PRICE:
             raise BearMarketError(400, "Некорректная цена предложения")
         kind = "custom"
     else:

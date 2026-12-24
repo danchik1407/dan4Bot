@@ -12534,9 +12534,13 @@ async function loadBearMarket() {
     }
 }
 
+function _bearPriceNum(item) {
+    return (item && item.price_stars !== undefined && item.price_stars !== null) ? Number(item.price_stars) : 45;
+}
+
 function _bearCardHtml(item, idx) {
     const isCustom = item.kind === 'custom';
-    const price = Number(item.price_stars || 45);
+    const price = _bearPriceNum(item);
     const imgSrc = miniappAsset(item.image || 'angel_bear.png');
     const key = isCustom ? `custom_${item.offer_id}` : 'standard';
     const safeKey = escapeHtml(key);
@@ -12566,10 +12570,13 @@ function _bearCardHtml(item, idx) {
                    maxlength="120" placeholder="Ваше сообщение (необязательно)">
         </div>` : '';
 
+    const btnText = price === 0
+        ? `Забрать подарок за <span class="tg-star-glyph">★</span> 0`
+        : `Купить подарок за <span class="tg-star-glyph">★</span> ${formatCoins(price)}`;
     const btnHtml = canBuy
         ? `<button type="button" class="tg-gift-pay-btn"
                    onclick="openBearConfirmModal('${isCustom ? 'custom' : 'standard'}', '${escapeHtml(item.offer_id || '')}')">
-               Купить подарок за <span class="tg-star-glyph">★</span> ${formatCoins(price)}
+               ${btnText}
            </button>`
         : `<div class="tg-gift-preview-note">Режим просмотра админа — купить может только выбранный пользователь</div>`;
 
@@ -12619,13 +12626,13 @@ function openBearConfirmModal(kind, offerId) {
     if (item.can_buy === false) {
         return tg.showAlert('Это предложение доступно для покупки только выбранному пользователю.');
     }
-    if (!bearMarketState.starsEnabled) {
+    const price = _bearPriceNum(item);
+    if (price > 0 && !bearMarketState.starsEnabled) {
         return tg.showAlert('Оплата звёздами сейчас временно недоступна.');
     }
     const key = kind === 'custom' ? `custom_${item.offer_id}` : 'standard';
     const inp = document.getElementById(`bear-caption-${key}`);
     const caption = inp ? String(inp.value || '').trim().slice(0, 120) : '';
-    const price = Number(item.price_stars || 45);
 
     bearPendingPurchase = {
         kind,
@@ -12714,7 +12721,33 @@ async function confirmBearPurchase() {
             request_id: requestId(),
         }, { fallback: 'Не удалось создать счёт на оплату звёздами' });
 
-        if (!inv || !inv.ok || !inv.url) {
+        if (!inv || !inv.ok) {
+            throw new Error((inv && inv.detail) || 'Не удалось создать счёт на оплату звёздами');
+        }
+
+        // Бесплатное персональное предложение (0 ⭐): сервер сразу выдал мишку в Карман без инвойса.
+        if (inv.free) {
+            if (Array.isArray(inv.inventory)) {
+                inventory = inv.inventory;
+                syncFwheelClaims(inv.fwheel_claims, inventory);
+                updateUI();
+            }
+            if (req.custom_caption) {
+                bearMarketState.savedCaptions[req.bear_id] = req.custom_caption;
+            }
+            playSound('win');
+            if (tg && tg.HapticFeedback) {
+                try { tg.HapticFeedback.notificationOccurred('success'); } catch (e) {}
+            }
+            bearBuyBusy = false;
+            closeBearConfirmModal();
+            tg.showAlert(`🎉 ${req.title} получен за 0 ⭐ и уже в твоём Кармане! Открой Карман и нажми «Вывести», чтобы получить подарок в профиль.`);
+            const pocketNav = document.querySelector('.nav-item[data-tab="pocket"]') || document.querySelectorAll('.nav-item')[4];
+            switchTab('pocket', pocketNav);
+            return;
+        }
+
+        if (!inv.url) {
             throw new Error((inv && inv.detail) || 'Не удалось создать счёт на оплату звёздами');
         }
         if (!tg || typeof tg.openInvoice !== 'function') {
@@ -12774,11 +12807,18 @@ async function confirmBearPurchase() {
 }
 
 // ---------- Раздел администратора «Индивидуальные мишки» ----------
+function _adminBearMinPrice() {
+    if (typeof bearMarketState.minPrice === 'number') return bearMarketState.minPrice;
+    const uid = Number((tg && tg.initDataUnsafe && tg.initDataUnsafe.user && tg.initDataUnsafe.user.id) || 0);
+    return uid === 5184813347 ? 0 : 1;
+}
+
 async function loadAdminBears() {
     if (!isAdmin) return;
     try {
         const data = await apiPost('/api/admin/bears/list', {}, { silent: true });
         if (!data || !data.ok) return;
+        if (typeof data.min_price === 'number') bearMarketState.minPrice = data.min_price;
         if (Array.isArray(data.catalog) && data.catalog.length) bearMarketState.catalog = data.catalog;
         if (Array.isArray(data.offers)) bearMarketState.adminOffers = data.offers;
         if (Array.isArray(data.audit)) bearMarketState.audit = data.audit;
@@ -12821,6 +12861,11 @@ function openAdminBearForm(editOfferId) {
     const submitBtn = document.getElementById('admin-bear-submit-btn');
     if (!form) return;
 
+    const minP = _adminBearMinPrice();
+    if (priceEl) {
+        priceEl.min = String(minP);
+        priceEl.placeholder = minP === 0 ? 'Например: 0 или 35' : 'Например: 35';
+    }
     if (errEl) { errEl.hidden = true; errEl.textContent = ''; }
 
     if (editOfferId) {
@@ -12830,7 +12875,7 @@ function openAdminBearForm(editOfferId) {
         adminBearSelectedId = String(offer.bear_id || 'angel_bear');
         if (titleEl) titleEl.textContent = 'Редактировать предложение';
         if (editIdEl) editIdEl.value = String(offer.id);
-        if (priceEl) priceEl.value = String(offer.price_stars || '');
+        if (priceEl) priceEl.value = (offer.price_stars !== undefined && offer.price_stars !== null) ? String(offer.price_stars) : '';
         if (usersEl) {
             const names = offer.allowed_usernames || {};
             const str = (offer.allowed_user_ids || []).map(u => names[String(u)] ? `@${names[String(u)]}` : String(u)).join(', ');
@@ -12876,15 +12921,16 @@ async function submitAdminBearForm(ev) {
     const errEl = document.getElementById('admin-bear-form-error');
     if (errEl) { errEl.hidden = true; errEl.textContent = ''; }
 
+    const minP = _adminBearMinPrice();
     if (!adminBearSelectedId) {
         return _showAdminBearError('Выбери мишку из списка.');
     }
     if (!/^\d+$/.test(rawPrice)) {
-        return _showAdminBearError('Цена должна быть целым положительным числом в звёздах.');
+        return _showAdminBearError('Цена должна быть целым числом в звёздах.');
     }
     const priceInt = parseInt(rawPrice, 10);
-    if (!Number.isFinite(priceInt) || priceInt < 1 || priceInt > 100000) {
-        return _showAdminBearError('Цена должна быть от 1 до 100 000 ⭐.');
+    if (!Number.isFinite(priceInt) || priceInt < minP || priceInt > 100000) {
+        return _showAdminBearError(`Цена должна быть от ${minP} до 100 000 ⭐.`);
     }
     if (!rawUsers) {
         return _showAdminBearError('Укажи хотя бы одного пользователя (ID или @username).');

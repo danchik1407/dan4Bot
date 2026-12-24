@@ -217,6 +217,35 @@ def main() -> None:
     )
     check(std_order["price_stars"] == 45 and std_order["kind"] == "standard", "обычный мишка покупается за 45 ⭐")
 
+    # 8. Спец-админ 5184813347 может ставить цену 0 ⭐; остальные админы — только от 1 ⭐
+    special_admin = 5184813347
+    zero_offer = bear_market.create_offer(
+        store,
+        admin_id=special_admin,
+        admin_username="owner",
+        bear_id="angel_bear",
+        price_stars=0,
+        allowed_user_ids=[target_uid],
+        now=1700000600,
+    )
+    check(zero_offer["price_stars"] == 0, "админ 5184813347 может создать предложение за 0 ⭐")
+    zero_view = bear_market.visible_market_for_user(store, user_id=target_uid, is_admin=False)
+    check(
+        any(o["offer_id"] == zero_offer["id"] and o["price_stars"] == 0 for o in zero_view["custom_offers"]),
+        "цена 0 ⭐ сохраняется в витрине (не подменяется на 45)",
+    )
+    zero_order = bear_market.create_order_snapshot(
+        store, user_id=target_uid, offer_id=zero_offer["id"], expected_price_stars=0, custom_caption="Подарок 0⭐"
+    )
+    check(zero_order["price_stars"] == 0, "заказ на 0 ⭐ создаётся корректно")
+    bear_market.mark_order_paid(store, order_id=zero_order["order_id"], user_id=target_uid, stars_paid=0, charge_id="free0")
+    zero_done, zero_new = bear_market.mark_order_delivered(store, order_id=zero_order["order_id"], user_id=target_uid)
+    check(zero_done["status"] == "delivered" and zero_new is True, "заказ за 0 ⭐ выдаётся в Карман")
+    expect_error(
+        lambda: bear_market.update_offer(store, offer_id=zero_offer["id"], admin_id=admin_id, price_stars=0),
+        400, "обычный админ не может поставить цену 0 ⭐ при редактировании",
+    )
+
     # Проверка интеграции в файлах проекта
     api_src = open(os.path.join(ROOT, "api.py"), encoding="utf-8").read()
     bot_src = open(os.path.join(ROOT, "bot.py"), encoding="utf-8").read()
