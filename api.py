@@ -9119,8 +9119,11 @@ def _stars_credit_transaction(tx: dict) -> dict:
     source = tx.get("source") or {}
     if source.get("type") != "user":
         return {"credited": False, "reason": "not_user"}
-    if str(source.get("invoice_payload") or "").startswith("fwheel_spin:"):
+    inv_payload = str(source.get("invoice_payload") or "")
+    if inv_payload.startswith("fwheel_spin:"):
         return {"credited": False, "reason": "fwheel_spin"}
+    if inv_payload.startswith("bear_order:"):
+        return {"credited": False, "reason": "bear_order"}
     charge_id = str(tx.get("id") or "")
     user_id = _safe_int(source.get("user_id"), None)
     stars = _safe_int(tx.get("amount"), 0)
@@ -12042,11 +12045,12 @@ class GiftWithdrawRequest(BaseModel):
     initData: str = ""
     item_id: str = ""
     request_id: Optional[str] = None
+    custom_caption: Optional[str] = None
 
 
 @app.post("/api/gift/withdraw_request")
 async def gift_withdraw_request(data: GiftWithdrawRequest):
-    """Создать заявку на вывод подарка (Мишка/Сердце) в «Тестовый чат» на одобрение админов."""
+    """Создать заявку на вывод подарка (Мишка/Мишка-Ангел/Сердце) в «Тестовый чат» на одобрение админов."""
     user = verify_telegram_data(data.initData)
     if not user:
         raise HTTPException(status_code=401, detail="Invalid auth data")
@@ -12058,6 +12062,8 @@ async def gift_withdraw_request(data: GiftWithdrawRequest):
     meta = GIFT_WITHDRAW_CATALOG.get(item_id)
     if not meta:
         raise HTTPException(status_code=400, detail="Этот подарок нельзя вывести")
+
+    user_caption = bear_market.sanitize_caption(data.custom_caption) if meta.get("allow_user_caption") else ""
 
     idem_key = _idempotency_key(uid, data.request_id, "gift_withdraw")
     cached = idempotency_lookup(idem_key, memory_only=True)
@@ -12078,6 +12084,10 @@ async def gift_withdraw_request(data: GiftWithdrawRequest):
             next_inv.pop(pos)
             if not _db_update_user(uid_str, inventory=json.dumps(next_inv, ensure_ascii=False)):
                 return {"error": (500, "Не удалось зарезервировать подарок — попробуй ещё раз")}
+
+            # Если при покупке мишки игрок уже сохранял приписку, а при выводе оставил поле пустым — подставим её.
+            saved_caption = _bear_pop_saved_caption_sync(uid, item_id) if meta.get("allow_user_caption") else ""
+            effective_caption = user_caption or saved_caption
 
             req_id = uuid.uuid4().hex[:10]
             uname = str(user.get("username") or row.get("username") or "").strip().lstrip("@")
@@ -12102,6 +12112,8 @@ async def gift_withdraw_request(data: GiftWithdrawRequest):
                 "donated_stars": donated_stars,
                 "donated_count": donated_cnt,
                 "coins_spent": coins_spent,
+                "user_caption": effective_caption,
+                "draft_text": effective_caption if effective_caption else "",
                 "status": "pending",
                 "created_at": int(time.time()),
             }
@@ -12126,6 +12138,10 @@ async def gift_withdraw_request(data: GiftWithdrawRequest):
                 f"<b>{_fmt_space_int(donated_stars)} ⭐</b> ({donated_cnt} поп.)"
                 if donated_stars > 0 else "<b>0 ⭐</b> (не донатил)"
             )
+            caption_block = (
+                f"\n💬 Приписка игрока:\n<blockquote>{html.escape(effective_caption)}</blockquote>"
+                if effective_caption else ""
+            )
             msg_text = (
                 f"🎁 <b>Заявка на вывод подарка</b>  <code>#{req_id}</code>\n\n"
                 f"👤 Игрок: {user_link}{tag_part}\n"
@@ -12134,6 +12150,7 @@ async def gift_withdraw_request(data: GiftWithdrawRequest):
                 f"⭐ Донатил: {donate_line}\n"
                 f"💸 Потрачено в аппке: <b>{_fmt_space_int(coins_spent)} коинов</b>\n"
                 f"🤖 Доступно на балансе бота: {stars_bal_line}"
+                f"{caption_block}"
             )
             kb = {
                 "inline_keyboard": [[
@@ -12180,6 +12197,7 @@ async def gift_withdraw_request(data: GiftWithdrawRequest):
                 "ok": True,
                 "request_id": req_id,
                 "item_id": item_id,
+                "user_caption": effective_caption,
                 "inventory": next_inv,
                 "fwheel_claims": fortune_wheel.parse_coin_claims(next_inv),
                 "chat_id": target_chat,
@@ -12191,6 +12209,502 @@ async def gift_withdraw_request(data: GiftWithdrawRequest):
         raise HTTPException(status_code=code, detail=detail)
     idempotency_store(idem_key, uid, "gift_withdraw", res, async_db=True)
     return res
+
+
+# ==================== МАГАЗИН ПЛАТНЫХ МИШЕК ЗА ЗВЁЗДЫ + ИНДИВИДУАЛЬНЫЕ ПРЕДЛОЖЕНИЯ ====================
+_BEAR_STORE_LOCK = threading.Lock()
+_BEAR_CAPTIONS_PREFIX = "bear_captions:"
+
+
+def _bear_kv_get(key: str) -> Optional[str]:
+    try:
+        rows = (supabase.table("game_settings").select("value")
+                .eq("key", key).limit(1).execute().data) or []
+        if rows and rows[0].get("value") is not None:
+            return str(rows[0]["value"])
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _bear_kv_set(key: str, value: str) -> bool:
+    try:
+        supabase.table("game_settings").upsert(
+            {"key": key, "value": str(value)},
+            on_conflict="key",
+        ).execute()
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _bear_store() -> bear_market.KVStore:
+    return bear_market.KVStore(_bear_kv_get, _bear_kv_set)
+
+
+def _bear_push_saved_caption_sync(uid: int, bear_id: str, caption: str) -> None:
+    clean = bear_market.sanitize_caption(caption)
+    if not clean:
+        return
+    store = _bear_store()
+    key = f"{_BEAR_CAPTIONS_PREFIX}{int(uid)}"
+    data = store.get_json(key, {})
+    if not isinstance(data, dict):
+        data = {}
+    q = data.get(bear_id)
+    if not isinstance(q, list):
+        q = []
+    q.append(clean)
+    data[bear_id] = q[-20:]
+    store.set_json(key, data)
+
+
+def _bear_pop_saved_caption_sync(uid: int, bear_id: str) -> str:
+    store = _bear_store()
+    key = f"{_BEAR_CAPTIONS_PREFIX}{int(uid)}"
+    data = store.get_json(key, {})
+    if not isinstance(data, dict):
+        return ""
+    q = data.get(bear_id)
+    if not isinstance(q, list) or not q:
+        return ""
+    val = str(q.pop(0) or "")
+    data[bear_id] = q
+    store.set_json(key, data)
+    return bear_market.sanitize_caption(val)
+
+
+def _bear_peek_saved_captions_sync(uid: int) -> dict[str, str]:
+    store = _bear_store()
+    data = store.get_json(f"{_BEAR_CAPTIONS_PREFIX}{int(uid)}", {})
+    if not isinstance(data, dict):
+        return {}
+    out: dict[str, str] = {}
+    for k, v in data.items():
+        if isinstance(v, list) and v:
+            out[str(k)] = str(v[0] or "")
+    return out
+
+
+def _resolve_bear_target_users_sync(raw_targets: Any) -> tuple[list[int], dict[str, str]]:
+    """Разобрать список пользователей из ID и/или @username."""
+    tokens: list[str] = []
+    if isinstance(raw_targets, str):
+        for chunk in raw_targets.replace("\n", ",").replace(";", ",").replace(" ", ",").split(","):
+            t = chunk.strip()
+            if t:
+                tokens.append(t)
+    elif isinstance(raw_targets, list):
+        for item in raw_targets:
+            t = str(item or "").strip()
+            if t:
+                tokens.append(t)
+    if not tokens:
+        raise bear_market.BearMarketError(400, "Укажи хотя бы одного пользователя (ID или @username)")
+
+    ids: list[int] = []
+    names: dict[str, str] = {}
+    seen: set[int] = set()
+    not_found: list[str] = []
+
+    for tok in tokens:
+        if tok.isdigit():
+            uid_val = int(tok)
+            if uid_val <= 0:
+                not_found.append(tok)
+                continue
+            if uid_val not in seen:
+                seen.add(uid_val)
+                ids.append(uid_val)
+                try:
+                    urows = (supabase.table("users").select("username")
+                             .eq("user_id", uid_val).limit(1).execute().data) or []
+                    if urows and urows[0].get("username"):
+                        names[str(uid_val)] = str(urows[0]["username"]).strip().lstrip("@")
+                except Exception:  # noqa: BLE001
+                    pass
+        else:
+            uname = tok.lstrip("@").strip()
+            if not uname:
+                continue
+            try:
+                urows = (supabase.table("users").select("user_id,username")
+                         .ilike("username", uname).limit(1).execute().data) or []
+            except Exception:  # noqa: BLE001
+                urows = []
+            if not urows:
+                not_found.append(tok)
+                continue
+            uid_val = _safe_int(urows[0].get("user_id"), 0)
+            if uid_val <= 0:
+                not_found.append(tok)
+                continue
+            if uid_val not in seen:
+                seen.add(uid_val)
+                ids.append(uid_val)
+            names[str(uid_val)] = str(urows[0].get("username") or uname).strip().lstrip("@")
+
+    if not_found:
+        bad = ", ".join(not_found[:5])
+        raise bear_market.BearMarketError(400, f"Не найдены пользователи: {bad}. Проверь ID или @username.")
+    if not ids:
+        raise bear_market.BearMarketError(400, "Укажи хотя бы одного корректного пользователя")
+    return ids, names
+
+
+class BearMarketRequest(BaseModel):
+    initData: str = ""
+
+
+class BearInvoiceRequest(BaseModel):
+    initData: str = ""
+    offer_id: Optional[str] = None
+    bear_id: Optional[str] = None
+    expected_price_stars: Optional[int] = None
+    custom_caption: Optional[str] = None
+    request_id: Optional[str] = None
+
+
+class BearCompleteRequest(BaseModel):
+    initData: str = ""
+    order_id: str = ""
+    request_id: Optional[str] = None
+
+
+class AdminBearCreateRequest(BaseModel):
+    initData: str = ""
+    bear_id: str = ""
+    price_stars: Any = None
+    users: Any = None
+
+
+class AdminBearUpdateRequest(BaseModel):
+    initData: str = ""
+    offer_id: str = ""
+    bear_id: Optional[str] = None
+    price_stars: Any = None
+    users: Any = None
+
+
+class AdminBearDeleteRequest(BaseModel):
+    initData: str = ""
+    offer_id: str = ""
+
+
+@app.post("/api/bears/market")
+async def bears_market_view(data: BearMarketRequest):
+    """Витрина мишек за звёзды для текущего пользователя."""
+    user = verify_telegram_data(data.initData)
+    if not user:
+        raise HTTPException(status_code=401, detail="Invalid auth data")
+    uid = int(user["id"])
+    check_ban(str(uid))
+    adm = is_admin_id(uid)
+
+    def _read():
+        store = _bear_store()
+        res = bear_market.visible_market_for_user(store, user_id=uid, is_admin=adm)
+        res["stars_enabled"] = bool(STARS_ENABLED and BOT_TOKEN)
+        res["saved_captions"] = _bear_peek_saved_captions_sync(uid)
+        if adm:
+            res["audit"] = bear_market.load_audit(store)[:30]
+        return res
+
+    return await asyncio.to_thread(_read)
+
+
+@app.post("/api/bears/invoice")
+async def bears_create_invoice(data: BearInvoiceRequest):
+    """Создать счёт Telegram Stars для покупки обычного (45 ⭐) или индивидуального мишки."""
+    user = verify_telegram_data(data.initData)
+    if not user:
+        raise HTTPException(status_code=401, detail="Invalid auth data")
+    uid = int(user["id"])
+    check_ban(str(uid))
+
+    if not STARS_ENABLED:
+        raise HTTPException(status_code=400, detail="Оплата звёздами сейчас отключена")
+    if not BOT_TOKEN:
+        raise HTTPException(status_code=503, detail="BOT_TOKEN не задан")
+
+    req_id = (data.request_id or "").strip()
+    idem_key = _idempotency_key(uid, req_id, "bear_inv") if req_id else ""
+    if idem_key:
+        cached = idempotency_lookup(idem_key, memory_only=True)
+        if cached is not None:
+            return cached
+
+    def _mk_order():
+        with _BEAR_STORE_LOCK:
+            return bear_market.create_order_snapshot(
+                _bear_store(),
+                user_id=uid,
+                offer_id=(data.offer_id or "").strip() or None,
+                bear_id=(data.bear_id or "").strip() or None,
+                expected_price_stars=data.expected_price_stars,
+                custom_caption=data.custom_caption or "",
+            )
+
+    try:
+        order = await asyncio.to_thread(_mk_order)
+    except bear_market.BearMarketError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message)
+
+    price_stars = int(order["price_stars"])
+    order_id = str(order["order_id"])
+    title = f"{order['bear_emoji']} {order['bear_title']}"
+    desc = f"Покупка подарка «{order['bear_title']}» за {price_stars} ⭐ в AURA GAME"
+    url = f"https://api.telegram.org/bot{BOT_TOKEN}/createInvoiceLink"
+    payload = {
+        "title": title[:32],
+        "description": desc[:255],
+        "payload": f"bear_order:{order_id}:{uid}",
+        "currency": "XTR",
+        "prices": [{"label": order["bear_title"], "amount": price_stars}],
+    }
+    try:
+        tg_res = await _http_json(url, method="POST", payload=payload, timeout=10)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=503, detail="Не удалось связаться с Telegram для оплаты — попробуй позже") from exc
+    if not isinstance(tg_res, dict) or not tg_res.get("ok") or not tg_res.get("result"):
+        detail = (tg_res or {}).get("description") if isinstance(tg_res, dict) else ""
+        raise HTTPException(status_code=503, detail=detail or f"Не удалось создать счёт на {price_stars} ⭐")
+
+    resp = {
+        "ok": True,
+        "order_id": order_id,
+        "url": str(tg_res["result"]),
+        "price_stars": price_stars,
+        "bear_id": order["bear_id"],
+        "bear_title": order["bear_title"],
+    }
+    if idem_key:
+        idempotency_store(idem_key, uid, "bear_inv", resp, async_db=True)
+    return resp
+
+
+@app.post("/api/bears/complete")
+async def bears_complete_order(data: BearCompleteRequest):
+    """Проверить оплату заказа и выдать купленного мишку в Карман игрока (идемпотентно)."""
+    user = verify_telegram_data(data.initData)
+    if not user:
+        raise HTTPException(status_code=401, detail="Invalid auth data")
+    uid = int(user["id"])
+    uid_str = str(uid)
+    check_ban(uid_str)
+
+    order_id = str(data.order_id or "").strip()
+    if not order_id:
+        raise HTTPException(status_code=400, detail="Не указан номер заказа")
+
+    def _verify_and_deliver():
+        with _fwheel_user_lock(uid):
+            store = _bear_store()
+            order = bear_market.read_order(store, order_id)
+            if not order:
+                raise bear_market.BearMarketError(404, "Заказ не найден")
+            if int(order.get("user_id") or 0) != uid:
+                raise bear_market.BearMarketError(403, "Этот заказ принадлежит другому пользователю")
+
+            status = str(order.get("status") or "pending")
+            if status == "pending":
+                # Подстраховка через getStarTransactions, если вебхук/polling бота ещё не успел.
+                expected_payload = f"bear_order:{order_id}:{uid}"
+                expected_stars = int(order.get("price_stars") or 0)
+                found_tx = None
+                try:
+                    txs = _stars_transactions_sync()
+                    for tx in txs:
+                        src = tx.get("source") or {}
+                        if src.get("type") != "user":
+                            continue
+                        if str(src.get("invoice_payload") or "") != expected_payload:
+                            continue
+                        amt = _safe_int(tx.get("amount"), 0)
+                        if amt >= expected_stars:
+                            found_tx = (str(tx.get("id") or ""), amt)
+                            break
+                except Exception:  # noqa: BLE001
+                    pass
+                if found_tx:
+                    order = bear_market.mark_order_paid(
+                        store,
+                        order_id=order_id,
+                        user_id=uid,
+                        stars_paid=found_tx[1],
+                        charge_id=found_tx[0],
+                    )
+                    status = str(order.get("status") or "paid")
+
+            if status == "pending":
+                return {"ok": False, "pending": True, "order_id": order_id}
+
+            order, newly_delivered = bear_market.mark_order_delivered(store, order_id=order_id, user_id=uid)
+            row = _db_user(uid_str)
+            if row is None:
+                raise bear_market.BearMarketError(404, "Профиль не найден")
+            inv = parse_inventory(row.get("inventory"))
+            if newly_delivered:
+                bear_id = str(order.get("bear_id") or bear_market.STANDARD_BEAR_ID)
+                inv.append(bear_id)
+                if not _db_update_user(uid_str, inventory=json.dumps(inv, ensure_ascii=False)):
+                    # Откатываем статус обратно в paid, чтобы повторная попытка довыдала мишку.
+                    order["status"] = "paid"
+                    order["delivered_at"] = None
+                    bear_market.save_order(store, order)
+                    raise bear_market.BearMarketError(500, "Оплата прошла, но не удалось положить мишку в Карман — попробуй ещё раз")
+                if order.get("custom_caption"):
+                    _bear_push_saved_caption_sync(uid, bear_id, str(order["custom_caption"]))
+
+            return {
+                "ok": True,
+                "pending": False,
+                "newly_delivered": newly_delivered,
+                "order": order,
+                "inventory": inv,
+                "fwheel_claims": fortune_wheel.parse_coin_claims(inv),
+            }
+
+    try:
+        return await asyncio.to_thread(_verify_and_deliver)
+    except bear_market.BearMarketError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message)
+
+
+@app.post("/api/admin/bears/list")
+async def admin_bears_list(data: BearMarketRequest):
+    """Список всех индивидуальных предложений, каталога мишек и журнала действий (только админ)."""
+    user = verify_telegram_data(data.initData)
+    if not user:
+        raise HTTPException(status_code=401, detail="Invalid auth data")
+    uid = int(user["id"])
+    if not is_admin_id(uid):
+        raise HTTPException(status_code=403, detail="Только для администраторов")
+
+    def _read():
+        store = _bear_store()
+        return {
+            "ok": True,
+            "standard_price": bear_market.STANDARD_BEAR_PRICE,
+            "min_price": bear_market.MIN_BEAR_PRICE,
+            "max_price": bear_market.MAX_BEAR_PRICE,
+            "catalog": bear_market.catalog_list(),
+            "offers": bear_market.load_offers(store),
+            "audit": bear_market.load_audit(store)[:50],
+        }
+
+    return await asyncio.to_thread(_read)
+
+
+@app.post("/api/admin/bears/create")
+async def admin_bears_create(data: AdminBearCreateRequest):
+    """Создать индивидуальное предложение мишки (только админ)."""
+    user = verify_telegram_data(data.initData)
+    if not user:
+        raise HTTPException(status_code=401, detail="Invalid auth data")
+    uid = int(user["id"])
+    if not is_admin_id(uid):
+        raise HTTPException(status_code=403, detail="Только для администраторов")
+    adm_uname = str(user.get("username") or "").strip().lstrip("@")
+
+    def _create():
+        with _BEAR_STORE_LOCK:
+            ids, names = _resolve_bear_target_users_sync(data.users)
+            store = _bear_store()
+            offer = bear_market.create_offer(
+                store,
+                admin_id=uid,
+                admin_username=adm_uname,
+                bear_id=data.bear_id,
+                price_stars=data.price_stars,
+                allowed_user_ids=ids,
+                allowed_usernames=names,
+            )
+            return {
+                "ok": True,
+                "offer": offer,
+                "offers": bear_market.load_offers(store),
+                "audit": bear_market.load_audit(store)[:50],
+            }
+
+    try:
+        return await asyncio.to_thread(_create)
+    except bear_market.BearMarketError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message)
+
+
+@app.post("/api/admin/bears/update")
+async def admin_bears_update(data: AdminBearUpdateRequest):
+    """Изменить индивидуальное предложение мишки с записью прежних и новых значений в журнал (только админ)."""
+    user = verify_telegram_data(data.initData)
+    if not user:
+        raise HTTPException(status_code=401, detail="Invalid auth data")
+    uid = int(user["id"])
+    if not is_admin_id(uid):
+        raise HTTPException(status_code=403, detail="Только для администраторов")
+    adm_uname = str(user.get("username") or "").strip().lstrip("@")
+
+    def _update():
+        with _BEAR_STORE_LOCK:
+            ids = None
+            names = None
+            if data.users is not None:
+                ids, names = _resolve_bear_target_users_sync(data.users)
+            store = _bear_store()
+            offer = bear_market.update_offer(
+                store,
+                offer_id=data.offer_id,
+                admin_id=uid,
+                admin_username=adm_uname,
+                bear_id=data.bear_id,
+                price_stars=data.price_stars,
+                allowed_user_ids=ids,
+                allowed_usernames=names,
+            )
+            return {
+                "ok": True,
+                "offer": offer,
+                "offers": bear_market.load_offers(store),
+                "audit": bear_market.load_audit(store)[:50],
+            }
+
+    try:
+        return await asyncio.to_thread(_update)
+    except bear_market.BearMarketError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message)
+
+
+@app.post("/api/admin/bears/delete")
+async def admin_bears_delete(data: AdminBearDeleteRequest):
+    """Удалить индивидуальное предложение мишки с записью в журнал (только админ)."""
+    user = verify_telegram_data(data.initData)
+    if not user:
+        raise HTTPException(status_code=401, detail="Invalid auth data")
+    uid = int(user["id"])
+    if not is_admin_id(uid):
+        raise HTTPException(status_code=403, detail="Только для администраторов")
+    adm_uname = str(user.get("username") or "").strip().lstrip("@")
+
+    def _delete():
+        with _BEAR_STORE_LOCK:
+            store = _bear_store()
+            removed = bear_market.delete_offer(
+                store,
+                offer_id=data.offer_id,
+                admin_id=uid,
+                admin_username=adm_uname,
+            )
+            return {
+                "ok": True,
+                "removed": removed,
+                "offers": bear_market.load_offers(store),
+                "audit": bear_market.load_audit(store)[:50],
+            }
+
+    try:
+        return await asyncio.to_thread(_delete)
+    except bear_market.BearMarketError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message)
 
 
 @app.get("/api/global_top")

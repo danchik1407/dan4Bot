@@ -12,7 +12,7 @@
     <meta http-equiv="Pragma" content="no-cache">
     <meta http-equiv="Expires" content="0">
     <title>AURA GAME</title>
-    <link rel="stylesheet" href="style.css?v=aura-151">
+    <link rel="stylesheet" href="style.css?v=aura-152">
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
 </head>
 <body>
@@ -520,21 +520,113 @@
                     </svg>
                 </div>
                 <div class="shop-hero-copy">
-                    <div class="shop-hero-kicker">AURA GAME · КАПСУЛЫ 24/7</div>
+                    <div class="shop-hero-kicker">AURA GAME · МАРКЕТ 24/7</div>
                     <h2 class="shop-hero-title">Магазин</h2>
-                    <p class="shop-hero-sub">Собирай капсулы — они приносят пассивный доход каждый час</p>
+                    <p class="shop-hero-sub">Подарки за звёзды и капсулы с пассивным доходом</p>
                 </div>
             </div>
-            <div class="shop-qty-bar" id="shop-qty-bar" role="group" aria-label="Количество за клик">
-                <span class="shop-qty-label">Покупка за клик</span>
-                <div class="shop-qty-group">
-                    <button type="button" class="shop-qty-btn active" data-qty="1" onclick="setShopBuyQty(1)">×1</button>
-                    <button type="button" class="shop-qty-btn" data-qty="5" onclick="setShopBuyQty(5)">×5</button>
-                    <button type="button" class="shop-qty-btn" data-qty="10" onclick="setShopBuyQty(10)">×10</button>
+
+            <div class="shop-subtabs" id="shop-subtabs" role="tablist" aria-label="Разделы магазина">
+                <button type="button" class="shop-subtab active" id="shop-subtab-bears"
+                        onclick="switchShopSection('bears')" role="tab" aria-selected="true">
+                    🧸 Мишки за ⭐
+                </button>
+                <button type="button" class="shop-subtab" id="shop-subtab-capsules"
+                        onclick="switchShopSection('capsules')" role="tab" aria-selected="false">
+                    💊 Капсулы
+                </button>
+                <button type="button" class="shop-subtab shop-subtab--admin" id="shop-subtab-admin-bears"
+                        onclick="switchShopSection('admin-bears')" role="tab" aria-selected="false" hidden>
+                    👑 Индивидуальные мишки
+                </button>
+            </div>
+
+            <!-- Раздел «Мишки за ⭐» в стиле окна подарков Telegram -->
+            <div class="shop-section" id="shop-panel-bears">
+                <div id="bear-market-list" class="bear-market-list">
+                    <div class="inv-empty">Загрузка мишек…</div>
                 </div>
             </div>
-            <div class="shop-grid" id="shop-grid"><div class="inv-empty">Загрузка магазина…</div></div>
+
+            <!-- Раздел «Капсулы» -->
+            <div class="shop-section" id="shop-panel-capsules" hidden>
+                <div class="shop-qty-bar" id="shop-qty-bar" role="group" aria-label="Количество за клик">
+                    <span class="shop-qty-label">Покупка за клик</span>
+                    <div class="shop-qty-group">
+                        <button type="button" class="shop-qty-btn active" data-qty="1" onclick="setShopBuyQty(1)">×1</button>
+                        <button type="button" class="shop-qty-btn" data-qty="5" onclick="setShopBuyQty(5)">×5</button>
+                        <button type="button" class="shop-qty-btn" data-qty="10" onclick="setShopBuyQty(10)">×10</button>
+                    </div>
+                </div>
+                <div class="shop-grid" id="shop-grid"><div class="inv-empty">Загрузка магазина…</div></div>
+            </div>
+
+            <!-- Раздел администратора «Индивидуальные мишки» -->
+            <div class="shop-section" id="shop-panel-admin-bears" hidden>
+                <div class="admin-bears-head">
+                    <div>
+                        <h3 class="admin-bears-title">👑 Индивидуальные мишки</h3>
+                        <p class="admin-bears-sub">Персональные цены и доступ. Обычный Мишка-Ангел всегда 45 ⭐.</p>
+                    </div>
+                    <button type="button" class="admin-bears-add-btn" id="admin-bears-add-btn"
+                            onclick="openAdminBearForm()">＋ Добавить мишку</button>
+                </div>
+
+                <form class="admin-bear-form" id="admin-bear-form" hidden onsubmit="submitAdminBearForm(event)">
+                    <div class="admin-bear-form-title" id="admin-bear-form-title">Новое индивидуальное предложение</div>
+                    <input type="hidden" id="admin-bear-edit-id" value="">
+
+                    <label class="admin-bear-field-label">1. Выбери мишку</label>
+                    <div class="admin-bear-picker" id="admin-bear-picker"></div>
+
+                    <label class="admin-bear-field-label" for="admin-bear-price">2. Цена в звёздах (⭐)</label>
+                    <input type="number" id="admin-bear-price" class="admin-bear-input"
+                           min="1" max="100000" step="1" inputmode="numeric" placeholder="Например: 35">
+
+                    <label class="admin-bear-field-label" for="admin-bear-users">3. Пользователи (ID или @username через запятую)</label>
+                    <textarea id="admin-bear-users" class="admin-bear-textarea" rows="2"
+                              placeholder="Например: @max_collector, 5184813347"></textarea>
+
+                    <div class="admin-bear-form-error" id="admin-bear-form-error" hidden></div>
+
+                    <div class="admin-bear-form-actions">
+                        <button type="submit" class="admin-bear-submit-btn" id="admin-bear-submit-btn">Создать</button>
+                        <button type="button" class="admin-bear-cancel-btn" onclick="cancelAdminBearForm()">Отмена</button>
+                    </div>
+                </form>
+
+                <div class="admin-bears-block-label">Активные предложения</div>
+                <div class="admin-bears-offers" id="admin-bears-offers">
+                    <div class="inv-empty">Индивидуальных предложений пока нет</div>
+                </div>
+
+                <div class="admin-bears-block-label">Журнал действий</div>
+                <div class="admin-bears-audit" id="admin-bears-audit">
+                    <div class="inv-empty">Журнал пока пуст</div>
+                </div>
+            </div>
         </section>
+
+        <!-- Модалка подтверждения покупки мишки за звёзды -->
+        <div class="gift-wd-modal" id="bear-confirm-modal" aria-hidden="true"
+             onclick="if (event.target === this && !bearBuyBusy) closeBearConfirmModal()">
+            <div class="gift-wd-card tg-confirm-card">
+                <div class="gift-wd-art" id="bear-confirm-art"></div>
+                <h3 class="gift-wd-title" id="bear-confirm-title">Мишка-Ангел</h3>
+                <div class="gift-wd-badge bear-confirm-price-badge" id="bear-confirm-price">★ 45</div>
+                <p class="gift-wd-desc" id="bear-confirm-desc">
+                    С твоего баланса Telegram Stars спишется ровно <b>45 ⭐</b>.
+                    После оплаты мишка сразу появится в Кармане — нажми «Вывести», чтобы отправить его в профиль.
+                </p>
+                <div class="bear-confirm-caption-preview" id="bear-confirm-caption-preview" hidden></div>
+                <div class="gift-wd-actions">
+                    <button type="button" class="tg-gift-pay-btn" id="bear-confirm-submit" onclick="confirmBearPurchase()">
+                        Оплатить за ★ 45
+                    </button>
+                    <button type="button" class="gift-wd-cancel" onclick="closeBearConfirmModal()">Отмена</button>
+                </div>
+            </div>
+        </div>
 
         <!-- Задача 72/149: вкладка «Карман» — современный экран имущества -->
         <section id="tab-pocket" class="tab">
@@ -612,6 +704,11 @@
                     После создания заявки подарок зарезервируется и заявка уйдёт администраторам.
                     Если заявку отклонят — подарок сразу вернётся в Карман.
                 </p>
+                <div class="gift-wd-caption-wrap" id="gift-wd-caption-wrap" hidden>
+                    <label class="gift-wd-caption-label" for="gift-wd-caption-input">Приписка к подарку (необязательно)</label>
+                    <input type="text" id="gift-wd-caption-input" class="tg-gift-msg-input"
+                           maxlength="120" placeholder="Ваше сообщение (необязательно)">
+                </div>
                 <div class="gift-wd-stock" id="gift-wd-stock"></div>
                 <div class="gift-wd-actions">
                     <button type="button" class="gift-wd-submit" id="gift-wd-submit" onclick="confirmGiftWithdraw()">
@@ -1661,6 +1758,6 @@
          маленькой кнопкой ⚙️ рядом с ником в шапке (см. #admin-gear). -->
     </nav>
 
-    <script src="app.js?v=aura-151" defer></script>
+    <script src="app.js?v=aura-152" defer></script>
 </body>
 </html>

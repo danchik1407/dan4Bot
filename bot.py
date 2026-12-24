@@ -78,6 +78,7 @@ from love import _coins_fmt, _coin_rows as coin_rows, \
 import player_stats
 import game_flags
 import fortune_wheel
+import bear_market
 from db_schema import audit as db_schema_audit, format_report as db_schema_report
 from shop_catalog import (
     PASSIVE_INCOME_RATES as PASSIVE_INCOME_RATES_SHARED,
@@ -5621,6 +5622,41 @@ async def on_successful_payment(message: Message):
                         stars_paid, uid, order_id)
         return
 
+    if raw_payload.startswith("bear_order:"):
+        parts = raw_payload.split(":")
+        order_id = parts[1].strip() if len(parts) >= 2 else ""
+        actor = message_actor(message)
+        uid = (int(parts[2]) if len(parts) >= 3 and parts[2].isdigit()
+               else getattr(actor, "id", None))
+        stars_paid = int(payment.total_amount or 0)
+        if uid is not None and order_id and stars_paid >= 1:
+            def _mark_bear_paid():
+                store = bear_market.KVStore(_setting_get_sync, _setting_set_sync)
+                return bear_market.mark_order_paid(
+                    store,
+                    order_id=order_id,
+                    user_id=int(uid),
+                    stars_paid=stars_paid,
+                    charge_id=str(payment.telegram_payment_charge_id or ""),
+                )
+            try:
+                order = await asyncio.to_thread(_mark_bear_paid)
+                logger.info("🧸 Оплачен мишка %s за %s ⭐ (uid=%s, order=%s)",
+                            order.get("bear_id"), stars_paid, uid, order_id)
+                try:
+                    await message.answer(
+                        f"✅ <b>Оплата {stars_paid} ⭐ получена!</b>\n"
+                        f"Подарок <b>{order.get('bear_emoji', '🧸')} {safe_text(str(order.get('bear_title') or 'Мишка'))}</b> "
+                        f"добавлен в твой <b>Карман</b> в мини-приложении.\n"
+                        f"Открой Карман и нажми «Вывести», чтобы отправить подарок в профиль Telegram.",
+                        parse_mode="HTML",
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+            except Exception as exc:  # noqa: BLE001
+                logger.error("🧸 Не удалось отметить оплату заказа %s (uid=%s): %s", order_id, uid, exc)
+        return
+
     payload = raw_payload.split(":")
     coins = STARS_PACKAGES.get(payload[1], 0) if len(payload) >= 2 else 0
     # Если id незнакомый (новый прайс без обновления бота) — считаем по количеству
@@ -7394,12 +7430,15 @@ def _bot_star_balance_sync() -> int | None:
 
 
 def _find_telegram_gift_id_sync(item_id: str) -> tuple[str | None, str]:
-    """Найти актуальный Telegram gift_id для Мишки (🧸 15⭐) или Сердца (❤️ 15⭐) через getAvailableGifts."""
+    """Найти актуальный Telegram gift_id для Мишки (15⭐), Мишки-Ангела (50⭐) или Сердца (15⭐)."""
     ok, res = _bot_tg_call_sync("getAvailableGifts", timeout=12.0)
     if not ok or not isinstance(res, dict):
         return None, f"getAvailableGifts: {res}"
     gifts = res.get("gifts") or []
-    wanted_emojis = ("🧸", "🐻") if item_id == "wheel_bear" else ("❤️", "❤", "♥", "💝")
+    is_angel = item_id == "angel_bear"
+    is_bear = item_id in ("wheel_bear", "angel_bear")
+    wanted_emojis = ("🧸", "🐻", "😇") if is_angel else (("🧸", "🐻") if is_bear else ("❤️", "❤", "♥", "💝"))
+    target_stars = 50 if is_angel else 15
 
     def _norm(s: str) -> str:
         return (s or "").replace("\ufe0f", "").strip()
@@ -7413,9 +7452,14 @@ def _find_telegram_gift_id_sync(item_id: str) -> tuple[str | None, str]:
             continue
         stars = int(g.get("star_count") or 0)
         is_limited = g.get("total_count") is not None
-        matches.append((0 if (not is_limited and stars == 15) else (1 if not is_limited else 2), stars, str(g.get("id") or "")))
+        if is_angel:
+            # Для Мишки-Ангела приоритет: подарок с ценой ровно 50⭐ (лимитированный или обычный).
+            rank = 0 if stars == 50 else (1 if abs(stars - 50) <= 10 else 2)
+        else:
+            rank = 0 if (not is_limited and stars == target_stars) else (1 if not is_limited else 2)
+        matches.append((rank, abs(stars - target_stars), str(g.get("id") or "")))
     if not matches:
-        return None, "Подходящий подарок (🧸/❤️) не найден в списке Telegram"
+        return None, "Подходящий подарок не найден в списке Telegram"
     matches.sort(key=lambda item: (item[0], item[1]))
     gid = matches[0][2]
     return (gid, "") if gid else (None, "Пустой gift_id")
@@ -7660,6 +7704,18 @@ async def cb_gift_withdraw_action(callback: CallbackQuery):
                 rec["orig_html"] = base_html
                 await asyncio.to_thread(_gift_wd_save_sync, req_id, rec)
             target_chat = chat_id or int(actor.id)
+            user_caption = str(rec.get("user_caption") or "").strip()
+            if user_caption:
+                rec["draft_text"] = user_caption
+                await asyncio.to_thread(_gift_wd_save_sync, req_id, rec)
+                await bot.send_message(
+                    target_chat,
+                    _gift_wd_confirm_text(rec, user_caption),
+                    parse_mode="HTML",
+                    reply_to_message_id=callback.message.message_id if callback.message else None,
+                    reply_markup=_gift_wd_confirm_kb(req_id),
+                )
+                return await callback.answer("💬 Игрок указал свою приписку — подтверди отправку", show_alert=False)
             prompt_msg = await bot.send_message(
                 target_chat,
                 _gift_wd_caption_prompt_text(rec),

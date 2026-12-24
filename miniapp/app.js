@@ -160,6 +160,7 @@ const INV_IMAGE_FALLBACK = {
     diamond: 'inv_diamond.png',
     galactic: 'inv_galactic.png',
     wheel_bear: 'prize_bear.png',
+    angel_bear: 'angel_bear.png',
     wheel_heart: 'prize_heart.png',
 };
 
@@ -718,17 +719,29 @@ let fwheelClaims = [];
 const fwheelClaimBusy = new Set();
 
 const FWHEEL_GIFT_CATALOG = {
+    angel_bear: {
+        name: 'Мишка-Ангел',
+        shortName: 'Мишка-Ангел',
+        emoji: '🧸',
+        inventoryImage: 'angel_bear.png',
+        stars: 50,
+        allowUserCaption: true,
+    },
     wheel_bear: {
         name: 'Мишка',
         shortName: 'Мишка',
         emoji: '🐻',
         inventoryImage: 'prize_bear.png',
+        stars: 15,
+        allowUserCaption: true,
     },
     wheel_heart: {
         name: 'Сердце',
         shortName: 'Сердце',
         emoji: '❤️',
         inventoryImage: 'prize_heart.png',
+        stars: 15,
+        allowUserCaption: false,
     },
 };
 
@@ -797,7 +810,8 @@ let giftWithdrawBusy = false;
 
 function profileGiftWithdraw(itemId) {
     const id = String(itemId || '').trim();
-    if (id !== 'wheel_bear' && id !== 'wheel_heart') return;
+    const meta = FWHEEL_GIFT_CATALOG[id];
+    if (!meta) return;
     if (tg && tg.HapticFeedback) {
         try { tg.HapticFeedback.impactOccurred('light'); } catch (e) {}
     }
@@ -810,15 +824,24 @@ function profileGiftWithdraw(itemId) {
     const modal = document.getElementById('gift-withdraw-modal');
     const art = document.getElementById('gift-wd-art');
     const title = document.getElementById('gift-wd-title');
+    const badge = document.getElementById('gift-wd-badge');
     const stock = document.getElementById('gift-wd-stock');
+    const captionWrap = document.getElementById('gift-wd-caption-wrap');
+    const captionInput = document.getElementById('gift-wd-caption-input');
     const btn = document.getElementById('gift-wd-submit');
     if (art) {
-        const src = miniappAsset(isHeart ? 'prize_heart.png' : 'prize_bear.png');
+        const src = miniappAsset(meta.inventoryImage);
         const cls = isHeart ? 'tg-heart-anim' : 'tg-bear-anim';
         art.innerHTML = `<img class="${cls}" src="${src}" alt="">`;
     }
-    if (title) title.textContent = isHeart ? 'Вывод: ❤️ Сердце' : 'Вывод: 🧸 Мишка';
+    if (title) title.textContent = `Вывод: ${meta.emoji} ${meta.name}`;
+    if (badge) badge.textContent = `${meta.stars || 15} ⭐ · в профиль Telegram`;
     if (stock) stock.textContent = `В наличии в Кармане: ×${formatCoins(owned)}`;
+    if (captionWrap) captionWrap.hidden = !meta.allowUserCaption;
+    if (captionInput) {
+        const saved = (bearMarketState && bearMarketState.savedCaptions && bearMarketState.savedCaptions[id]) || '';
+        captionInput.value = meta.allowUserCaption ? saved : '';
+    }
     if (btn) {
         btn.disabled = false;
         btn.textContent = '📨 Создать заявку';
@@ -842,6 +865,11 @@ function closeGiftWithdrawModal() {
 async function confirmGiftWithdraw() {
     if (giftWithdrawBusy || !giftWithdrawItemId) return;
     const itemId = giftWithdrawItemId;
+    const meta = FWHEEL_GIFT_CATALOG[itemId] || {};
+    const captionInput = document.getElementById('gift-wd-caption-input');
+    const customCaption = (meta.allowUserCaption && captionInput)
+        ? String(captionInput.value || '').trim().slice(0, 120)
+        : '';
     giftWithdrawBusy = true;
     const btn = document.getElementById('gift-wd-submit');
     if (btn) {
@@ -851,6 +879,7 @@ async function confirmGiftWithdraw() {
     try {
         const data = await apiPost('/api/gift/withdraw_request', {
             item_id: itemId,
+            custom_caption: customCaption || null,
             request_id: requestId(),
         }, { fallback: 'Не удалось создать заявку на вывод' });
         if (data && data.ok) {
@@ -1047,8 +1076,8 @@ function inventoryGridHtml() {
     if (!owned.length) return `<div class="inv-empty">📦 Инвентарь пуст — купи капсулы в Магазине или покрути Колесо!</div>`;
     return owned.map(([itemId, item]) => {
         const art = inventoryImageFor(itemId, item);
-        const isGiftAnim = itemId === 'wheel_bear' || itemId === 'wheel_heart';
-        const imgCls = itemId === 'wheel_bear' ? ' class="tg-bear-anim"' : (itemId === 'wheel_heart' ? ' class="tg-heart-anim"' : '');
+        const isGiftAnim = itemId === 'wheel_bear' || itemId === 'angel_bear' || itemId === 'wheel_heart';
+        const imgCls = (itemId === 'wheel_bear' || itemId === 'angel_bear') ? ' class="tg-bear-anim"' : (itemId === 'wheel_heart' ? ' class="tg-heart-anim"' : '');
         const artHtml = art
             ? `<div class="inv-art${isGiftAnim ? ' is-tg-gift' : ''}"><img${imgCls} src="${art}" alt="${escapeHtml(item.name)}" loading="lazy"></div>`
             : `<div class="inv-emoji">${item.emoji || '💊'}</div>`;
@@ -1763,6 +1792,10 @@ let fwheelCooldownEnabled = true;
 let fwheelCooldownBusy = false;
 
 function renderFwheelCooldownCard(data) {
+    const bearsAdminTab = document.getElementById('shop-subtab-admin-bears');
+    if (bearsAdminTab) bearsAdminTab.hidden = !isAdmin;
+    const bearsAdminCard = document.getElementById('admin-bears-card');
+    if (bearsAdminCard) bearsAdminCard.hidden = !isAdmin;
     const card = document.getElementById('admin-fwheelcd-card');
     if (!card) return;
     if (!isAdmin) { card.hidden = true; return; }
@@ -2087,8 +2120,11 @@ function switchTab(tabId, element) {
     if (tabId === 'shop') {
         // Задача 43: витрина рисуется мгновенно (кэш), обновление — фоном.
         // Раньше каждый вход на вкладку показывал «Загрузка магазина…».
+        const admTab = document.getElementById('shop-subtab-admin-bears');
+        if (admTab) admTab.hidden = !isAdmin;
         renderShop();
         loadShopItems();
+        loadBearMarket();
     }
     if (tabId === 'pocket') {
         // Задача 72: карман рисуем из уже полученных данных и обновляем фоном.
@@ -12410,4 +12446,584 @@ document.addEventListener('visibilitychange', () => {
         boot();
     }
 })();
+
+// ==================== МАГАЗИН МИШЕК ЗА ЗВЁЗДЫ + АДМИН-РАЗДЕЛ «ИНДИВИДУАЛЬНЫЕ МИШКИ» ====================
+let bearShopSection = 'bears';
+let bearMarketState = {
+    standard: {
+        kind: 'standard',
+        offer_id: null,
+        bear_id: 'angel_bear',
+        title: 'Мишка-Ангел',
+        emoji: '🧸',
+        image: 'angel_bear.png',
+        description: 'Коллекционный мишка-ангел со звездой и крыльями. Можно добавить в профиль или обменять на звёзды.',
+        price_stars: 45,
+        can_buy: true,
+    },
+    customOffers: [],
+    catalog: [
+        { id: 'angel_bear', title: 'Мишка-Ангел', emoji: '🧸', image: 'angel_bear.png', stars_default: 45 },
+        { id: 'wheel_bear', title: 'Плюшевый Мишка', emoji: '🧸', image: 'prize_bear.png', stars_default: 15 },
+    ],
+    audit: [],
+    starsEnabled: true,
+    savedCaptions: {},
+};
+let bearPendingPurchase = null;
+let bearBuyBusy = false;
+let adminBearSelectedId = 'angel_bear';
+let adminBearFormBusy = false;
+
+function switchShopSection(section) {
+    const next = (section === 'admin-bears' && !isAdmin) ? 'bears' : (section || 'bears');
+    bearShopSection = next;
+    const map = [
+        ['bears', 'shop-subtab-bears', 'shop-panel-bears'],
+        ['capsules', 'shop-subtab-capsules', 'shop-panel-capsules'],
+        ['admin-bears', 'shop-subtab-admin-bears', 'shop-panel-admin-bears'],
+    ];
+    map.forEach(([key, tabId, panelId]) => {
+        const tab = document.getElementById(tabId);
+        const panel = document.getElementById(panelId);
+        const active = key === next;
+        if (tab) {
+            tab.classList.toggle('active', active);
+            tab.setAttribute('aria-selected', active ? 'true' : 'false');
+        }
+        if (panel) panel.hidden = !active;
+    });
+    if (next === 'bears') {
+        renderBearMarket();
+        loadBearMarket();
+    } else if (next === 'capsules') {
+        renderShop();
+    } else if (next === 'admin-bears' && isAdmin) {
+        renderAdminBears();
+        loadAdminBears();
+    }
+}
+
+function openAdminBearsFromPanel() {
+    if (!isAdmin) return;
+    const shopNav = document.querySelector('.nav-item[data-tab="shop"]') || document.querySelectorAll('.nav-item')[3];
+    switchTab('shop', shopNav);
+    switchShopSection('admin-bears');
+}
+
+async function loadBearMarket() {
+    try {
+        const data = await apiPost('/api/bears/market', {}, { silent: true });
+        if (!data) return;
+        if (data.standard) bearMarketState.standard = data.standard;
+        if (Array.isArray(data.custom_offers)) bearMarketState.customOffers = data.custom_offers;
+        if (Array.isArray(data.catalog) && data.catalog.length) bearMarketState.catalog = data.catalog;
+        if (Array.isArray(data.audit)) bearMarketState.audit = data.audit;
+        if (typeof data.stars_enabled === 'boolean') bearMarketState.starsEnabled = data.stars_enabled;
+        if (data.saved_captions && typeof data.saved_captions === 'object') {
+            bearMarketState.savedCaptions = data.saved_captions;
+        }
+        const admTab = document.getElementById('shop-subtab-admin-bears');
+        if (admTab) admTab.hidden = !isAdmin;
+        const admCount = document.getElementById('admin-bears-count');
+        if (admCount) admCount.textContent = `${bearMarketState.customOffers.length} предл.`;
+        renderBearMarket();
+        if (isAdmin && bearShopSection === 'admin-bears') renderAdminBears();
+    } catch (e) {
+        renderBearMarket();
+    }
+}
+
+function _bearCardHtml(item, idx) {
+    const isCustom = item.kind === 'custom';
+    const price = Number(item.price_stars || 45);
+    const imgSrc = miniappAsset(item.image || 'angel_bear.png');
+    const key = isCustom ? `custom_${item.offer_id}` : 'standard';
+    const safeKey = escapeHtml(key);
+    const title = escapeHtml(item.title || 'Мишка-Ангел');
+    const desc = escapeHtml(item.description || 'Можно добавить в профиль Telegram или обменять на звёзды.');
+    const canBuy = item.can_buy !== false;
+    const isPreview = Boolean(item.is_admin_preview);
+
+    let badgeHtml = `<div class="tg-gift-top-pill">Подарок за ★ ${formatCoins(price)}</div>`;
+    if (isCustom) {
+        badgeHtml = `<div class="tg-gift-top-pill is-personal">✨ Персональное предложение · ★ ${formatCoins(price)}</div>`;
+    }
+
+    let targetsHtml = '';
+    if (isCustom && isAdmin && Array.isArray(item.allowed_user_ids)) {
+        const names = item.allowed_usernames || {};
+        const list = item.allowed_user_ids.map(u => {
+            const un = names[String(u)];
+            return un ? `@${escapeHtml(un)}` : `ID ${escapeHtml(String(u))}`;
+        }).join(', ');
+        targetsHtml = `<div class="tg-gift-admin-targets">👁 Доступно: ${list}</div>`;
+    }
+
+    const captionInputHtml = canBuy ? `
+        <div class="tg-gift-msg-wrap">
+            <input type="text" class="tg-gift-msg-input" id="bear-caption-${safeKey}"
+                   maxlength="120" placeholder="Ваше сообщение (необязательно)">
+        </div>` : '';
+
+    const btnHtml = canBuy
+        ? `<button type="button" class="tg-gift-pay-btn"
+                   onclick="openBearConfirmModal('${isCustom ? 'custom' : 'standard'}', '${escapeHtml(item.offer_id || '')}')">
+               Купить подарок за <span class="tg-star-glyph">★</span> ${formatCoins(price)}
+           </button>`
+        : `<div class="tg-gift-preview-note">Режим просмотра админа — купить может только выбранный пользователь</div>`;
+
+    return `
+        <div class="tg-gift-sheet${isCustom ? ' is-custom' : ''}" data-bear-card="${safeKey}">
+            ${badgeHtml}
+            <div class="tg-gift-window">
+                <div class="tg-gift-art-wrap">
+                    <div class="tg-gift-halo" aria-hidden="true"></div>
+                    <img class="tg-gift-img tg-bear-anim" src="${imgSrc}" alt="${title}">
+                </div>
+                <div class="tg-gift-title">${title}</div>
+                <div class="tg-gift-sub">${desc}</div>
+                <div class="tg-gift-pill-tag">В Карман → Вывод с вашей припиской</div>
+                ${targetsHtml}
+            </div>
+            ${captionInputHtml}
+            ${btnHtml}
+        </div>
+    `;
+}
+
+function renderBearMarket() {
+    const list = document.getElementById('bear-market-list');
+    if (!list) return;
+    const cards = [];
+    if (bearMarketState.standard) {
+        cards.push(_bearCardHtml(bearMarketState.standard, 0));
+    }
+    (bearMarketState.customOffers || []).forEach((o, i) => {
+        cards.push(_bearCardHtml(o, i + 1));
+    });
+    list.innerHTML = cards.length ? cards.join('') : '<div class="inv-empty">Подарков пока нет</div>';
+}
+
+function openBearConfirmModal(kind, offerId) {
+    if (bearBuyBusy) return;
+    let item = null;
+    if (kind === 'custom' && offerId) {
+        item = (bearMarketState.customOffers || []).find(o => String(o.offer_id) === String(offerId));
+    } else {
+        item = bearMarketState.standard;
+    }
+    if (!item) {
+        return tg.showAlert('Предложение больше недоступно — обнови страницу.');
+    }
+    if (item.can_buy === false) {
+        return tg.showAlert('Это предложение доступно для покупки только выбранному пользователю.');
+    }
+    if (!bearMarketState.starsEnabled) {
+        return tg.showAlert('Оплата звёздами сейчас временно недоступна.');
+    }
+    const key = kind === 'custom' ? `custom_${item.offer_id}` : 'standard';
+    const inp = document.getElementById(`bear-caption-${key}`);
+    const caption = inp ? String(inp.value || '').trim().slice(0, 120) : '';
+    const price = Number(item.price_stars || 45);
+
+    bearPendingPurchase = {
+        kind,
+        offer_id: kind === 'custom' ? String(item.offer_id) : null,
+        bear_id: String(item.bear_id || 'angel_bear'),
+        title: String(item.title || 'Мишка-Ангел'),
+        image: String(item.image || 'angel_bear.png'),
+        price_stars: price,
+        custom_caption: caption,
+    };
+
+    const modal = document.getElementById('bear-confirm-modal');
+    const art = document.getElementById('bear-confirm-art');
+    const titleEl = document.getElementById('bear-confirm-title');
+    const priceEl = document.getElementById('bear-confirm-price');
+    const descEl = document.getElementById('bear-confirm-desc');
+    const capEl = document.getElementById('bear-confirm-caption-preview');
+    const btn = document.getElementById('bear-confirm-submit');
+
+    if (art) art.innerHTML = `<img class="tg-bear-anim" src="${miniappAsset(bearPendingPurchase.image)}" alt="">`;
+    if (titleEl) titleEl.textContent = bearPendingPurchase.title;
+    if (priceEl) priceEl.textContent = `Итоговая цена: ★ ${formatCoins(price)}`;
+    if (descEl) {
+        descEl.innerHTML = `С твоего баланса Telegram Stars спишется ровно <b>${formatCoins(price)} ⭐</b>.<br>После оплаты мишка сразу появится в Кармане — нажми «Вывести», чтобы отправить его в профиль.`;
+    }
+    if (capEl) {
+        if (caption) {
+            capEl.hidden = false;
+            capEl.innerHTML = `<span class="bear-cap-lbl">Твоя приписка:</span> «${escapeHtml(caption)}»`;
+        } else {
+            capEl.hidden = true;
+            capEl.textContent = '';
+        }
+    }
+    if (btn) {
+        btn.disabled = false;
+        btn.innerHTML = `Оплатить за <span class="tg-star-glyph">★</span> ${formatCoins(price)}`;
+    }
+    if (modal) {
+        modal.classList.add('show');
+        modal.setAttribute('aria-hidden', 'false');
+    }
+}
+
+function closeBearConfirmModal() {
+    if (bearBuyBusy) return;
+    const modal = document.getElementById('bear-confirm-modal');
+    if (modal) {
+        modal.classList.remove('show');
+        modal.setAttribute('aria-hidden', 'true');
+    }
+    bearPendingPurchase = null;
+}
+
+async function _completeBearOrderWithRetry(orderId) {
+    for (let attempt = 0; attempt < 5; attempt++) {
+        const res = await apiPost('/api/bears/complete', {
+            order_id: orderId,
+            request_id: requestId(),
+        }, { fallback: 'Не удалось выдать мишку после оплаты' });
+        if (res && res.ok) return res;
+        if (res && res.pending && attempt < 4) {
+            await new Promise(r => setTimeout(r, 900));
+            continue;
+        }
+        return res;
+    }
+    return null;
+}
+
+async function confirmBearPurchase() {
+    if (bearBuyBusy || !bearPendingPurchase) return;
+    const req = Object.assign({}, bearPendingPurchase);
+    bearBuyBusy = true;
+    const btn = document.getElementById('bear-confirm-submit');
+    if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'Создаём счёт…';
+    }
+    try {
+        const inv = await apiPost('/api/bears/invoice', {
+            offer_id: req.offer_id,
+            bear_id: req.bear_id,
+            expected_price_stars: req.price_stars,
+            custom_caption: req.custom_caption || '',
+            request_id: requestId(),
+        }, { fallback: 'Не удалось создать счёт на оплату звёздами' });
+
+        if (!inv || !inv.ok || !inv.url) {
+            throw new Error((inv && inv.detail) || 'Не удалось создать счёт на оплату звёздами');
+        }
+        if (!tg || typeof tg.openInvoice !== 'function') {
+            throw new Error('Оплата звёздами доступна только внутри Telegram.');
+        }
+
+        if (btn) btn.textContent = 'Ожидаем оплату…';
+        const status = await new Promise(resolve => {
+            try {
+                tg.openInvoice(inv.url, st => resolve(String(st || 'cancelled')));
+            } catch (e) {
+                resolve('failed');
+            }
+        });
+
+        if (status !== 'paid') {
+            if (status === 'failed') {
+                tg.showAlert('Не удалось выполнить оплату звёздами. Звёзды не списаны.');
+            }
+            return;
+        }
+
+        if (btn) btn.textContent = 'Добавляем в Карман…';
+        const done = await _completeBearOrderWithRetry(inv.order_id);
+        if (!done || !done.ok) {
+            tg.showAlert('Оплата получена! Если мишка ещё не появился в Кармане — обнови страницу через пару секунд.');
+            return;
+        }
+        if (Array.isArray(done.inventory)) {
+            inventory = done.inventory;
+            syncFwheelClaims(done.fwheel_claims, inventory);
+            updateUI();
+        }
+        if (req.custom_caption) {
+            bearMarketState.savedCaptions[req.bear_id] = req.custom_caption;
+        }
+        playSound('win');
+        if (tg && tg.HapticFeedback) {
+            try { tg.HapticFeedback.notificationOccurred('success'); } catch (e) {}
+        }
+        bearBuyBusy = false;
+        closeBearConfirmModal();
+        tg.showAlert(`🎉 ${req.title} куплен за ${req.price_stars} ⭐ и уже в твоём Кармане! Открой Карман и нажми «Вывести», чтобы получить подарок в профиль.`);
+        const pocketNav = document.querySelector('.nav-item[data-tab="pocket"]') || document.querySelectorAll('.nav-item')[4];
+        switchTab('pocket', pocketNav);
+    } catch (e) {
+        const msg = (e && e.message) ? e.message : 'Не удалось завершить покупку';
+        tg.showAlert(msg);
+        loadBearMarket();
+    } finally {
+        bearBuyBusy = false;
+        if (btn && bearPendingPurchase) {
+            btn.disabled = false;
+            btn.innerHTML = `Оплатить за <span class="tg-star-glyph">★</span> ${formatCoins(bearPendingPurchase.price_stars)}`;
+        }
+    }
+}
+
+// ---------- Раздел администратора «Индивидуальные мишки» ----------
+async function loadAdminBears() {
+    if (!isAdmin) return;
+    try {
+        const data = await apiPost('/api/admin/bears/list', {}, { silent: true });
+        if (!data || !data.ok) return;
+        if (Array.isArray(data.catalog) && data.catalog.length) bearMarketState.catalog = data.catalog;
+        if (Array.isArray(data.offers)) bearMarketState.adminOffers = data.offers;
+        if (Array.isArray(data.audit)) bearMarketState.audit = data.audit;
+        const admCount = document.getElementById('admin-bears-count');
+        if (admCount) admCount.textContent = `${(data.offers || []).length} предл.`;
+        renderAdminBears();
+    } catch (e) {
+        renderAdminBears();
+    }
+}
+
+function renderAdminBearPicker() {
+    const picker = document.getElementById('admin-bear-picker');
+    if (!picker) return;
+    const cat = bearMarketState.catalog || [];
+    picker.innerHTML = cat.map(b => {
+        const active = b.id === adminBearSelectedId;
+        return `
+            <button type="button" class="admin-bear-choice${active ? ' active' : ''}"
+                    onclick="selectAdminBearChoice('${escapeHtml(b.id)}')">
+                <img src="${miniappAsset(b.image)}" alt="${escapeHtml(b.title)}">
+                <span>${escapeHtml(b.title)}</span>
+            </button>
+        `;
+    }).join('');
+}
+
+function selectAdminBearChoice(bearId) {
+    adminBearSelectedId = String(bearId || 'angel_bear');
+    renderAdminBearPicker();
+}
+
+function openAdminBearForm(editOfferId) {
+    const form = document.getElementById('admin-bear-form');
+    const titleEl = document.getElementById('admin-bear-form-title');
+    const editIdEl = document.getElementById('admin-bear-edit-id');
+    const priceEl = document.getElementById('admin-bear-price');
+    const usersEl = document.getElementById('admin-bear-users');
+    const errEl = document.getElementById('admin-bear-form-error');
+    const submitBtn = document.getElementById('admin-bear-submit-btn');
+    if (!form) return;
+
+    if (errEl) { errEl.hidden = true; errEl.textContent = ''; }
+
+    if (editOfferId) {
+        const list = bearMarketState.adminOffers || [];
+        const offer = list.find(o => String(o.id) === String(editOfferId));
+        if (!offer) return;
+        adminBearSelectedId = String(offer.bear_id || 'angel_bear');
+        if (titleEl) titleEl.textContent = 'Редактировать предложение';
+        if (editIdEl) editIdEl.value = String(offer.id);
+        if (priceEl) priceEl.value = String(offer.price_stars || '');
+        if (usersEl) {
+            const names = offer.allowed_usernames || {};
+            const str = (offer.allowed_user_ids || []).map(u => names[String(u)] ? `@${names[String(u)]}` : String(u)).join(', ');
+            usersEl.value = str;
+        }
+        if (submitBtn) submitBtn.textContent = 'Сохранить';
+    } else {
+        adminBearSelectedId = 'angel_bear';
+        if (titleEl) titleEl.textContent = 'Новое индивидуальное предложение';
+        if (editIdEl) editIdEl.value = '';
+        if (priceEl) priceEl.value = '';
+        if (usersEl) usersEl.value = '';
+        if (submitBtn) submitBtn.textContent = 'Создать';
+    }
+    renderAdminBearPicker();
+    form.hidden = false;
+    form.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+function cancelAdminBearForm() {
+    const form = document.getElementById('admin-bear-form');
+    const errEl = document.getElementById('admin-bear-form-error');
+    if (errEl) { errEl.hidden = true; errEl.textContent = ''; }
+    if (form) form.hidden = true;
+}
+
+function _showAdminBearError(msg) {
+    const errEl = document.getElementById('admin-bear-form-error');
+    if (errEl) {
+        errEl.textContent = msg;
+        errEl.hidden = false;
+    } else {
+        tg.showAlert(msg);
+    }
+}
+
+async function submitAdminBearForm(ev) {
+    if (ev && ev.preventDefault) ev.preventDefault();
+    if (adminBearFormBusy || !isAdmin) return;
+    const editId = String((document.getElementById('admin-bear-edit-id') || {}).value || '').trim();
+    const rawPrice = String((document.getElementById('admin-bear-price') || {}).value || '').trim();
+    const rawUsers = String((document.getElementById('admin-bear-users') || {}).value || '').trim();
+    const errEl = document.getElementById('admin-bear-form-error');
+    if (errEl) { errEl.hidden = true; errEl.textContent = ''; }
+
+    if (!adminBearSelectedId) {
+        return _showAdminBearError('Выбери мишку из списка.');
+    }
+    if (!/^\d+$/.test(rawPrice)) {
+        return _showAdminBearError('Цена должна быть целым положительным числом в звёздах.');
+    }
+    const priceInt = parseInt(rawPrice, 10);
+    if (!Number.isFinite(priceInt) || priceInt < 1 || priceInt > 100000) {
+        return _showAdminBearError('Цена должна быть от 1 до 100 000 ⭐.');
+    }
+    if (!rawUsers) {
+        return _showAdminBearError('Укажи хотя бы одного пользователя (ID или @username).');
+    }
+
+    adminBearFormBusy = true;
+    const submitBtn = document.getElementById('admin-bear-submit-btn');
+    if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = editId ? 'Сохраняем…' : 'Создаём…';
+    }
+    try {
+        const endpoint = editId ? '/api/admin/bears/update' : '/api/admin/bears/create';
+        const body = editId
+            ? { offer_id: editId, bear_id: adminBearSelectedId, price_stars: priceInt, users: rawUsers }
+            : { bear_id: adminBearSelectedId, price_stars: priceInt, users: rawUsers };
+        const res = await apiPost(endpoint, body, { fallback: 'Не удалось сохранить предложение' });
+        if (!res || !res.ok) {
+            return _showAdminBearError((res && res.detail) || 'Не удалось сохранить предложение');
+        }
+        bearMarketState.adminOffers = res.offers || [];
+        bearMarketState.audit = res.audit || [];
+        cancelAdminBearForm();
+        renderAdminBears();
+        loadBearMarket();
+        playSound('win');
+    } catch (e) {
+        _showAdminBearError((e && e.message) ? e.message : 'Ошибка при сохранении предложения');
+    } finally {
+        adminBearFormBusy = false;
+        if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = editId ? 'Сохранить' : 'Создать';
+        }
+    }
+}
+
+async function deleteAdminBearOffer(offerId) {
+    if (!isAdmin || !offerId) return;
+    const ok = await new Promise(resolve => {
+        if (tg && typeof tg.showConfirm === 'function') {
+            tg.showConfirm('Удалить это индивидуальное предложение? Уже созданные заказы не изменятся.', res => resolve(Boolean(res)));
+        } else {
+            resolve(window.confirm('Удалить это индивидуальное предложение?'));
+        }
+    });
+    if (!ok) return;
+    try {
+        const res = await apiPost('/api/admin/bears/delete', { offer_id: offerId }, { fallback: 'Не удалось удалить предложение' });
+        if (res && res.ok) {
+            bearMarketState.adminOffers = res.offers || [];
+            bearMarketState.audit = res.audit || [];
+            renderAdminBears();
+            loadBearMarket();
+        }
+    } catch (e) {
+        tg.showAlert((e && e.message) || 'Не удалось удалить предложение');
+    }
+}
+
+function _fmtAuditTime(ts) {
+    if (!ts) return '';
+    try {
+        const d = new Date(Number(ts) * 1000);
+        return d.toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+    } catch (e) {
+        return '';
+    }
+}
+
+function renderAdminBears() {
+    const offersEl = document.getElementById('admin-bears-offers');
+    const auditEl = document.getElementById('admin-bears-audit');
+    const offers = bearMarketState.adminOffers || [];
+    const audit = bearMarketState.audit || [];
+
+    if (offersEl) {
+        if (!offers.length) {
+            offersEl.innerHTML = '<div class="inv-empty">Индивидуальных предложений пока нет — нажми «＋ Добавить мишку».</div>';
+        } else {
+            offersEl.innerHTML = offers.map(o => {
+                const names = o.allowed_usernames || {};
+                const usersStr = (o.allowed_user_ids || []).map(u => {
+                    const un = names[String(u)];
+                    return un ? `@${escapeHtml(un)} (${u})` : `ID ${u}`;
+                }).join(', ');
+                return `
+                    <div class="admin-bear-offer-row">
+                        <img class="admin-bear-offer-img" src="${miniappAsset(o.bear_image || 'angel_bear.png')}" alt="">
+                        <div class="admin-bear-offer-info">
+                            <div class="admin-bear-offer-top">
+                                <span class="admin-bear-offer-name">${escapeHtml(o.bear_title || o.bear_id)}</span>
+                                <span class="admin-bear-offer-price">★ ${formatCoins(o.price_stars)}</span>
+                            </div>
+                            <div class="admin-bear-offer-users">👤 ${usersStr}</div>
+                            <div class="admin-bear-offer-actions">
+                                <button type="button" class="admin-bear-mini-btn" onclick="openAdminBearForm('${escapeHtml(o.id)}')">✏️ Изменить</button>
+                                <button type="button" class="admin-bear-mini-btn is-danger" onclick="deleteAdminBearOffer('${escapeHtml(o.id)}')">🗑 Удалить</button>
+                            </div>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        }
+    }
+
+    if (auditEl) {
+        if (!audit.length) {
+            auditEl.innerHTML = '<div class="inv-empty">Журнал действий пока пуст</div>';
+        } else {
+            const actionLabel = { create: '➕ Создано', update: '✏️ Изменено', delete: '🗑 Удалено' };
+            auditEl.innerHTML = audit.map(a => {
+                const adm = a.admin_username ? `@${escapeHtml(a.admin_username)}` : `ID ${a.admin_id}`;
+                let details = `★ ${formatCoins(a.price_stars)} · пользователи: ${(a.allowed_user_ids || []).join(', ')}`;
+                if (a.action === 'update') {
+                    const priceDiff = (a.prev_price_stars !== a.new_price_stars)
+                        ? `Цена: ${a.prev_price_stars} ⭐ → ${a.new_price_stars} ⭐`
+                        : `Цена: ${a.new_price_stars} ⭐`;
+                    const prevU = (a.prev_allowed_user_ids || []).join(', ');
+                    const newU = (a.new_allowed_user_ids || []).join(', ');
+                    const usersDiff = (prevU !== newU)
+                        ? `Пользователи: [${prevU}] → [${newU}]`
+                        : `Пользователи: [${newU}]`;
+                    details = `${priceDiff} · ${usersDiff}`;
+                }
+                return `
+                    <div class="admin-bear-audit-row">
+                        <div class="admin-bear-audit-head">
+                            <span class="admin-bear-audit-act is-${escapeHtml(a.action || '')}">${actionLabel[a.action] || escapeHtml(a.action)}</span>
+                            <span class="admin-bear-audit-time">${_fmtAuditTime(a.ts)} · ${adm}</span>
+                        </div>
+                        <div class="admin-bear-audit-body">
+                            <b>${escapeHtml(a.bear_title || a.bear_id || '')}</b> · ${details}
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        }
+    }
+}
+
 

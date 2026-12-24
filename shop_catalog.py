@@ -121,6 +121,17 @@ LEGACY_ITEMS = {
         "shop_image": "",
         "inventory_image": "prize_bear.png",
     },
+    "angel_bear": {
+        "name": "Мишка-Ангел",
+        "short_name": "Мишка-Ангел",
+        "emoji": "🧸",
+        "price": 0,
+        "daily_limit": None,
+        "total_limit": None,
+        "admin_only": False,
+        "shop_image": "",
+        "inventory_image": "angel_bear.png",
+    },
     "wheel_heart": {
         "name": "Сердце (Колесо Фортуны)",
         "short_name": "Сердце",
