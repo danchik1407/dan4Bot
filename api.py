@@ -12400,7 +12400,7 @@ async def bears_market_view(data: BearMarketRequest):
         raise HTTPException(status_code=401, detail="Invalid auth data")
     uid = int(user["id"])
     check_ban(str(uid))
-    adm = is_admin_id(uid)
+    adm = is_admin_id(uid, ADMIN_IDS)
 
     def _read():
         store = _bear_store()
@@ -12628,7 +12628,7 @@ async def admin_bears_list(data: BearMarketRequest):
     if not user:
         raise HTTPException(status_code=401, detail="Invalid auth data")
     uid = int(user["id"])
-    if not is_admin_id(uid):
+    if not is_admin_id(uid, ADMIN_IDS):
         raise HTTPException(status_code=403, detail="Только для администраторов")
 
     def _read():
@@ -12655,7 +12655,7 @@ async def admin_bears_create(data: AdminBearCreateRequest):
     if not user:
         raise HTTPException(status_code=401, detail="Invalid auth data")
     uid = int(user["id"])
-    if not is_admin_id(uid):
+    if not is_admin_id(uid, ADMIN_IDS):
         raise HTTPException(status_code=403, detail="Только для администраторов")
     adm_uname = str(user.get("username") or "").strip().lstrip("@")
 
@@ -12692,7 +12692,7 @@ async def admin_bears_update(data: AdminBearUpdateRequest):
     if not user:
         raise HTTPException(status_code=401, detail="Invalid auth data")
     uid = int(user["id"])
-    if not is_admin_id(uid):
+    if not is_admin_id(uid, ADMIN_IDS):
         raise HTTPException(status_code=403, detail="Только для администраторов")
     adm_uname = str(user.get("username") or "").strip().lstrip("@")
 
@@ -12733,7 +12733,7 @@ async def admin_bears_delete(data: AdminBearDeleteRequest):
     if not user:
         raise HTTPException(status_code=401, detail="Invalid auth data")
     uid = int(user["id"])
-    if not is_admin_id(uid):
+    if not is_admin_id(uid, ADMIN_IDS):
         raise HTTPException(status_code=403, detail="Только для администраторов")
     adm_uname = str(user.get("username") or "").strip().lstrip("@")
 
