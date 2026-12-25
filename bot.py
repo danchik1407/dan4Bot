@@ -7429,12 +7429,13 @@ def _bot_star_balance_sync() -> int | None:
     return None
 
 
-def _find_telegram_gift_id_sync(item_id: str) -> tuple[str | None, str]:
-    """Найти актуальный Telegram gift_id для Мишки (15⭐), Мишки-Ангела (50⭐) или Сердца (15⭐)."""
-    ok, res = _bot_tg_call_sync("getAvailableGifts", timeout=12.0)
-    if not ok or not isinstance(res, dict):
-        return None, f"getAvailableGifts: {res}"
-    gifts = res.get("gifts") or []
+def _select_telegram_gift_from_list(gifts: list[dict], item_id: str) -> tuple[str | None, str]:
+    """Строго подобрать Telegram gift_id из списка getAvailableGifts без путаницы по цене.
+
+    - wheel_bear  → СТРОГО 15 ⭐ мишка (🧸/🐻). Никогда не подменяется 50 ⭐ ангельским.
+    - wheel_heart → СТРОГО 15 ⭐ сердце (❤️).
+    - angel_bear  → СТРОГО 50 ⭐ мишка-ангел (🧸/🐻/😇).
+    """
     is_angel = item_id == "angel_bear"
     is_bear = item_id in ("wheel_bear", "angel_bear")
     wanted_emojis = ("🧸", "🐻", "😇") if is_angel else (("🧸", "🐻") if is_bear else ("❤️", "❤", "♥", "💝"))
@@ -7445,24 +7446,50 @@ def _find_telegram_gift_id_sync(item_id: str) -> tuple[str | None, str]:
 
     wanted_norm = {_norm(e) for e in wanted_emojis}
     matches = []
+    seen_same_emoji = []
     for g in gifts:
+        if not isinstance(g, dict):
+            continue
+        rem = g.get("remaining_count")
+        if rem is not None:
+            try:
+                if int(rem) <= 0:
+                    continue
+            except (TypeError, ValueError):
+                pass
         sticker = g.get("sticker") or {}
         em = _norm(str(sticker.get("emoji") or ""))
         if em not in wanted_norm:
             continue
         stars = int(g.get("star_count") or 0)
+        gid = str(g.get("id") or "")
+        seen_same_emoji.append(f"{em}:{stars}⭐")
+        # Строгая проверка цены: 15⭐ мишка НИКОГДА не должен отправить 50⭐ ангельского и наоборот.
+        if stars != target_stars:
+            continue
         is_limited = g.get("total_count") is not None
         if is_angel:
-            # Для Мишки-Ангела приоритет: подарок с ценой ровно 50⭐ (лимитированный или обычный).
-            rank = 0 if stars == 50 else (1 if abs(stars - 50) <= 10 else 2)
+            # Приоритет: эмодзи мишки (🧸/🐻) выше 😇, затем лимитированный/обычный.
+            emoji_rank = 0 if em in (_norm("🧸"), _norm("🐻")) else 1
+            matches.append((emoji_rank, 0 if is_limited else 1, gid))
         else:
-            rank = 0 if (not is_limited and stars == target_stars) else (1 if not is_limited else 2)
-        matches.append((rank, abs(stars - target_stars), str(g.get("id") or "")))
+            # Для обычного мишки/сердца 15⭐ приоритет безлимитному подарку.
+            matches.append((0 if not is_limited else 1, 0, gid))
     if not matches:
-        return None, "Подходящий подарок не найден в списке Telegram"
+        found_info = f" (в Telegram найдены: {', '.join(seen_same_emoji[:6])})" if seen_same_emoji else ""
+        return None, f"Подарок за ровно {target_stars} ⭐ не найден в списке Telegram{found_info}"
     matches.sort(key=lambda item: (item[0], item[1]))
     gid = matches[0][2]
     return (gid, "") if gid else (None, "Пустой gift_id")
+
+
+def _find_telegram_gift_id_sync(item_id: str) -> tuple[str | None, str]:
+    """Найти актуальный Telegram gift_id для Мишки (15⭐), Мишки-Ангела (50⭐) или Сердца (15⭐)."""
+    ok, res = _bot_tg_call_sync("getAvailableGifts", timeout=12.0)
+    if not ok or not isinstance(res, dict):
+        return None, f"getAvailableGifts: {res}"
+    gifts = res.get("gifts") or []
+    return _select_telegram_gift_from_list(gifts, item_id)
 
 
 def _send_star_gift_sync(target_uid: int, item_id: str, text: str | None = None) -> tuple[bool, str]:

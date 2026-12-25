@@ -258,6 +258,8 @@ def main() -> None:
     check("/api/admin/bears/create" in api_src and "/api/admin/bears/update" in api_src and "/api/admin/bears/delete" in api_src,
           "админ-эндпоинты индивидуальных мишек добавлены в api.py")
     check('raw_payload.startswith("bear_order:")' in bot_src, "бот обрабатывает оплату bear_order:")
+    check('if stars != target_stars:' in bot_src and '_select_telegram_gift_from_list' in bot_src,
+          "bot.py строго проверяет точную цену подарка (15⭐ vs 50⭐) без подмены")
     check("shop-subtab-admin-bears" in html_src and "admin-bear-form" in html_src and "bear-confirm-modal" in html_src,
           "UI магазина мишек, подтверждения и админ-вкладки добавлены в index.html")
     check("gift-wd-caption-input" in html_src and "custom_caption" in js_src,
